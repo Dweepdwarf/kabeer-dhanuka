@@ -40,6 +40,7 @@ import {
   markVoiceTtsChunkReady,
   markVoiceTtsRequest,
 } from './voiceLatencyTracker';
+import { BargeInController, SentenceChunker } from './voice/voiceTurnEngine';
 
 interface SpeechRecognitionAlternativeLike {
   transcript: string;
@@ -392,6 +393,12 @@ export interface VoiceStatusResponse {
   ok: boolean;
   openRouterConfigured?: boolean;
   openRouterSource?: 'vault' | 'env' | 'none';
+  elevenLabsConfigured?: boolean;
+  elevenLabsSource?: 'vault' | 'env' | 'none';
+  elevenLabsVoiceId?: string;
+  elevenLabsFastModel?: string;
+  elevenLabsMultilingualModel?: string;
+  fallbackChain?: string[];
   pythonTtsReady?: boolean;
   pythonTtsLoaded?: boolean;
   pythonTtsEngine?: string;
@@ -402,6 +409,14 @@ export interface VoiceStatusResponse {
   nativeTtsEngine?: string;
   nativeVoiceProfileId?: string;
   defaultSpeakingStyle?: string;
+  localAudioEngine?: {
+    connected: boolean;
+    device: string | null;
+    cudaAvailable: boolean;
+    sttReady: boolean;
+    vadEngine: string | null;
+    wakeEngine: string | null;
+  };
   chatConfigured?: boolean;
   chatProvider?: 'openrouter' | null;
   chatModel: string;
@@ -413,6 +428,7 @@ export interface VoiceStatusResponse {
 export interface NativePlaybackMeta {
   engine?: string;
   voiceId: string;
+  modelId?: string;
   styleUsed: string;
   lang: string;
   codeSwitched: boolean;
@@ -421,6 +437,10 @@ export interface NativePlaybackMeta {
   durationMs: number;
   rtf: number;
   phonemeEngine: string;
+  fallbackUsed?: boolean;
+  fallbackReason?: string | null;
+  attempted?: string[];
+  outputFormat?: string;
 }
 
 async function safeOptionalHeaders(): Promise<Record<string, string>> {
@@ -854,19 +874,337 @@ export class NativeJarvisTtsPlayer {
 }
 
 /**
- * Coordinates local-first real two-way voice conversation:
- *   User speech -> Local browser STT -> OpenRouter orchestrator (/api/chat)
- *   -> Local Native JARVIS Kokoro-82M ONNX TTS (+ optional Web Audio DSP)
- *      or explicit Browser Speech Synthesis mode.
+ * Progressive Streaming TTS Player backed by `/api/voice/tts/stream`.
  *
- * Wake-word privacy: While in standby waiting for "Jarvis", audio stays strictly
- * local in the browser speech recognizer and is never sent to any AI API.
+ * Confirmed fallback chain (server-orchestrated):
+ *   ElevenLabs (pcm_24000 stream, Flash v2.5 EN/HI · v3 UR/AS)
+ *   -> Kokoro-82M ONNX -> Piper ONNX -> Browser TTS signal
+ *
+ * For `audio/pcm` (24 kHz s16le mono), schedules chunks immediately as they
+ * arrive over HTTP so playback starts on the first network chunk instead of
+ * waiting for the whole sentence to finish synthesizing.
+ */
+export class HybridTtsStreamPlayer {
+  private ctx: AudioContext | null = null;
+  private gainNode: GainNode | null = null;
+  private analyser: AnalyserNode | null = null;
+  private rafId: number | null = null;
+  private abortController: AbortController | null = null;
+  private activeSources = new Set<AudioBufferSourceNode>();
+  private generation = 0;
+
+  private ensureContext(): AudioContext | null {
+    if (typeof window === 'undefined') return null;
+    const Ctor =
+      window.AudioContext ||
+      (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+    if (!Ctor) return null;
+    if (!this.ctx) {
+      this.ctx = new Ctor();
+      this.gainNode = this.ctx.createGain();
+      this.analyser = this.ctx.createAnalyser();
+      this.analyser.fftSize = 256;
+      this.gainNode.connect(this.analyser);
+      this.analyser.connect(this.ctx.destination);
+    }
+    return this.ctx;
+  }
+
+  private stopMeter(onAmplitude?: (level: number) => void): void {
+    if (this.rafId !== null) {
+      cancelAnimationFrame(this.rafId);
+      this.rafId = null;
+    }
+    onAmplitude?.(0);
+  }
+
+  private startMeter(myGen: number, onAmplitude?: (level: number) => void): void {
+    if (!onAmplitude || !this.analyser || this.rafId !== null) return;
+    const data = new Uint8Array(this.analyser.frequencyBinCount);
+    const tick = () => {
+      if (myGen !== this.generation || !this.analyser) return;
+      this.analyser.getByteTimeDomainData(data);
+      let sum = 0;
+      for (let i = 0; i < data.length; i++) {
+        const v = (data[i] - 128) / 128;
+        sum += v * v;
+      }
+      onAmplitude(Math.min(1, Math.sqrt(sum / data.length) * 3.8));
+      this.rafId = requestAnimationFrame(tick);
+    };
+    this.rafId = requestAnimationFrame(tick);
+  }
+
+  private stopAllSources(): void {
+    for (const src of this.activeSources) {
+      try {
+        src.onended = null;
+        src.stop();
+        src.disconnect();
+      } catch {
+        // Ignore already stopped sources
+      }
+    }
+    this.activeSources.clear();
+  }
+
+  async speak(
+    text: string,
+    options: {
+      preferredEngine?: 'elevenlabs' | 'kokoro' | 'piper' | 'browser';
+      elevenLabsVoiceId?: string;
+      profileId?: string;
+      style?: SpeakingStyleId;
+      emotion?: EmotionKey;
+      emotionalDeliveryEnabled?: boolean;
+      language?: NativeLanguagePref;
+      hinglishSwitching?: boolean;
+      speed?: number;
+      expressiveness?: number;
+      intensity?: number;
+      volume?: number;
+      brainId?: string;
+      onStart?: (meta: NativePlaybackMeta) => void;
+      onAmplitude?: (level: number) => void;
+    } = {},
+  ): Promise<{ ok: boolean; fallbackBrowser?: boolean; error?: string; meta?: NativePlaybackMeta }> {
+    this.cancel();
+    const myGen = ++this.generation;
+    const clean = text.trim();
+    if (!clean) return { ok: false, error: 'Empty text.' };
+
+    const controller = new AbortController();
+    this.abortController = controller;
+    const reqStart = performance.now();
+
+    try {
+      const authHeaders = await safeOptionalHeaders();
+      const response = await fetch('/api/voice/tts/stream', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...authHeaders },
+        body: JSON.stringify({
+          text: clean.slice(0, 2400),
+          preferredEngine: options.preferredEngine ?? 'elevenlabs',
+          elevenLabsVoiceId: options.elevenLabsVoiceId,
+          profileId: options.profileId,
+          style: options.style,
+          emotion: options.emotion,
+          emotionalDeliveryEnabled: options.emotionalDeliveryEnabled,
+          language: options.language ?? 'auto',
+          hinglishSwitching: options.hinglishSwitching !== false,
+          speed: options.speed,
+          expressiveness: options.expressiveness,
+          intensity: options.intensity,
+          brainId: options.brainId,
+        }),
+        signal: controller.signal,
+      });
+
+      if (!response.ok) {
+        const errPayload = (await response.json().catch(() => ({}))) as { error?: string };
+        return {
+          ok: false,
+          error: errPayload.error ?? `Streaming TTS returned HTTP ${response.status}.`,
+        };
+      }
+      if (myGen !== this.generation) return { ok: false, error: 'Cancelled.' };
+
+      const contentType = response.headers.get('Content-Type') ?? '';
+      const meta: NativePlaybackMeta = {
+        engine: response.headers.get('X-Vision-Engine') ?? 'elevenlabs',
+        voiceId: response.headers.get('X-Vision-Voice') ?? 'default',
+        modelId: response.headers.get('X-Vision-Model') ?? undefined,
+        styleUsed: options.style ?? 'neutral',
+        lang: response.headers.get('X-Vision-Lang') ?? 'en-GB',
+        codeSwitched: false,
+        synthMs: Number(response.headers.get('X-Vision-TTFB-Ms') ?? Math.round(performance.now() - reqStart)),
+        initMs: 0,
+        durationMs: 0,
+        rtf: 0,
+        phonemeEngine: response.headers.get('X-Vision-Engine') ?? 'elevenlabs',
+        fallbackUsed: response.headers.get('X-Vision-Fallback-Used') === 'true',
+        fallbackReason: response.headers.get('X-Vision-Fallback-Reason') || null,
+        attempted: (response.headers.get('X-Vision-Attempted') ?? '').split(',').filter(Boolean),
+        outputFormat: response.headers.get('X-Vision-Output-Format') ?? undefined,
+      };
+
+      // Server signalled final fallback to Browser SpeechSynthesis
+      if (contentType.includes('application/json')) {
+        return { ok: true, fallbackBrowser: true, meta };
+      }
+
+      const ctx = this.ensureContext();
+      if (!ctx || !this.gainNode || !this.analyser) {
+        return { ok: true, fallbackBrowser: true, meta };
+      }
+      if (ctx.state === 'suspended') {
+        await ctx.resume().catch(() => {});
+      }
+      this.gainNode.gain.value = Math.max(0, Math.min(1.2, options.volume ?? 0.9));
+
+      // Progressive zero-decode playback for 24 kHz s16le mono PCM stream
+      if (contentType.includes('audio/pcm') && response.body) {
+        const sampleRate = Number(response.headers.get('X-Vision-Sample-Rate') ?? 24_000) || 24_000;
+        const reader = response.body.getReader();
+        let remainder = new Uint8Array(0);
+        let nextStartTime = ctx.currentTime + 0.02;
+        let started = false;
+        let lastSource: AudioBufferSourceNode | null = null;
+        let firstChunkMs = 0;
+
+        while (myGen === this.generation) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          if (!value || value.byteLength === 0) continue;
+
+          const merged = new Uint8Array(remainder.byteLength + value.byteLength);
+          merged.set(remainder, 0);
+          merged.set(value, remainder.byteLength);
+          const evenLen = merged.byteLength & ~1;
+          remainder = merged.slice(evenLen);
+          if (evenLen === 0) continue;
+
+          const sampleCount = evenLen / 2;
+          const view = new DataView(merged.buffer, merged.byteOffset, evenLen);
+          const f32 = new Float32Array(sampleCount);
+          for (let i = 0; i < sampleCount; i++) {
+            f32[i] = view.getInt16(i * 2, true) / 32768;
+          }
+
+          const audioBuf = ctx.createBuffer(1, sampleCount, sampleRate);
+          audioBuf.copyToChannel(f32, 0);
+          const src = ctx.createBufferSource();
+          src.buffer = audioBuf;
+          src.connect(this.gainNode);
+
+          const startAt = Math.max(ctx.currentTime + 0.005, nextStartTime);
+          src.start(startAt);
+          nextStartTime = startAt + audioBuf.duration;
+          this.activeSources.add(src);
+          lastSource = src;
+          src.onended = () => {
+            this.activeSources.delete(src);
+          };
+
+          if (!started) {
+            started = true;
+            firstChunkMs = Math.round(performance.now() - reqStart);
+            meta.synthMs = firstChunkMs;
+            markVoiceTtsChunkReady();
+            markVoiceAudioDecoded();
+            markVoicePlaybackStart();
+            options.onStart?.(meta);
+            this.startMeter(myGen, options.onAmplitude);
+          }
+        }
+
+        if (myGen !== this.generation) {
+          this.stopAllSources();
+          this.stopMeter(options.onAmplitude);
+          return { ok: false, error: 'Cancelled.' };
+        }
+
+        if (lastSource) {
+          await new Promise<void>((resolve) => {
+            const finalNode = lastSource!;
+            const prevEnd = finalNode.onended;
+            finalNode.onended = (ev) => {
+              if (typeof prevEnd === 'function') prevEnd.call(finalNode, ev);
+              resolve();
+            };
+          });
+        }
+        this.stopMeter(options.onAmplitude);
+        return { ok: true, meta };
+      }
+
+      // MP3 / WAV decoding path
+      const buf = await response.arrayBuffer();
+      if (myGen !== this.generation || buf.byteLength === 0) {
+        return { ok: false, error: 'Empty or cancelled audio response.' };
+      }
+      markVoiceTtsChunkReady();
+      const audioBuffer = await ctx.decodeAudioData(buf.slice(0));
+      if (myGen !== this.generation) return { ok: false, error: 'Cancelled.' };
+      markVoiceAudioDecoded();
+
+      const src = ctx.createBufferSource();
+      src.buffer = audioBuffer;
+      src.connect(this.gainNode);
+      this.activeSources.add(src);
+      meta.synthMs = Math.round(performance.now() - reqStart);
+      meta.durationMs = Math.round(audioBuffer.duration * 1000);
+
+      await new Promise<void>((resolve) => {
+        src.onended = () => {
+          this.activeSources.delete(src);
+          resolve();
+        };
+        markVoicePlaybackStart();
+        options.onStart?.(meta);
+        this.startMeter(myGen, options.onAmplitude);
+        src.start(0);
+      });
+      this.stopMeter(options.onAmplitude);
+      return { ok: true, meta };
+    } catch (err) {
+      this.stopMeter(options.onAmplitude);
+      if (err instanceof Error && err.name === 'AbortError') {
+        return { ok: false, error: 'Cancelled.' };
+      }
+      return {
+        ok: false,
+        error: err instanceof Error ? err.message : 'Streaming TTS playback failed.',
+      };
+    } finally {
+      if (this.abortController === controller) {
+        this.abortController = null;
+      }
+    }
+  }
+
+  cancel(): void {
+    this.generation++;
+    if (this.abortController) {
+      this.abortController.abort();
+      this.abortController = null;
+    }
+    this.stopAllSources();
+    this.stopMeter();
+  }
+
+  dispose(): void {
+    this.cancel();
+    if (this.ctx) {
+      void this.ctx.close().catch(() => {});
+      this.ctx = null;
+      this.gainNode = null;
+      this.analyser = null;
+    }
+  }
+}
+
+/**
+ * Coordinates hybrid local-first two-way voice conversation:
+ *   Local STT (Python faster-whisper + Silero VAD sidecar when connected,
+ *   else browser SpeechRecognition fallback) -> OpenRouter orchestrator
+ *   -> Hybrid streaming TTS (ElevenLabs Flash v2.5 EN/HI · v3 UR/AS
+ *      -> Kokoro-82M ONNX -> Piper ONNX -> Browser TTS).
+ *
+ * Wake-word privacy: Raw microphone audio stays strictly on-device while
+ * waiting for "Vision" / "Hey Vision" and is never uploaded to cloud services.
  */
 export class VoiceOrchestrator {
   private stt = new BrowserSpeechRecognitionService();
   private tts = new BrowserSpeechSynthesisService();
   private nativePlayer = new NativeJarvisTtsPlayer();
+  private streamPlayer = new HybridTtsStreamPlayer();
+  private bargeIn = new BargeInController();
+  private chunker = new SentenceChunker();
+  private localEventSource: EventSource | null = null;
+  private localEngineConnected = false;
   private nativeTtsReady = false;
+  private elevenLabsReady = false;
   private vad = new VadDetector();
   private config: VoiceOrchestratorConfig | null = null;
   private callbacks: VoiceOrchestratorCallbacks | null = null;
@@ -1063,6 +1401,7 @@ export class VoiceOrchestrator {
   endConversation(standbyNote?: string): void {
     this.tts.cancel();
     this.nativePlayer.cancel();
+    this.streamPlayer.cancel();
     this.speakingGuard = false;
     this.wakeAwaitingCommand = false;
     this.setConversationActive(false);
@@ -1119,11 +1458,95 @@ export class VoiceOrchestrator {
 
     const statusInfo = await fetchVoiceStatus();
     if (!this.active) return;
+    this.elevenLabsReady = Boolean(statusInfo?.elevenLabsConfigured);
     this.nativeTtsReady = Boolean(
-      statusInfo?.pythonTtsReady || statusInfo?.nativeTtsReady || statusInfo?.nativeTtsInstalled,
+      statusInfo?.elevenLabsConfigured ||
+        statusInfo?.pythonTtsReady ||
+        statusInfo?.nativeTtsReady ||
+        statusInfo?.nativeTtsInstalled,
     );
+    this.localEngineConnected = Boolean(statusInfo?.localAudioEngine?.connected);
+    this.connectLocalAudioEvents();
 
     await this.startBrowserVoicePipeline(enterWakeStandby);
+  }
+
+  private connectLocalAudioEvents(): void {
+    if (typeof window === 'undefined' || typeof EventSource === 'undefined') return;
+    if (this.localEventSource) return;
+    try {
+      const es = new EventSource('/api/v2/voice/events');
+      this.localEventSource = es;
+
+      es.addEventListener('status', (ev) => {
+        try {
+          const data = JSON.parse((ev as MessageEvent).data) as { connected?: boolean; payload?: { connected?: boolean } };
+          const connected = Boolean(data.connected ?? data.payload?.connected);
+          this.localEngineConnected = connected;
+          if (connected && this.active) {
+            this.setTransport('local-whisper');
+          }
+        } catch {
+          // Ignore
+        }
+      });
+
+      es.addEventListener('disconnected', () => {
+        this.localEngineConnected = false;
+        if (this.active && this.transport === 'local-whisper') {
+          this.setTransport('browser-voice');
+        }
+      });
+
+      es.addEventListener('wake_detected', (ev) => {
+        if (!this.active || !this.config?.masterMicEnabled) return;
+        try {
+          const data = JSON.parse((ev as MessageEvent).data) as { payload?: { remainder?: string } };
+          const remainder = String(data.payload?.remainder ?? '').trim();
+          this.touchActivity();
+          this.setWakeStandbyActive(false);
+          this.setConversationActive(true);
+          if (remainder) {
+            void this.handleFallbackUtterance(remainder);
+          } else {
+            this.setStatus('listening', 'Yes? (local whisper)');
+          }
+        } catch {
+          // Ignore
+        }
+      });
+
+      es.addEventListener('final_transcript', (ev) => {
+        if (!this.active || !this.config?.masterMicEnabled) return;
+        try {
+          const data = JSON.parse((ev as MessageEvent).data) as { payload?: { text?: string } };
+          const text = String(data.payload?.text ?? '').trim();
+          if (text) {
+            this.wakeAwaitingCommand = false;
+            this.setWakeStandbyActive(false);
+            this.setConversationActive(true);
+            void this.handleFallbackUtterance(text);
+          }
+        } catch {
+          // Ignore
+        }
+      });
+
+      es.addEventListener('barge_in', () => {
+        if (this.active && this.config?.speechInterruptionEnabled) {
+          this.interruptPlayback();
+        }
+      });
+    } catch {
+      this.localEventSource = null;
+    }
+  }
+
+  private disconnectLocalAudioEvents(): void {
+    if (this.localEventSource) {
+      this.localEventSource.close();
+      this.localEventSource = null;
+    }
   }
 
   private async startBrowserVoicePipeline(enterWakeStandby: boolean): Promise<void> {
@@ -1209,7 +1632,7 @@ export class VoiceOrchestrator {
     this.setStatus('standby-wake', customCaption || defaultCaption);
 
     this.stt.startWakeWordListener(
-      'jarvis',
+      'vision',
       (trailingCommand) => {
         if (!this.active || !this.config || !this.config.masterMicEnabled) return;
         this.touchActivity();
@@ -1266,11 +1689,17 @@ export class VoiceOrchestrator {
       return 'skipped';
     }
 
-    const useNative = Boolean(config) && config!.voiceOutputProvider !== 'browser';
-    if (useNative && config) {
+    const useStreamGateway = Boolean(config) && config!.voiceOutputProvider !== 'browser';
+    if (useStreamGateway && config) {
+      const preferredEngine =
+        config.voiceOutputProvider === 'native' || config.voiceOutputProvider === 'kokoro'
+          ? 'kokoro'
+          : config.voiceOutputProvider === 'python-piper'
+            ? 'piper'
+            : 'elevenlabs';
       markVoiceTtsRequest('native');
-      const result = await this.nativePlayer.speak(text, {
-        provider: config.voiceOutputProvider === 'native' ? 'native' : 'python-piper',
+      const result = await this.streamPlayer.speak(text, {
+        preferredEngine,
         profileId: config.nativeVoiceProfileId,
         style: config.defaultSpeakingStyle,
         emotion: config.emotionalVoiceDelivery ? options.emotion : 'neutral',
@@ -1278,23 +1707,25 @@ export class VoiceOrchestrator {
         language: config.preferredLanguage,
         hinglishSwitching: config.hinglishSwitching !== false,
         speed: config.speechPace,
-        pitchSemitones: config.voicePitchSemitones,
         expressiveness: config.voiceExpressiveness,
         intensity: config.voiceIntensity,
         volume: options.volume,
-        effects: config.voiceEffects,
         onAmplitude: options.onAmplitude,
       });
-      if (result.ok) {
+      if (result.ok && result.fallbackBrowser) {
+        // Server fallback chain reached Browser TTS cleanly
+      } else if (result.ok) {
         return 'native';
+      } else if (!this.active) {
+        return 'native';
+      } else {
+        // Graceful client fallback to Browser TTS rather than dropping speech silently
+        this.callbacks?.onError(
+          result.error ??
+            'Streaming TTS unavailable; using Browser TTS fallback.',
+          'TTS_FALLBACK_BROWSER',
+        );
       }
-      if (!this.active) return 'native';
-      this.callbacks?.onError(
-        result.error ??
-          'Local VISION voice model is unavailable. Install it in Settings → Voice Studio or switch output to Browser TTS.',
-        'NATIVE_TTS_UNAVAILABLE',
-      );
-      return 'skipped';
     }
 
     if (!this.active) return 'browser';
@@ -1321,11 +1752,14 @@ export class VoiceOrchestrator {
     if (!this.active || !this.config?.autoResponsePlayback) return;
     if (lang) this.streamingSpeechLang = lang;
     if (emotion) this.streamingSpeechEmotion = emotion;
+    const readySentences = this.chunker.push(delta);
     this.speechBuffer += delta;
-    const { sentences, remainder } = extractSpeakableSentences(this.speechBuffer, false);
-    this.speechBuffer = remainder;
-    if (sentences.length > 0) {
-      this.speechQueue.push(...sentences);
+    if (readySentences.length > 0) {
+      for (const s of readySentences) {
+        this.speechQueue.push(s);
+        this.bargeIn.enqueueSentence(s);
+      }
+      this.speechBuffer = '';
       void this.drainSpeechQueue();
     }
   }
@@ -1334,6 +1768,8 @@ export class VoiceOrchestrator {
     this.streamGen++;
     this.speechBuffer = '';
     this.speechQueue = [];
+    this.chunker.flush();
+    this.bargeIn.triggerBargeIn();
     this.speechQueueDraining = false;
   }
 
@@ -1342,13 +1778,20 @@ export class VoiceOrchestrator {
     this.speechQueueDraining = true;
     const myGen = this.streamGen;
     this.speakingGuard = true;
-    const usingNative = this.config.voiceOutputProvider !== 'browser';
+    this.bargeIn.registerPlayback(() => {
+      this.streamPlayer.cancel();
+      this.nativePlayer.cancel();
+      this.tts.cancel();
+    });
+    const usingStream = this.config.voiceOutputProvider !== 'browser';
     this.setStatus(
       'speaking',
-      usingNative
-        ? this.nativeTtsReady
-          ? 'Speaking… (VISION Native)'
-          : 'Synthesizing… (Local Kokoro-82M)'
+      usingStream
+        ? this.elevenLabsReady
+          ? 'Speaking… (ElevenLabs Stream)'
+          : this.nativeTtsReady
+            ? 'Speaking… (Local Fallback)'
+            : 'Speaking… (Browser Fallback)'
         : 'Speaking… (Browser voice)',
     );
 
@@ -1514,10 +1957,10 @@ export class VoiceOrchestrator {
 
       if (this.config.autoResponsePlayback) {
         // If caller streamed chunks into the queue already, flush only the remaining tail
-        if (this.speechBuffer.trim().length > 0 || this.speechQueueDraining) {
-          const { sentences } = extractSpeakableSentences(this.speechBuffer, true);
+        const tail = this.chunker.flush();
+        if (tail || this.speechBuffer.trim().length > 0 || this.speechQueueDraining) {
           this.speechBuffer = '';
-          if (sentences.length > 0) this.speechQueue.push(...sentences);
+          if (tail) this.speechQueue.push(tail);
           await this.drainSpeechQueue();
           // Wait briefly if drain was already active
           while (this.speechQueueDraining && this.active) {
@@ -1554,6 +1997,8 @@ export class VoiceOrchestrator {
     this.cancelStreamingSpeech();
     this.tts.cancel();
     this.nativePlayer.cancel();
+    this.streamPlayer.cancel();
+    void fetch('/api/voice/engine/barge-in', { method: 'POST' }).catch(() => {});
     this.callbacks?.onAudioLevel(0);
     this.callbacks?.onInterrupted();
     this.setStatus('interrupted', 'Interrupted · Listening…');
@@ -1565,7 +2010,7 @@ export class VoiceOrchestrator {
       if (this.transport === 'browser-voice') {
         this.captureBrowserCommand();
       }
-    }, 140);
+    }, 120);
   }
 
   /** Immediately stops any outgoing speech playback without requiring an active mic session. */
@@ -1574,6 +2019,8 @@ export class VoiceOrchestrator {
     this.cancelStreamingSpeech();
     this.tts.cancel();
     this.nativePlayer.cancel();
+    this.streamPlayer.cancel();
+    void fetch('/api/voice/engine/barge-in', { method: 'POST' }).catch(() => {});
     this.callbacks?.onAudioLevel(0);
     if (this.active) {
       this.callbacks?.onInterrupted();
@@ -1592,9 +2039,11 @@ export class VoiceOrchestrator {
     this.setWakeStandbyActive(false);
     this.unbindVisibilityListener();
     this.stopInactivityMonitor();
+    this.disconnectLocalAudioEvents();
     this.stt.stop();
     this.tts.cancel();
     this.nativePlayer.cancel();
+    this.streamPlayer.cancel();
     microphoneService.stop();
     this.setTransport('idle');
     this.setStatus('inactive', '');
@@ -1606,9 +2055,11 @@ export class VoiceOrchestrator {
   dispose(): void {
     this.stop();
     this.nativePlayer.dispose();
+    this.streamPlayer.dispose();
   }
 }
 
 export const voiceOrchestrator = new VoiceOrchestrator();
 export const browserTtsPreviewService = new BrowserSpeechSynthesisService();
 export const nativeVoicePreviewPlayer = new NativeJarvisTtsPlayer();
+export const hybridTtsStreamPlayer = new HybridTtsStreamPlayer();

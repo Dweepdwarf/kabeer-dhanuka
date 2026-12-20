@@ -110,9 +110,22 @@ function loadInitialSettings(): JarvisSettings {
         parsed.sphereCustomPalette,
         DEFAULT_SETTINGS.sphereCustomPalette,
       );
+      const migrationFlag = 'vision.primaryVoice.elevenlabs.v1';
+      let migratedProvider = parsed.voiceOutputProvider ?? DEFAULT_SETTINGS.voiceOutputProvider;
+      if (!window.localStorage.getItem(migrationFlag)) {
+        if (migratedProvider === 'python-piper' || migratedProvider === 'native' || !migratedProvider) {
+          migratedProvider = 'elevenlabs';
+        }
+        try {
+          window.localStorage.setItem(migrationFlag, '1');
+        } catch {
+          // Ignore
+        }
+      }
       return {
         ...DEFAULT_SETTINGS,
         ...parsed,
+        voiceOutputProvider: migratedProvider,
         masterMicEnabled:
           typeof parsed.masterMicEnabled === 'boolean'
             ? parsed.masterMicEnabled

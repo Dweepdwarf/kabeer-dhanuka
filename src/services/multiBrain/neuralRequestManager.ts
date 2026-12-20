@@ -23,7 +23,7 @@ export const PREFERRED_PRIMARY_MODEL = 'prime-intellect/intellect-4:free';
 export const FAILOVER_SWITCH_NOTICE =
   'Primary model temporarily unavailable. Switched to an alternative free model.';
 export const ALL_FREE_UNAVAILABLE_NOTICE =
-  'All available free models are temporarily unavailable. JARVIS is waiting for the next available model.';
+  'OpenRouter free models are currently rate-limited (shared 50 req/day cap on $0 accounts) or temporarily congested. Wait a moment, add a Groq/Gemini backup provider, or add $10 credit to unlock 1,000 free requests/day.';
 
 const DEFAULT_MAX_CONCURRENCY = 3;
 const DEFAULT_CACHE_TTL_MS = 60_000;
@@ -607,7 +607,7 @@ export class NeuralRequestManager {
           };
           return rank(b) - rank(a);
         })
-        .slice(0, 6);
+        .slice(0, 10);
 
       for (const m of dynamicFree) addCandidate(m.id);
     }
@@ -926,7 +926,7 @@ export class NeuralRequestManager {
 
     try {
       // Cap total distinct candidate attempts per call to avoid wasting quota
-      const maxCandidates = Math.min(eligible.length, req.mode === 'vision' ? 3 : 4);
+      const maxCandidates = Math.min(eligible.length, req.mode === 'vision' ? 3 : 8);
 
       for (let i = 0; i < maxCandidates; i++) {
         if (req.signal?.aborted) {

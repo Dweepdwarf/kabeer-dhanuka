@@ -72,6 +72,9 @@ import { buildUnifiedPersonalityPrompt } from './multiBrain/personalityLayer.ts'
 import { interpretVoiceControlCommand } from './multiBrain/voiceCommandInterpreter.ts';
 import type { OpenRouterUsageSnapshot } from './openRouterService.ts';
 import { listTasksForScope } from './taskManager.ts';
+import { multiProviderOrchestrator } from './providers/orchestrator.ts';
+import { listDiscoveredModels } from './providers/providerStore.ts';
+import type { TaskKind } from './providers/types.ts';
 import type {
   AgentCollaborationPlan,
   ClientSituationalState,
@@ -246,6 +249,10 @@ export interface OrchestratorResponse {
   transparency?: TransparencyBlock;
   multiBrain?: MultiBrainTurnMeta;
   failoverNotice?: string | null;
+  providerId?: string | null;
+  estimatedCostUsd?: number;
+  estimatedCostInr?: number;
+  failoverChain?: string[];
 }
 
 export interface OrchestratorError {
@@ -383,13 +390,14 @@ export async function orchestrateJarvisTurn(
 
   // Step 2: Retrieve credentials & preferences for this user scope
   const apiKey = credentialVault.getSecret(req.scopeKey, 'openrouter');
-  if (!apiKey) {
+  const hasMultiProviderPool = listDiscoveredModels(req.scopeKey).length > 0;
+  if (!apiKey && !hasMultiProviderPool) {
     return {
       ok: false,
       status: 503,
       code: 'MISSING_API_KEY',
       error:
-        'No OpenRouter API key is configured yet. Open Settings → API & Integrations (or launch the Setup Wizard) to add your personal API key.',
+        'No AI provider key is configured yet. Add GEMINI_API_KEY to Secrets, connect Groq/Cerebras/OpenRouter in Settings → API Keys & Secrets, or start local Ollama.',
     };
   }
 
@@ -411,10 +419,11 @@ export async function orchestrateJarvisTurn(
   const canSkipCatalogFetch =
     Boolean(registry.modelIntelligenceActive && assignedChain.primary && (!hasInlineImage || assignedChain.assignment.supportsVision));
 
-  // Only block on OpenRouter catalog refresh when we don't have a valid cached autonomous assignment
-  const catalogResult = canSkipCatalogFetch
-    ? null
-    : await fetchOpenRouterModels(false, { apiKey, scopeKey: req.scopeKey }).catch(() => null);
+  // Only block on OpenRouter catalog refresh when we have an OpenRouter key and no cached autonomous assignment
+  const catalogResult =
+    canSkipCatalogFetch || !apiKey
+      ? null
+      : await fetchOpenRouterModels(false, { apiKey, scopeKey: req.scopeKey }).catch(() => null);
   const catalog = catalogResult && catalogResult.ok ? catalogResult.models : [];
 
   const dynamicRoute = canSkipCatalogFetch
@@ -806,7 +815,8 @@ export async function orchestrateJarvisTurn(
   const completionMaxTokens = req.viaVoice ? (isStreaming ? 650 : 1024) : 2048;
   const reasoningEffort = req.viaVoice ? 'low' : undefined;
 
-  // Step 5: Execute request through the Central Neural Request Manager
+  // Step 5: Execute via Multi-Provider Orchestrator when verified pool models exist;
+  // fall back to legacy OpenRouter Central Neural Request Manager otherwise.
   const llmStartMs = Date.now();
   const freeOnly =
     prefs.multiBrain.freeOnly !== false && !prefs.multiBrain.allowPaidFallback;
@@ -822,31 +832,144 @@ export async function orchestrateJarvisTurn(
       ].filter((id): id is string => Boolean(id && id.trim())),
     ),
   );
-  const completion = await neuralRequestManager.execute({
-    mode: isStreaming ? 'stream' : 'chat',
-    scopeKey: req.scopeKey,
-    brainId: dynamicRoute.primaryBrain,
-    apiKey,
-    candidateModels,
-    catalog,
-    freeOnly,
-    allowPaidFallback: Boolean(prefs.multiBrain.allowPaidFallback) && !freeOnly,
-    requireVision: Boolean(dynamicRoute.requiresVisionModel),
-    complexityLevel: dynamicRoute.complexityLevel ?? preClass.complexityLevel,
-    systemInstruction,
-    prompt: req.prompt,
-    history: req.history,
-    maxHistoryChars: req.viaVoice ? 4_500 : 9_500,
-    jsonMode: isStreaming ? false : routing.supportsStructuredOutput,
-    maxTokens: completionMaxTokens,
-    reasoningEffort,
-    appName: prefs.openRouterAppName,
-    siteUrl: prefs.openRouterSiteUrl,
-    signal: req.signal,
-    onFirstToken: req.onFirstToken,
-    onDelta: req.onDelta,
-    purpose: 'jarvis_turn',
-  });
+
+  const mapBrainToTaskKind = (brainId: string, needsVision: boolean): TaskKind => {
+    if (needsVision || brainId === 'vision') return 'vision';
+    if (brainId === 'coding' || brainId === 'debugging') return 'coding';
+    if (brainId === 'research') return 'research';
+    if (brainId === 'writing' || brainId === 'creative') return 'writing';
+    if (brainId === 'planning' || brainId === 'memory') return 'planning';
+    if (brainId === 'reasoning' || brainId === 'math') return 'reasoning';
+    return req.viaVoice ? 'chat' : 'chat';
+  };
+
+  let completion: {
+    ok: true;
+    text: string;
+    model: string;
+    providerId: string;
+    usedFallback: boolean;
+    usage: OpenRouterUsageSnapshot | null;
+    failoverNotice: string | null;
+    estimatedCostUsd: number;
+    estimatedCostInr: number;
+    failoverChain: string[];
+  } | {
+    ok: false;
+    error: { status: number; code: string; message: string };
+    failoverNotice: string | null;
+  } | null = null;
+
+  if (hasMultiProviderPool) {
+    const mappedTask = mapBrainToTaskKind(
+      dynamicRoute.primaryBrain,
+      Boolean(dynamicRoute.requiresVisionModel || hasInlineImage),
+    );
+    const orchRes = await multiProviderOrchestrator.execute({
+      scopeKey: req.scopeKey,
+      brainId: dynamicRoute.primaryBrain,
+      task: mappedTask,
+      prompt: req.prompt,
+      systemInstruction,
+      history: req.history.map((h) => ({ role: h.role, content: h.content })),
+      requireVision: Boolean(dynamicRoute.requiresVisionModel || hasInlineImage),
+      jsonMode: isStreaming ? false : routing.supportsStructuredOutput,
+      maxTokens: completionMaxTokens,
+      stream: isStreaming,
+      signal: req.signal,
+      onFirstToken: req.onFirstToken
+        ? (ttftMs, providerId, modelId) => req.onFirstToken?.(ttftMs, `${providerId}:${modelId}`)
+        : undefined,
+      onDelta: req.onDelta,
+    });
+
+    if (orchRes.ok && orchRes.text) {
+      completion = {
+        ok: true,
+        text: orchRes.text,
+        model: orchRes.modelId ? `${orchRes.providerId}:${orchRes.modelId}` : 'multi-provider',
+        providerId: orchRes.providerId ?? 'multi-provider',
+        usedFallback: orchRes.usedFailover,
+        usage: {
+          promptTokens: orchRes.promptTokens,
+          completionTokens: orchRes.completionTokens,
+          totalTokens: orchRes.promptTokens + orchRes.completionTokens,
+        },
+        failoverNotice: orchRes.usedFailover ? orchRes.failoverReason : null,
+        estimatedCostUsd: orchRes.estimatedCostUsd,
+        estimatedCostInr: orchRes.estimatedCostInr,
+        failoverChain: orchRes.failoverChain,
+      };
+    } else if (orchRes.privacyBlocked || orchRes.budgetBlocked || !apiKey) {
+      completion = {
+        ok: false,
+        error: {
+          status: orchRes.privacyBlocked || orchRes.budgetBlocked ? 403 : 503,
+          code: orchRes.errorCode || 'PROVIDER_UNAVAILABLE',
+          message: orchRes.errorMessage || 'No eligible provider is available.',
+        },
+        failoverNotice: orchRes.failoverReason,
+      };
+    }
+  }
+
+  if (!completion && apiKey) {
+    const legacy = await neuralRequestManager.execute({
+      mode: isStreaming ? 'stream' : 'chat',
+      scopeKey: req.scopeKey,
+      brainId: dynamicRoute.primaryBrain,
+      apiKey,
+      candidateModels,
+      catalog,
+      freeOnly,
+      allowPaidFallback: Boolean(prefs.multiBrain.allowPaidFallback) && !freeOnly,
+      requireVision: Boolean(dynamicRoute.requiresVisionModel),
+      complexityLevel: dynamicRoute.complexityLevel ?? preClass.complexityLevel,
+      systemInstruction,
+      prompt: req.prompt,
+      history: req.history,
+      maxHistoryChars: req.viaVoice ? 4_500 : 9_500,
+      jsonMode: isStreaming ? false : routing.supportsStructuredOutput,
+      maxTokens: completionMaxTokens,
+      reasoningEffort,
+      appName: prefs.openRouterAppName,
+      siteUrl: prefs.openRouterSiteUrl,
+      signal: req.signal,
+      onFirstToken: req.onFirstToken,
+      onDelta: req.onDelta,
+      purpose: 'jarvis_turn',
+    });
+    completion = legacy.ok
+      ? {
+          ok: true,
+          text: legacy.text,
+          model: legacy.model,
+          providerId: 'openrouter',
+          usedFallback: legacy.usedFallback,
+          usage: legacy.usage,
+          failoverNotice: legacy.failoverNotice ?? null,
+          estimatedCostUsd: 0,
+          estimatedCostInr: 0,
+          failoverChain: [legacy.model],
+        }
+      : {
+          ok: false,
+          error: legacy.error,
+          failoverNotice: legacy.failoverNotice ?? null,
+        };
+  }
+
+  if (!completion) {
+    completion = {
+      ok: false,
+      error: {
+        status: 503,
+        code: 'NO_HEALTHY_PROVIDER',
+        message: 'No healthy AI provider is currently available.',
+      },
+      failoverNotice: null,
+    };
+  }
   const llmElapsedMs = Date.now() - llmStartMs;
 
   if (!completion.ok) {
@@ -859,12 +982,14 @@ export async function orchestrateJarvisTurn(
       errorCode: completion.error.code,
       complexityLevel: dynamicRoute.complexityLevel ?? preClass.complexityLevel,
     });
-    credentialVault.recordVerification(
-      req.scopeKey,
-      'openrouter',
-      completion.error.code !== 'INVALID_API_KEY',
-      completion.error.message,
-    );
+    if (apiKey) {
+      credentialVault.recordVerification(
+        req.scopeKey,
+        'openrouter',
+        completion.error.code !== 'INVALID_API_KEY',
+        completion.error.message,
+      );
+    }
     return {
       ok: false,
       status: completion.error.status,
@@ -890,7 +1015,9 @@ export async function orchestrateJarvisTurn(
     complexityLevel: dynamicRoute.complexityLevel ?? preClass.complexityLevel,
   });
 
-  credentialVault.recordVerification(req.scopeKey, 'openrouter', true);
+  if (apiKey && completion.providerId === 'openrouter') {
+    credentialVault.recordVerification(req.scopeKey, 'openrouter', true);
+  }
 
   // Step 6: Parse reply & resolve 3-signal emotion transition
   const parsed = isStreaming
@@ -966,7 +1093,7 @@ export async function orchestrateJarvisTurn(
   let conflictsDetected = 0;
 
   const runExtraction = async () => {
-    if (!userRecord || !userRecord.autoMemoryExtraction || !snapshotForExtraction) return;
+    if (!apiKey || !userRecord || !userRecord.autoMemoryExtraction || !snapshotForExtraction) return;
 
     const emotionModel = prefs.taskModels.emotion || prefs.primaryModel;
     const emotionalMemoryEnabled = snapshotForExtraction.settings.emotionalMemoryEnabled;
@@ -1256,5 +1383,9 @@ export async function orchestrateJarvisTurn(
     transparency,
     multiBrain: multiBrainMeta,
     failoverNotice: completion.failoverNotice,
+    providerId: completion.providerId,
+    estimatedCostUsd: completion.estimatedCostUsd,
+    estimatedCostInr: completion.estimatedCostInr,
+    failoverChain: completion.failoverChain,
   };
 }

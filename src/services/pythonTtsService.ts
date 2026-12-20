@@ -399,7 +399,10 @@ class PythonPiperTtsEngine {
       synthMs: Number(resp.synthMs ?? 0),
       initMs: Number(resp.initMs ?? 0),
       rtf: Number(resp.rtf ?? 0),
-      detectedLang: detected.code,
+      detectedLang:
+        detected.code === 'en-GB' || detected.code === 'en-IN' || detected.code === 'hi-IN'
+          ? detected.code
+          : 'hi-IN',
       isCodeSwitched: rawSegments.length > 1 || detected.isCodeSwitched,
       styleUsed: style.key,
       profileId: profile.id,

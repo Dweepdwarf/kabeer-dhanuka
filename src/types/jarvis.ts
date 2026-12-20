@@ -148,9 +148,9 @@ export type ParticleQuality = 'low' | 'balanced' | 'high' | 'ultra';
 
 export type ListeningMode = 'push-to-talk' | 'conversation' | 'wake-word';
 
-export type VoiceLanguage = 'auto' | 'en-GB' | 'en-IN' | 'hi-IN';
+export type VoiceLanguage = 'auto' | 'en-GB' | 'en-IN' | 'hi-IN' | 'ur-PK' | 'as-IN';
 
-export type VoiceTransportMode = 'idle' | 'browser-voice';
+export type VoiceTransportMode = 'idle' | 'browser-voice' | 'local-whisper';
 
 export type VoiceSessionStatus =
   | 'inactive'
@@ -172,7 +172,7 @@ export type MicPrivacyState =
   | 'permission-denied'
   | 'unavailable';
 
-export type VoiceOutputProvider = 'python-piper' | 'native' | 'browser';
+export type VoiceOutputProvider = 'elevenlabs' | 'kokoro' | 'python-piper' | 'native' | 'browser';
 
 export type SpeakingStyleId =
   | 'neutral'

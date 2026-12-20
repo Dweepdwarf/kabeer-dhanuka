@@ -18,6 +18,10 @@ import {
 import { VoicePhase2Panel } from './settings/VoicePhase2Panel';
 import { MemorySyncPanel } from './settings/MemorySyncPanel';
 import { PcControlPanel } from './settings/PcControlPanel';
+import { ApiSecretsPanel } from './settings/ApiSecretsPanel';
+import { Phase5ConnectionsPanel } from './settings/Phase5ConnectionsPanel';
+import { WorkflowsPanel } from './settings/WorkflowsPanel';
+import { Phase6VisionPanel } from './settings/Phase6VisionPanel';
 
 interface SettingsPanelProps {
   settings: JarvisSettings;
@@ -57,12 +61,33 @@ export type SettingsTab =
   | 'models'
   | 'integrations'
   | 'database'
-  | 'security';
+  | 'security'
+  | 'connections'
+  | 'workflows'
+  | 'api-secrets'
+  | 'camera-vision';
 
-type ActivePhase1Tab = 'brains' | 'memory' | 'voice' | 'pc' | 'vault' | 'studio' | 'performance' | 'latency' | 'logs';
+type ActivePhase1Tab =
+  | 'brains'
+  | 'memory'
+  | 'voice'
+  | 'camera-vision'
+  | 'connections'
+  | 'workflows'
+  | 'api-secrets'
+  | 'pc'
+  | 'vault'
+  | 'studio'
+  | 'performance'
+  | 'latency'
+  | 'logs';
 
 const TABS: Array<{ key: ActivePhase1Tab; label: string }> = [
   { key: 'brains', label: 'Brains & routing' },
+  { key: 'camera-vision', label: 'Camera & gestures' },
+  { key: 'connections', label: 'Google & accounts' },
+  { key: 'workflows', label: 'Workflows' },
+  { key: 'api-secrets', label: 'API keys & secrets' },
   { key: 'memory', label: 'Memory & sync' },
   { key: 'voice', label: 'Voice & DSP' },
   { key: 'pc', label: 'PC control & audit' },
@@ -75,10 +100,14 @@ const TABS: Array<{ key: ActivePhase1Tab; label: string }> = [
 
 function mapInitialTab(initial?: SettingsTab): ActivePhase1Tab {
   if (!initial) return 'brains';
+  if (initial === 'vision' || initial === 'camera-vision') return 'camera-vision';
+  if (initial === 'connections') return 'connections';
+  if (initial === 'workflows') return 'workflows';
+  if (initial === 'api-secrets' || initial === 'integrations') return 'api-secrets';
   if (initial === 'database' || initial === 'privacy') return 'memory';
   if (initial === 'voice' || initial === 'voice-intel') return 'voice';
   if (initial === 'security') return 'pc';
-  if (initial === 'vault' || initial === 'integrations') return 'vault';
+  if (initial === 'vault') return 'vault';
   if (initial === 'studio' || initial === 'appearance' || initial === 'animation') return 'studio';
   if (initial === 'performance') return 'performance';
   if (initial === 'latency') return 'latency';
@@ -158,6 +187,12 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
         <section className="min-h-0 flex-1 overflow-y-auto px-6 py-6 md:px-8">
           <div className="mx-auto max-w-4xl">
             {tab === 'brains' && <BrainsRoutingView />}
+            {tab === 'camera-vision' && <Phase6VisionPanel />}
+            {tab === 'connections' && <Phase5ConnectionsPanel />}
+            {tab === 'workflows' && <WorkflowsPanel />}
+            {tab === 'api-secrets' && (
+              <ApiSecretsPanel onCredentialsChanged={onCredentialsChanged} />
+            )}
             {tab === 'memory' && <MemorySyncPanel />}
             {tab === 'voice' && <VoicePhase2Panel />}
             {tab === 'pc' && <PcControlPanel />}

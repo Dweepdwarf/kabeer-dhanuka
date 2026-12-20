@@ -23,7 +23,7 @@ export type SpeakingStyleKey =
   | 'urgent'
   | 'cinematic';
 
-export type NativeLanguagePref = 'auto' | 'en-GB' | 'en-IN' | 'hi-IN';
+export type NativeLanguagePref = 'auto' | 'en-GB' | 'en-IN' | 'hi-IN' | 'ur-PK' | 'as-IN';
 
 export interface VoiceEffectsConfig {
   /** Master toggle for optional Web Audio DSP processing. */
@@ -640,9 +640,10 @@ export function prepareTextForSpeech(
     .replace(/`([^`]+)`/g, '$1')
     .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
     .replace(/[*_~#>]+/g, ' ')
-    // Normalize Hindi sentence terminators
+    // Normalize Hindi/Assamese danda and Urdu full stop terminators
     .replace(/।/g, '. ')
     .replace(/॥/g, '. ')
+    .replace(/۔/g, '. ')
     // Normalize quotes/dashes for cleaner prosody
     .replace(/[‘’]/g, "'")
     .replace(/[“”]/g, '"')
@@ -651,7 +652,7 @@ export function prepareTextForSpeech(
     .replace(/\s+/g, ' ')
     .trim();
 
-  // Apply technical pronunciation dictionary only outside Devanagari tokens
+  // Apply technical pronunciation dictionary only outside Indic/Arabic script runs
   for (const [pattern, replacement] of PRONUNCIATION_DICTIONARY) {
     text = text.replace(pattern, replacement);
   }
@@ -664,7 +665,7 @@ export function prepareTextForSpeech(
   }
 
   // Ensure terminal punctuation for natural sentence finality
-  if (text.length > 0 && !/[.!?…]$/.test(text)) {
+  if (text.length > 0 && !/[.!?…।۔]$/.test(text)) {
     text += '.';
   }
 

@@ -16,7 +16,7 @@ export interface WakeWordMatch {
 }
 
 export interface LanguageDescriptor {
-  code: 'en-GB' | 'en-IN' | 'hi-IN' | 'as-IN';
+  code: 'en-GB' | 'en-IN' | 'hi-IN' | 'ur-PK' | 'as-IN';
   label: string;
   nativeLabel: string;
   supported: boolean;
@@ -30,29 +30,35 @@ export const VOICE_LANGUAGE_CATALOG: LanguageDescriptor[] = [
     label: 'English (British)',
     nativeLabel: 'English (UK)',
     supported: true,
-    note: 'Primary composed JARVIS accent target.',
+    note: 'Primary composed VISION accent target (ElevenLabs Flash v2.5).',
   },
   {
     code: 'en-IN',
     label: 'English (Indian)',
     nativeLabel: 'English (India)',
     supported: true,
-    note: 'Clear Indian English recognition and pronunciation.',
+    note: 'Clear Indian English recognition and pronunciation (ElevenLabs Flash v2.5).',
   },
   {
     code: 'hi-IN',
     label: 'Hindi',
     nativeLabel: 'हिन्दी',
     supported: true,
-    note: 'Natural Hindi and Hinglish code-switching support.',
+    note: 'Natural Hindi and Hinglish code-switching (ElevenLabs Flash v2.5 + local fallback).',
+  },
+  {
+    code: 'ur-PK',
+    label: 'Urdu',
+    nativeLabel: 'اردو',
+    supported: true,
+    note: 'Native Urdu script routed automatically to ElevenLabs v3 with consistent voice ID.',
   },
   {
     code: 'as-IN',
-    label: 'Assamese (Planned)',
+    label: 'Assamese',
     nativeLabel: 'অসমীয়া',
-    supported: false,
-    planned: true,
-    note: 'Reserved in the language contract; live voice support is not yet available.',
+    supported: true,
+    note: 'Native Assamese script routed automatically to ElevenLabs v3 with consistent voice ID.',
   },
 ];
 
@@ -328,32 +334,39 @@ export function getEmotionalVoiceModulation(params: {
 }
 
 /**
- * Detects wake word ("Jarvis", "Hey Jarvis", "OK Jarvis", or Hindi "जार्विस")
- * and extracts any trailing command spoken in the same breath.
+ * Detects wake word ("Vision", "Hey Vision", plus Hindi/Urdu/Assamese variants
+ * and legacy "Jarvis" alias) and extracts any trailing command spoken in the same breath.
  */
-export function detectWakeWord(transcript: string, wakeWord = 'jarvis'): WakeWordMatch {
+export function detectWakeWord(transcript: string, wakeWord = 'vision'): WakeWordMatch {
   const clean = transcript.trim();
   if (!clean) {
     return { detected: false, keyword: wakeWord, trailingCommand: '' };
   }
 
-  const normalizedWake = wakeWord.trim().toLowerCase() || 'jarvis';
+  const normalizedWake = wakeWord.trim().toLowerCase() || 'vision';
   const escaped = normalizedWake.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
-  // Match English greetings + wake word (supports both Vision and Jarvis)
+  // Match English greetings + wake word ("Vision", "Hey Vision", or explicit configured word)
   const englishPattern = new RegExp(
-    `(?:^|\\b)(?:hey|ok|okay|hi|hello|yo)?\\s*(?:${escaped}|vision|jarves|jarviss|jarvish)[,!?.:;\\s-]*([\\s\\S]*)$`,
+    `(?:^|\\b)(?:hey|ok|okay|hi|hello|yo)?\\s*(?:${escaped}|vision|jarvis|jarves|jarviss|jarvish)[,!?.:;\\s-]*([\\s\\S]*)$`,
     'i',
   );
 
-  // Match Devanagari wake word variants for Hindi users
-  const hindiPattern = /(?:^|\s)(?:हे|हेलो|नमस्ते|ओके)?\s*(?:जार्विस|जार्वीस|जर्विस)[,!?.।:;\s-]*([\s\S]*)$/;
+  // Match Hindi (Devanagari) wake variants: विज़न, विजन, जार्विस
+  const hindiPattern = /(?:^|\s)(?:हे|हेलो|नमस्ते|ओके)?\s*(?:विज़न|विजन|वीज़न|जार्विस|जार्वीस|जर्विस)[,!?.।:;\s-]*([\s\S]*)$/;
+
+  // Match Urdu (Arabic/Nastaliq) wake variants: وژن, ویژن, ہے وژن
+  const urduPattern = /(?:^|\s)(?:ہے|ہائے|ہیلو|اوکے)?\s*(?:وژن|ویژن|جاروس)[,!?.۔:;\s-]*([\s\S]*)$/;
+
+  // Match Assamese (Bengali-Assamese) wake variants: ভিজন, ভিজন্‌, হেই ভিজন
+  const assamesePattern = /(?:^|\s)(?:হেই|হেল্লো|নমস্কাৰ|অ'কে)?\s*(?:ভিজন|ভিজন্|জাৰ্ভিছ)[,!?.।:;\s-]*([\s\S]*)$/;
 
   const englishMatch = clean.match(englishPattern);
   if (englishMatch) {
+    const matchedVision = /\bvision\b/i.test(clean);
     return {
       detected: true,
-      keyword: normalizedWake,
+      keyword: matchedVision ? 'vision' : normalizedWake,
       trailingCommand: (englishMatch[1] ?? '').replace(/^[,!?.:;\s-]+/, '').trim(),
     };
   }
@@ -362,8 +375,26 @@ export function detectWakeWord(transcript: string, wakeWord = 'jarvis'): WakeWor
   if (hindiMatch) {
     return {
       detected: true,
-      keyword: 'जार्विस',
+      keyword: /विज़न|विजन|वीज़न/.test(clean) ? 'विज़न' : 'जार्विस',
       trailingCommand: (hindiMatch[1] ?? '').replace(/^[,!?.।:;\s-]+/, '').trim(),
+    };
+  }
+
+  const urduMatch = clean.match(urduPattern);
+  if (urduMatch) {
+    return {
+      detected: true,
+      keyword: 'وژن',
+      trailingCommand: (urduMatch[1] ?? '').replace(/^[,!?.۔:;\s-]+/, '').trim(),
+    };
+  }
+
+  const assameseMatch = clean.match(assamesePattern);
+  if (assameseMatch) {
+    return {
+      detected: true,
+      keyword: 'ভিজন',
+      trailingCommand: (assameseMatch[1] ?? '').replace(/^[,!?.।:;\s-]+/, '').trim(),
     };
   }
 
@@ -547,26 +578,32 @@ const HINGLISH_TOKENS = new Set([
 ]);
 
 export interface DetectedLanguageResult {
-  code: 'en-GB' | 'en-IN' | 'hi-IN';
-  script: 'latin' | 'devanagari' | 'mixed';
+  code: 'en-GB' | 'en-IN' | 'hi-IN' | 'ur-PK' | 'as-IN';
+  script: 'latin' | 'devanagari' | 'arabic' | 'assamese' | 'mixed';
   isCodeSwitched: boolean;
   confidence: number;
 }
 
 /**
- * Lightweight deterministic detector for English, Hindi (Devanagari), and
- * Hindi-English code-switching (Hinglish). Respects explicit user preference
- * when auto-detection is disabled.
+ * Lightweight deterministic detector for English, Hindi (Devanagari),
+ * Hinglish, Urdu (Arabic/Nastaliq), and Assamese (Bengali-Assamese script).
  */
 export function detectSpokenLanguage(
   text: string,
   preferred: VoiceLanguage = 'auto',
   autoDetect = true,
 ): DetectedLanguageResult {
+  const scriptForCode = (code: VoiceLanguage): DetectedLanguageResult['script'] => {
+    if (code === 'hi-IN') return 'devanagari';
+    if (code === 'ur-PK') return 'arabic';
+    if (code === 'as-IN') return 'assamese';
+    return 'latin';
+  };
+
   if (!autoDetect && preferred !== 'auto') {
     return {
       code: preferred,
-      script: preferred === 'hi-IN' ? 'devanagari' : 'latin',
+      script: scriptForCode(preferred),
       isCodeSwitched: false,
       confidence: 1,
     };
@@ -574,20 +611,43 @@ export function detectSpokenLanguage(
 
   const trimmed = text.trim();
   if (!trimmed) {
+    const fallback = preferred === 'auto' ? 'en-IN' : preferred;
     return {
-      code: preferred === 'auto' ? 'en-IN' : preferred,
-      script: preferred === 'hi-IN' ? 'devanagari' : 'latin',
+      code: fallback,
+      script: scriptForCode(fallback),
       isCodeSwitched: false,
       confidence: 0.4,
     };
   }
 
   const devanagariChars = (trimmed.match(/[\u0900-\u097F]/g) ?? []).length;
+  const assameseChars = (trimmed.match(/[\u0980-\u09FF]/g) ?? []).length;
+  const arabicChars = (trimmed.match(/[\u0600-\u06FF\u0750-\u077F\uFB50-\uFDFF\uFE70-\uFEFF]/g) ?? []).length;
   const latinChars = (trimmed.match(/[A-Za-z]/g) ?? []).length;
   const words = trimmed
     .toLowerCase()
-    .split(/[^a-zA-Z0-9\u0900-\u097F]+/)
+    .split(/[^a-zA-Z0-9\u0900-\u09FF\u0600-\u06FF]+/)
     .filter(Boolean);
+
+  if (arabicChars > 0 && arabicChars >= devanagariChars && arabicChars >= assameseChars) {
+    const isCodeSwitched = latinChars > 3;
+    return {
+      code: 'ur-PK',
+      script: isCodeSwitched ? 'mixed' : 'arabic',
+      isCodeSwitched,
+      confidence: isCodeSwitched ? 0.88 : 0.96,
+    };
+  }
+
+  if (assameseChars > 0 && assameseChars >= devanagariChars) {
+    const isCodeSwitched = latinChars > 3;
+    return {
+      code: 'as-IN',
+      script: isCodeSwitched ? 'mixed' : 'assamese',
+      isCodeSwitched,
+      confidence: isCodeSwitched ? 0.88 : 0.96,
+    };
+  }
 
   if (devanagariChars > 0) {
     const isCodeSwitched = latinChars > 3;
@@ -614,7 +674,14 @@ export function detectSpokenLanguage(
   }
 
   return {
-    code: preferred === 'en-GB' ? 'en-GB' : preferred === 'en-IN' ? 'en-IN' : 'en-GB',
+    code:
+      preferred === 'en-GB'
+        ? 'en-GB'
+        : preferred === 'en-IN'
+          ? 'en-IN'
+          : preferred === 'ur-PK' || preferred === 'as-IN'
+            ? preferred
+            : 'en-GB',
     script: 'latin',
     isCodeSwitched: false,
     confidence: 0.82,
@@ -658,7 +725,7 @@ const AVOID_FEMALE_HINTS = [
  */
 export function selectBestVoice(
   voices: MinimalVoiceInfo[],
-  targetLang: VoiceLanguage | 'en-GB' | 'en-IN' | 'hi-IN',
+  targetLang: VoiceLanguage,
   selectedVoiceUri?: string,
 ): MinimalVoiceInfo | null {
   if (!voices.length) return null;

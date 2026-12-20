@@ -851,7 +851,10 @@ class LocalJarvisTtsEngine {
         synthMs,
         initMs,
         rtf,
-        detectedLang: detected.code,
+        detectedLang:
+          detected.code === 'en-GB' || detected.code === 'en-IN' || detected.code === 'hi-IN'
+            ? detected.code
+            : 'hi-IN',
         isCodeSwitched: rawSegments.length > 1 || detected.isCodeSwitched,
         styleUsed: style.key,
         profileId: profile.id,

@@ -48,6 +48,7 @@ import {
 import {
   browserTtsPreviewService,
   fetchVoiceStatus,
+  hybridTtsStreamPlayer,
   nativeVoicePreviewPlayer,
   type NativePlaybackMeta,
   type VoiceStatusResponse,
@@ -310,6 +311,7 @@ export const VoiceSettingsSection: React.FC<VoiceSettingsSectionProps> = ({
   };
 
   const handleStopPreview = () => {
+    hybridTtsStreamPlayer.cancel();
     nativeVoicePreviewPlayer.cancel();
     browserTtsPreviewService.cancel();
     setPreviewPlaying(false);
@@ -358,6 +360,40 @@ export const VoiceSettingsSection: React.FC<VoiceSettingsSectionProps> = ({
         voiceUri: settings.selectedVoiceUri || undefined,
       });
       setPreviewPlaying(false);
+      return;
+    }
+
+    if (settings.voiceOutputProvider === 'elevenlabs' || settings.voiceOutputProvider === 'kokoro') {
+      const result = await hybridTtsStreamPlayer.speak(phrase, {
+        preferredEngine: settings.voiceOutputProvider === 'kokoro' ? 'kokoro' : 'elevenlabs',
+        profileId: settings.nativeVoiceProfileId,
+        style: overrideStyle ?? settings.defaultSpeakingStyle,
+        emotion: settings.emotionalVoiceDelivery ? currentEmotion : 'neutral',
+        emotionalDeliveryEnabled: settings.emotionalVoiceDelivery,
+        language: settings.preferredLanguage,
+        hinglishSwitching: settings.hinglishSwitching,
+        speed: settings.speechPace,
+        expressiveness: settings.voiceExpressiveness,
+        intensity: settings.voiceIntensity,
+        volume: settings.voiceVolume,
+        onStart: (meta) => setLastPreviewMeta(meta),
+      });
+      if (result.fallbackBrowser) {
+        await browserTtsPreviewService.speak(phrase, {
+          rate: settings.speechPace,
+          pitch: 0.96,
+          volume: settings.voiceVolume,
+          lang: settings.preferredLanguage === 'auto' ? 'en-GB' : settings.preferredLanguage,
+          voiceUri: settings.selectedVoiceUri || undefined,
+        });
+      }
+      setPreviewPlaying(false);
+      setPreviewPaused(false);
+      if (!result.ok && result.error && result.error !== 'Cancelled.') {
+        setPreviewError(result.error);
+      } else if (result.meta) {
+        setLastPreviewMeta(result.meta);
+      }
       return;
     }
 
@@ -776,8 +812,10 @@ export const VoiceSettingsSection: React.FC<VoiceSettingsSectionProps> = ({
               }
               className="mt-1.5 w-full rounded-lg border border-white/[0.1] bg-[#14141B] px-3 py-2 text-[12px] text-[#F2F2F5] outline-none focus:border-[#7C3AED]/60"
             >
-              <option value="python-piper">JARVIS Fast Python (Piper ONNX · Local)</option>
-              <option value="native">JARVIS Kokoro-82M ONNX (Node · Local)</option>
+              <option value="elevenlabs">ElevenLabs Primary (Flash v2.5 EN/HI · v3 UR/AS · auto fallback)</option>
+              <option value="kokoro">Kokoro-82M ONNX (Local fallback)</option>
+              <option value="python-piper">Piper ONNX (Local fallback)</option>
+              <option value="native">JARVIS Kokoro-82M ONNX (Node · Legacy)</option>
               <option value="browser">Browser Speech Synthesis (manual mode)</option>
             </select>
           </label>

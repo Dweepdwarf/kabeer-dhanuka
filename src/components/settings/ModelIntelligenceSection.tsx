@@ -32,6 +32,7 @@ import {
   type VoiceLatencySummary,
 } from '../../services/voiceLatencyTracker';
 import type { BrainModelAssignment, ModelRuntimeMetrics } from '../../types/multiBrain';
+import { MultiProviderPanel } from './MultiProviderPanel';
 
 function formatRelative(iso: string | null): string {
   if (!iso) return 'Not yet checked';
@@ -268,6 +269,8 @@ export const ModelIntelligenceSection: React.FC<{
 
   return (
     <div className="space-y-6">
+      <MultiProviderPanel onUpdated={() => { onCredentialsChanged?.(); }} />
+
       {/* Failover transparency banner when active */}
       {nm?.lastFailoverNotice && (
         <div className="flex items-start gap-2.5 rounded-xl border border-amber-500/25 bg-amber-500/[0.06] px-4 py-3 text-[12px] text-amber-200">

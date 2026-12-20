@@ -24,7 +24,8 @@ export class SentenceChunker {
   push(delta: string): string[] {
     this.buffer += delta;
     const ready: string[] = [];
-    const boundaryRe = /([.!?।]+[\s\n]+|\n{2,})/;
+    // Split on English/Latin (.!?), Hindi/Assamese danda (।), Urdu full stop (۔), or paragraph breaks
+    const boundaryRe = /([.!?।۔]+[\s\n]+|\n{2,})/;
 
     while (true) {
       const m = boundaryRe.exec(this.buffer);
@@ -65,6 +66,8 @@ const INCOMPLETE_TRAILING_WORDS = new Set([
   'and', 'but', 'or', 'so', 'because', 'if', 'then', 'when', 'with', 'to', 'for',
   'of', 'the', 'a', 'an', 'uh', 'um', 'er', 'like', 'maybe',
   'aur', 'lekin', 'magar', 'kyunki', 'toh', 'agar', 'ya', 'ki', 'ka', 'ke',
+  'اور', 'لیکن', 'مگر', 'کیونکہ', 'تو', 'اگر', 'یا',
+  'আৰু', 'কিন্তু', 'কাৰণ', 'যদি', 'বা',
 ]);
 
 export interface TurnDecision {

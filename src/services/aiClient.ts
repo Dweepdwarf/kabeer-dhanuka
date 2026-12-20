@@ -1185,5 +1185,157 @@ export async function restoreDatabaseBackup(bundle: unknown): Promise<{
   return payload as { ok: boolean; imported: number; skippedOlder: number; total: number };
 }
 
+// --- Hybrid ElevenLabs Streaming TTS & Local Audio Engine Helpers ---
+export interface ElevenLabsVoiceOption {
+  voiceId: string;
+  name: string;
+  category: string;
+  accent: string | null;
+  gender: string | null;
+  language: string | null;
+  previewUrl: string | null;
+}
+
+export interface LocalAudioEngineStatusDto {
+  connected: boolean;
+  wsPath: string;
+  device: string | null;
+  cudaAvailable: boolean;
+  sttModel: string | null;
+  sttReady: boolean;
+  vadEngine: string | null;
+  wakeEngine: string | null;
+  customWakeModelLoaded: boolean;
+  chunkMs: number | null;
+  lastEventAtIso: string | null;
+  lastWakeAtIso: string | null;
+  lastBargeInMs: number | null;
+  lastError: string | null;
+  requiresTokenEnv: boolean;
+}
+
+export async function saveElevenLabsKey(
+  apiKey: string,
+  skipTest = false,
+): Promise<{
+  ok: boolean;
+  status: CredentialStatusSummary;
+  verification?: { ok: boolean; subscription?: { tier?: string | null; characterCount?: number | null; characterLimit?: number | null; latencyMs?: number } };
+}> {
+  const headers = await getOptionalHeaders();
+  const res = await fetch('/api/credentials/elevenlabs', {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json', ...headers },
+    body: JSON.stringify({ apiKey, skipTest }),
+  });
+  const payload = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+  if (!res.ok) {
+    throw new AiApiError(
+      typeof payload.error === 'string' ? payload.error : 'Unable to save ElevenLabs API key.',
+      typeof payload.code === 'string' ? payload.code : 'API_ERROR',
+      res.status,
+    );
+  }
+  return payload as {
+    ok: boolean;
+    status: CredentialStatusSummary;
+    verification?: { ok: boolean; subscription?: { tier?: string | null; characterCount?: number | null; characterLimit?: number | null; latencyMs?: number } };
+  };
+}
+
+export async function removeElevenLabsKey(): Promise<{ ok: boolean; status: CredentialStatusSummary }> {
+  const headers = await getOptionalHeaders();
+  const res = await fetch('/api/credentials/elevenlabs', {
+    method: 'DELETE',
+    headers,
+  });
+  const payload = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+  if (!res.ok) {
+    throw new AiApiError(
+      typeof payload.error === 'string' ? payload.error : 'Unable to remove ElevenLabs API key.',
+      'API_ERROR',
+      res.status,
+    );
+  }
+  return payload as { ok: boolean; status: CredentialStatusSummary };
+}
+
+export async function testElevenLabsConnection(apiKey?: string): Promise<{
+  ok: boolean;
+  tier: string | null;
+  characterCount: number | null;
+  characterLimit: number | null;
+  latencyMs: number;
+  status: CredentialStatusSummary;
+}> {
+  const headers = await getOptionalHeaders();
+  const res = await fetch('/api/voice/elevenlabs/test', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...headers },
+    body: JSON.stringify(apiKey ? { apiKey } : {}),
+  });
+  const payload = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+  if (!res.ok) {
+    throw new AiApiError(
+      typeof payload.error === 'string' ? payload.error : 'ElevenLabs verification failed.',
+      typeof payload.code === 'string' ? payload.code : 'API_ERROR',
+      res.status,
+    );
+  }
+  return payload as {
+    ok: boolean;
+    tier: string | null;
+    characterCount: number | null;
+    characterLimit: number | null;
+    latencyMs: number;
+    status: CredentialStatusSummary;
+  };
+}
+
+export async function fetchElevenLabsVoices(): Promise<{
+  ok: boolean;
+  voices: ElevenLabsVoiceOption[];
+  latencyMs: number;
+}> {
+  const headers = await getOptionalHeaders();
+  const res = await fetch('/api/voice/elevenlabs/voices', { headers });
+  const payload = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+  if (!res.ok) {
+    throw new AiApiError(
+      typeof payload.error === 'string' ? payload.error : 'Unable to list ElevenLabs voices.',
+      typeof payload.code === 'string' ? payload.code : 'API_ERROR',
+      res.status,
+    );
+  }
+  return payload as { ok: boolean; voices: ElevenLabsVoiceOption[]; latencyMs: number };
+}
+
+export async function fetchLocalAudioEngineStatus(): Promise<LocalAudioEngineStatusDto | null> {
+  try {
+    const headers = await getOptionalHeaders();
+    const res = await fetch('/api/voice/engine/local-status', { headers });
+    if (!res.ok) return null;
+    const payload = (await res.json()) as { status?: LocalAudioEngineStatusDto };
+    return payload.status ?? null;
+  } catch {
+    return null;
+  }
+}
+
+export async function triggerLocalBargeIn(): Promise<boolean> {
+  try {
+    const headers = await getOptionalHeaders();
+    const res = await fetch('/api/voice/engine/barge-in', {
+      method: 'POST',
+      headers,
+    });
+    if (!res.ok) return false;
+    const payload = (await res.json()) as { sentToLocalEngine?: boolean };
+    return Boolean(payload.sentToLocalEngine);
+  } catch {
+    return false;
+  }
+}
+
 // Re-export authFetch so unused warning doesn't happen if needed later
 export { authFetch };

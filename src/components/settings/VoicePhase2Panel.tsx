@@ -2,15 +2,28 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
   CheckCircle2,
+  Cpu,
+  KeyRound,
   Loader2,
   Mic,
   Play,
   RefreshCw,
   Sliders,
   Square,
+  Trash2,
+  Volume2,
   Zap,
 } from 'lucide-react';
 import { authFetch } from '../../lib/firebase';
+import {
+  fetchElevenLabsVoices,
+  fetchLocalAudioEngineStatus,
+  removeElevenLabsKey,
+  saveElevenLabsKey,
+  testElevenLabsConnection,
+  type ElevenLabsVoiceOption,
+  type LocalAudioEngineStatusDto,
+} from '../../services/aiClient';
 import {
   applyMetallicIntensity,
   DEFAULT_METALLIC_PARAMS,
@@ -21,6 +34,7 @@ import {
 } from '../../services/voice/metallicDsp';
 import { matchFastPathCommand } from '../../services/voice/fastPathCommands';
 import { BargeInController } from '../../services/voice/voiceTurnEngine';
+import { hybridTtsStreamPlayer, fetchVoiceStatus, type VoiceStatusResponse } from '../../services/voiceOrchestrator';
 
 interface VoiceLatencyDiag {
   stage: string;
@@ -38,26 +52,48 @@ interface VoiceLatencySummaryDto {
 }
 
 interface VoicePhase2Settings {
+  primaryTts: 'elevenlabs' | 'kokoro' | 'piper' | 'browser';
+  elevenLabsVoiceId: string;
+  elevenLabsFastModel: string;
+  elevenLabsMultilingualModel: string;
+  stability: number;
+  similarityBoost: number;
+  styleExaggeration: number;
+  sttEngine: 'local-whisper' | 'browser';
+  useCuda: boolean;
+  whisperModel: 'tiny' | 'base' | 'small' | 'medium';
   dsp: MetallicDspParams;
   language: 'auto' | 'en' | 'hi' | 'ur' | 'as';
   micDeviceId: string;
   wakeWordSensitivity: number;
+  customWakeModelPath: string;
   pushToTalkHotkey: string;
   silentTextMode: boolean;
   vadEndWindowMs: number;
   ownVoiceConsent: boolean;
 }
 
-const STORAGE_KEY = 'jarvis.voicePhase2.v1';
+const STORAGE_KEY = 'jarvis.voicePhase2.v2';
 
 const DEFAULT_PHASE2: VoicePhase2Settings = {
+  primaryTts: 'elevenlabs',
+  elevenLabsVoiceId: 'JBFqnCBsd6RMkjVDRZzb',
+  elevenLabsFastModel: 'eleven_flash_v2_5',
+  elevenLabsMultilingualModel: 'eleven_v3',
+  stability: 0.56,
+  similarityBoost: 0.78,
+  styleExaggeration: 0.12,
+  sttEngine: 'local-whisper',
+  useCuda: true,
+  whisperModel: 'base',
   dsp: { ...DEFAULT_METALLIC_PARAMS },
   language: 'auto',
   micDeviceId: 'default',
   wakeWordSensitivity: 0.62,
+  customWakeModelPath: '',
   pushToTalkHotkey: 'Ctrl+Space',
   silentTextMode: false,
-  vadEndWindowMs: 400,
+  vadEndWindowMs: 380,
   ownVoiceConsent: false,
 };
 
@@ -83,10 +119,18 @@ export const VoicePhase2Panel: React.FC = () => {
   const [latency, setLatency] = useState<VoiceLatencySummaryDto | null>(null);
   const [loadingLatency, setLoadingLatency] = useState(true);
   const [playing, setPlaying] = useState(false);
+  const [testingStream, setTestingStream] = useState(false);
+  const [streamReport, setStreamReport] = useState<string | null>(null);
   const [previewLevel, setPreviewLevel] = useState(0);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [cmdInput, setCmdInput] = useState('set timer for 5 minutes');
   const [cmdResult, setCmdResult] = useState<string | null>(null);
+  const [voiceStatus, setVoiceStatus] = useState<VoiceStatusResponse | null>(null);
+  const [localEngine, setLocalEngine] = useState<LocalAudioEngineStatusDto | null>(null);
+  const [elKeyInput, setElKeyInput] = useState('');
+  const [elBusy, setElBusy] = useState(false);
+  const [elVoices, setElVoices] = useState<ElevenLabsVoiceOption[]>([]);
   const bargeInRef = useRef(new BargeInController());
   const stopAudioRef = useRef<(() => void) | null>(null);
 
@@ -132,10 +176,152 @@ export const VoicePhase2Panel: React.FC = () => {
     }
   }, []);
 
+  const refreshVoiceInfra = useCallback(async () => {
+    const [status, engineRes, settingsRes] = await Promise.all([
+      fetchVoiceStatus(),
+      fetchLocalAudioEngineStatus(),
+      authFetch('/api/v2/voice/settings').catch(() => null),
+    ]);
+    if (status) {
+      setVoiceStatus(status);
+      if (status.elevenLabsConfigured) {
+        void fetchElevenLabsVoices()
+          .then((r) => setElVoices(r.voices))
+          .catch(() => {});
+      } else {
+        setElVoices([]);
+      }
+    }
+    if (engineRes) setLocalEngine(engineRes);
+    if (settingsRes && settingsRes.ok) {
+      const payload = (await settingsRes.json().catch(() => null)) as { settings?: Partial<VoicePhase2Settings> } | null;
+      if (payload?.settings) {
+        const merged: VoicePhase2Settings = {
+          ...DEFAULT_PHASE2,
+          ...payload.settings,
+          dsp: { ...DEFAULT_METALLIC_PARAMS, ...(payload.settings.dsp ?? {}) },
+        };
+        setCfg(merged);
+        try {
+          window.localStorage.setItem(STORAGE_KEY, JSON.stringify(merged));
+        } catch {
+          // Ignore
+        }
+      }
+    }
+  }, []);
+
   useEffect(() => {
     void refreshMics();
     void loadLatency();
-  }, [refreshMics, loadLatency]);
+    void refreshVoiceInfra();
+  }, [refreshMics, loadLatency, refreshVoiceInfra]);
+
+  const handleSaveElKey = async () => {
+    const clean = elKeyInput.trim();
+    if (!clean) {
+      setErrorMsg('Paste your ElevenLabs API key first.');
+      return;
+    }
+    setElBusy(true);
+    setErrorMsg(null);
+    setStatusMsg(null);
+    try {
+      const res = await saveElevenLabsKey(clean, false);
+      setElKeyInput('');
+      const ms = res.verification?.subscription?.latencyMs;
+      setStatusMsg(
+        `ElevenLabs API key verified and stored encrypted on server${ms ? ` (${ms} ms)` : ''}.`,
+      );
+      await refreshVoiceInfra();
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Unable to save ElevenLabs key.');
+    } finally {
+      setElBusy(false);
+    }
+  };
+
+  const handleTestElKey = async () => {
+    setElBusy(true);
+    setErrorMsg(null);
+    setStatusMsg(null);
+    try {
+      const res = await testElevenLabsConnection();
+      setStatusMsg(
+        `ElevenLabs connected (${res.tier ?? 'active'}) · ${res.latencyMs} ms${
+          res.characterLimit ? ` · ${res.characterCount ?? 0}/${res.characterLimit} chars` : ''
+        }.`,
+      );
+      await refreshVoiceInfra();
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'ElevenLabs key test failed.');
+    } finally {
+      setElBusy(false);
+    }
+  };
+
+  const handleRemoveElKey = async () => {
+    setElBusy(true);
+    setErrorMsg(null);
+    setStatusMsg(null);
+    try {
+      await removeElevenLabsKey();
+      setStatusMsg('ElevenLabs API key removed from server vault. Fallback chain active.');
+      await refreshVoiceInfra();
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Unable to remove ElevenLabs key.');
+    } finally {
+      setElBusy(false);
+    }
+  };
+
+  const handleTestStreamingTts = async () => {
+    if (testingStream) {
+      hybridTtsStreamPlayer.cancel();
+      setTestingStream(false);
+      return;
+    }
+    setTestingStream(true);
+    setStreamReport(null);
+    setErrorMsg(null);
+    const sample =
+      cfg.language === 'hi'
+        ? 'नमस्ते, मैं विज़न हूँ। स्ट्रीमिंग वॉइस तैयार है।'
+        : cfg.language === 'ur'
+          ? 'السلام علیکم، میں ویژن ہوں۔ تمام نظام تیار ہیں۔'
+          : cfg.language === 'as'
+            ? 'নমস্কাৰ, মই ভিজন। সকলো ব্যৱস্থা সাজু আছে।'
+            : 'Vision online. Hybrid streaming voice active across all twenty-two brains.';
+    const t0 = performance.now();
+    try {
+      const res = await hybridTtsStreamPlayer.speak(sample, {
+        preferredEngine: cfg.primaryTts,
+        elevenLabsVoiceId: cfg.elevenLabsVoiceId,
+        language: cfg.language === 'auto' ? 'auto' : cfg.language === 'hi' ? 'hi-IN' : cfg.language === 'ur' ? 'ur-PK' : cfg.language === 'as' ? 'as-IN' : 'en-GB',
+        onAmplitude: (lvl) => setPreviewLevel(lvl),
+      });
+      const elapsed = Math.round(performance.now() - t0);
+      if (res.meta) {
+        const engineLabel = res.fallbackBrowser ? 'browser (fallback signal)' : res.meta.engine ?? 'unknown';
+        setStreamReport(
+          `Engine: ${engineLabel} · Model: ${res.meta.modelId ?? 'n/a'} · Lang: ${res.meta.lang} · TTFB: ${res.meta.synthMs} ms (total ${elapsed} ms)${
+            res.meta.fallbackUsed && res.meta.fallbackReason ? ` · Fallback reason: ${res.meta.fallbackReason}` : ''
+          }`,
+        );
+      } else if (!res.ok) {
+        setErrorMsg(res.error ?? 'Streaming TTS test failed.');
+      }
+      if (res.fallbackBrowser && typeof window !== 'undefined' && 'speechSynthesis' in window) {
+        const u = new SpeechSynthesisUtterance(sample);
+        window.speechSynthesis.speak(u);
+      }
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Streaming TTS test failed.');
+    } finally {
+      setTestingStream(false);
+      setPreviewLevel(0);
+    }
+  };
 
   const selectPreset = (preset: MetallicPresetId) => {
     persist({
@@ -229,19 +415,27 @@ export const VoicePhase2Panel: React.FC = () => {
     <div className="space-y-6">
       <div className="flex flex-wrap items-start justify-between gap-4 border-b border-white/[0.07] pb-5">
         <div>
-          <h2 className="text-[16px] font-medium text-[#F2F2F5]">Voice &amp; Metallic DSP</h2>
+          <h2 className="text-[16px] font-medium text-[#F2F2F5]">Hybrid Voice &amp; Local STT</h2>
           <p className="mt-1 text-[12px] text-[#8B8B96]">
-            Original robotic voice synthesis with real-time metallic DSP, barge-in, fast-path commands, and 7-stage latency tracking.
+            ElevenLabs streaming TTS (Flash v2.5 EN/HI · v3 UR/AS, one voice across all 22 brains) with Kokoro → Piper → Browser fallback, local faster-whisper, Silero VAD, and &quot;Vision&quot; wake word.
           </p>
         </div>
         <div className="flex flex-wrap gap-2">
           <button
             type="button"
-            onClick={() => void handlePlayPreview()}
+            onClick={() => void handleTestStreamingTts()}
             className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--jarvis-accent)] px-3.5 py-2 text-[12px] font-medium text-white hover:opacity-90"
           >
+            {testingStream ? <Square className="h-3.5 w-3.5" /> : <Volume2 className="h-3.5 w-3.5" />}
+            {testingStream ? 'Stop Stream' : 'Test Streaming TTS'}
+          </button>
+          <button
+            type="button"
+            onClick={() => void handlePlayPreview()}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-white/[0.1] bg-white/[0.04] px-3 py-2 text-[12px] text-[#F2F2F5] hover:bg-white/[0.08]"
+          >
             {playing ? <Square className="h-3.5 w-3.5" /> : <Play className="h-3.5 w-3.5" />}
-            {playing ? 'Stop' : 'Test Metallic Voice'}
+            {playing ? 'Stop' : 'DSP Preview'}
           </button>
           <button
             type="button"
@@ -259,6 +453,182 @@ export const VoicePhase2Panel: React.FC = () => {
           <span>{statusMsg}</span>
         </div>
       )}
+
+      {errorMsg && (
+        <div className="flex items-center gap-2 rounded-lg border border-rose-500/30 bg-rose-500/10 px-3.5 py-2 text-[12px] text-rose-300">
+          <AlertTriangle className="h-4 w-4 shrink-0" />
+          <span>{errorMsg}</span>
+        </div>
+      )}
+
+      {streamReport && (
+        <div className="rounded-lg border border-white/[0.08] bg-[#0B0B10]/80 px-3.5 py-2 font-mono text-[11px] text-[#D4D4DC]">
+          {streamReport}
+        </div>
+      )}
+
+      {/* ElevenLabs Primary TTS & Server-Side Key Vault */}
+      <div className="space-y-4 rounded-xl border border-white/[0.08] bg-white/[0.02] p-4">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="inline-flex items-center gap-2 text-[13px] font-medium text-[#F2F2F5]">
+            <KeyRound className="h-4 w-4 text-[var(--jarvis-accent)]" />
+            ElevenLabs Primary Streaming TTS
+          </div>
+          <span
+            className={`text-[11px] font-medium ${
+              voiceStatus?.elevenLabsConfigured ? 'text-emerald-400' : 'text-amber-300'
+            }`}
+          >
+            {voiceStatus?.elevenLabsConfigured
+              ? `Configured (${voiceStatus.elevenLabsSource ?? 'vault'})`
+              : 'Not configured · Fallback active'}
+          </span>
+        </div>
+
+        <div className="flex flex-wrap gap-2">
+          <input
+            type="password"
+            value={elKeyInput}
+            onChange={(e) => setElKeyInput(e.target.value)}
+            placeholder={
+              voiceStatus?.elevenLabsConfigured
+                ? 'Replace server-side ElevenLabs key (sk_...)'
+                : 'Enter ElevenLabs API key (stored encrypted on server)'
+            }
+            autoComplete="off"
+            className="min-w-[220px] flex-1 rounded-lg border border-white/[0.1] bg-[#06060A] px-3 py-2 text-[12px] text-[#F2F2F5]"
+          />
+          <button
+            type="button"
+            disabled={elBusy}
+            onClick={() => void handleSaveElKey()}
+            className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--jarvis-accent)] px-3.5 py-2 text-[12px] font-medium text-white hover:opacity-90 disabled:opacity-50"
+          >
+            {elBusy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : null}
+            Save &amp; Verify
+          </button>
+          {voiceStatus?.elevenLabsConfigured && (
+            <>
+              <button
+                type="button"
+                disabled={elBusy}
+                onClick={() => void handleTestElKey()}
+                className="rounded-lg border border-white/[0.1] bg-white/[0.04] px-3 py-2 text-[12px] text-[#F2F2F5] hover:bg-white/[0.08]"
+              >
+                Test Key
+              </button>
+              <button
+                type="button"
+                disabled={elBusy}
+                onClick={() => void handleRemoveElKey()}
+                className="inline-flex items-center gap-1 rounded-lg border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-[12px] text-rose-300 hover:bg-rose-500/20"
+              >
+                <Trash2 className="h-3.5 w-3.5" /> Remove
+              </button>
+            </>
+          )}
+        </div>
+
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+          <label className="space-y-1 text-[12px]">
+            <span className="text-[#D4D4DC]">Locked Voice ID (shared by all 22 brains)</span>
+            {elVoices.length > 0 ? (
+              <select
+                value={cfg.elevenLabsVoiceId}
+                onChange={(e) => persist({ ...cfg, elevenLabsVoiceId: e.target.value })}
+                className="w-full rounded-lg border border-white/[0.1] bg-[#06060A] px-3 py-2 text-[12px] text-[#F2F2F5]"
+              >
+                {elVoices.map((v) => (
+                  <option key={v.voiceId} value={v.voiceId}>
+                    {v.name} {v.accent ? `(${v.accent})` : ''}
+                  </option>
+                ))}
+              </select>
+            ) : (
+              <input
+                type="text"
+                value={cfg.elevenLabsVoiceId}
+                onChange={(e) => persist({ ...cfg, elevenLabsVoiceId: e.target.value.trim() })}
+                placeholder="JBFqnCBsd6RMkjVDRZzb"
+                className="w-full rounded-lg border border-white/[0.1] bg-[#06060A] px-3 py-2 font-mono text-[12px] text-[#F2F2F5]"
+              />
+            )}
+          </label>
+
+          <label className="space-y-1 text-[12px]">
+            <span className="text-[#D4D4DC]">Primary TTS Engine</span>
+            <select
+              value={cfg.primaryTts}
+              onChange={(e) =>
+                persist({ ...cfg, primaryTts: e.target.value as VoicePhase2Settings['primaryTts'] })
+              }
+              className="w-full rounded-lg border border-white/[0.1] bg-[#06060A] px-3 py-2 text-[12px] text-[#F2F2F5]"
+            >
+              <option value="elevenlabs">ElevenLabs (auto fallback: Kokoro → Piper → Browser)</option>
+              <option value="kokoro">Kokoro-82M ONNX (offline)</option>
+              <option value="piper">Piper ONNX (offline)</option>
+              <option value="browser">Browser SpeechSynthesis</option>
+            </select>
+          </label>
+        </div>
+
+        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-white/[0.06] pt-3 text-[11px] text-[#8B8B96]">
+          <span>
+            Routing: <span className="font-mono text-[#D4D4DC]">{cfg.elevenLabsFastModel}</span> (EN/HI) ·{' '}
+            <span className="font-mono text-[#D4D4DC]">{cfg.elevenLabsMultilingualModel}</span> (UR/AS)
+          </span>
+          <span>
+            Fallbacks: Kokoro {voiceStatus?.nativeTtsReady ? 'Ready' : 'Not installed'} · Piper{' '}
+            {voiceStatus?.pythonTtsReady ? 'Ready' : 'Not installed'} · Browser Ready
+          </span>
+        </div>
+      </div>
+
+      {/* Local Python Audio Engine Status */}
+      <div className="space-y-3 rounded-xl border border-white/[0.08] bg-white/[0.02] p-4">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="inline-flex items-center gap-2 text-[13px] font-medium text-[#F2F2F5]">
+            <Cpu className="h-4 w-4 text-[var(--jarvis-accent)]" />
+            Local Audio Engine (faster-whisper + Silero VAD + &quot;Vision&quot; Wake)
+          </div>
+          <div className="flex items-center gap-2">
+            <span
+              className={`text-[11px] font-medium ${
+                localEngine?.connected ? 'text-emerald-400' : 'text-[#8B8B96]'
+              }`}
+            >
+              {localEngine?.connected ? 'Connected (loopback WS)' : 'Offline (browser STT fallback)'}
+            </span>
+            <button
+              type="button"
+              onClick={() => void refreshVoiceInfra()}
+              className="rounded-lg border border-white/[0.1] bg-white/[0.04] p-1 text-[#D4D4DC] hover:bg-white/[0.08]"
+              aria-label="Refresh voice infrastructure status"
+            >
+              <RefreshCw className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        </div>
+        <div className="grid grid-cols-2 gap-2 text-[11px] text-[#A1A1AA] sm:grid-cols-4">
+          <div>
+            Device: <span className="font-mono text-[#F2F2F5]">{localEngine?.device ?? 'n/a'}</span>
+          </div>
+          <div>
+            VAD: <span className="font-mono text-[#F2F2F5]">{localEngine?.vadEngine ?? 'silero-vad'}</span>
+          </div>
+          <div>
+            Wake: <span className="font-mono text-[#F2F2F5]">{localEngine?.wakeEngine ?? 'whisper-gate'}</span>
+          </div>
+          <div>
+            Model: <span className="font-mono text-[#F2F2F5]">{cfg.whisperModel}</span>
+          </div>
+        </div>
+        <p className="text-[11px] text-[#8B8B96]">
+          Raw microphone audio stays strictly on-device. Start{' '}
+          <span className="font-mono text-[#D4D4DC]">python -m audio_engine.engine</span> on Windows 11 with{' '}
+          <span className="font-mono text-[#D4D4DC]">JARVIS_AUDIO_ENGINE_TOKEN</span> matching your server `.env`.
+        </p>
+      </div>
 
       {/* Amplitude monitor */}
       <div className="flex items-center gap-3">

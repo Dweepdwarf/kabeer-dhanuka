@@ -55,19 +55,19 @@ const STAGE_META: Array<{ stage: VoiceStageKey; label: string; budgetMs: number;
     stage: 'wakeMs',
     label: 'Wake Word',
     budgetMs: 120,
-    fix: 'Lower wake frame hop to 10 ms or keep openWakeWord pinned to a dedicated CPU thread.',
+    fix: 'Use a lightweight custom Vision .onnx model on CPU with Silero VAD gating (0 cloud uploads).',
   },
   {
     stage: 'vadEndMs',
     label: 'VAD End',
     budgetMs: 450,
-    fix: 'Tighten end-of-speech window toward 320 ms while keeping continuation-word hold enabled.',
+    fix: 'Tighten Silero VAD end-of-speech window toward 320 ms while keeping continuation-word hold enabled.',
   },
   {
     stage: 'sttFinalMs',
     label: 'STT Final',
     budgetMs: 250,
-    fix: 'Run faster-whisper tiny/base int8 on GPU (CUDA/DirectML) and keep the model warm in VRAM.',
+    fix: 'Run local faster-whisper base/tiny float16 on RTX 3050 CUDA (or int8 CPU) with beam_size=1 kept warm.',
   },
   {
     stage: 'routeMs',
@@ -79,19 +79,19 @@ const STAGE_META: Array<{ stage: VoiceStageKey; label: string; budgetMs: number;
     stage: 'llmFirstTokenMs',
     label: 'LLM First Token',
     budgetMs: 500,
-    fix: 'Use nemotron-3.5-lightning:free for Fast Chat, keep HTTP/2 pool warm, and trigger instant ack filler.',
+    fix: 'Keep Fast Chat routed to low-latency streaming models and emit sentence 1 immediately via SentenceChunker.',
   },
   {
     stage: 'ttsFirstAudioMs',
     label: 'TTS First Audio',
-    budgetMs: 200,
-    fix: 'Start Piper/Kokoro on sentence 1 immediately and lower audio chunk size to 10 ms.',
+    budgetMs: 250,
+    fix: 'Use ElevenLabs eleven_flash_v2_5 with pcm_24000 streaming for EN/HI (eleven_v3 for UR/AS) and warm Kokoro/Piper fallbacks.',
   },
   {
     stage: 'totalMs',
     label: 'Total To Audio',
-    budgetMs: 900,
-    fix: 'Eliminate sequential waits: overlap VAD, speculative routing, sentence chunking, and streaming TTS.',
+    budgetMs: 950,
+    fix: 'Overlap Silero VAD, speculative routing, sentence chunking, and progressive PCM chunked playback.',
   },
 ];
 

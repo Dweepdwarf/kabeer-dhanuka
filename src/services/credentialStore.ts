@@ -1,10 +1,12 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import type {
-  CredentialProviderId,
-  CredentialSource,
-  CredentialStatusSummary,
+import {
+  ALL_CREDENTIAL_PROVIDERS,
+  CREDENTIAL_PROVIDER_CATALOG,
+  type CredentialProviderId,
+  type CredentialSource,
+  type CredentialStatusSummary,
   ICredentialVault,
 } from './credentialVaultContract.ts';
 import {
@@ -34,6 +36,7 @@ export interface UserAiPreferences {
   taskModels: Partial<Record<TaskCategory, string>>;
   nativeVoiceProfileId: string;
   defaultSpeakingStyle: string;
+  elevenLabsVoiceId?: string;
   multiBrain: MultiBrainPreferences;
   updatedAt: string;
 }
@@ -179,6 +182,12 @@ export function maskSecretKey(raw: string): string {
   if (trimmed.startsWith('sk-or-') && trimmed.length >= 12) {
     return `sk-or-••••••••${tail}`;
   }
+  if (trimmed.startsWith('gsk_') && trimmed.length >= 12) {
+    return `gsk_••••••••${tail}`;
+  }
+  if (trimmed.startsWith('csk-') && trimmed.length >= 12) {
+    return `csk-••••••••${tail}`;
+  }
   if (trimmed.startsWith('sk_') && trimmed.length >= 10) {
     return `sk_••••••••${tail}`;
   }
@@ -189,21 +198,43 @@ export function maskSecretKey(raw: string): string {
 }
 
 export function getEnvFallbackSecret(provider: CredentialProviderId): string | null {
-  if (provider === 'openrouter') {
-    const val = (process.env.OPENROUTER_API_KEY ?? '').trim();
-    if (!val || val === 'MY_OPENROUTER_API_KEY' || val.toLowerCase().startsWith('your_')) {
-      return null;
-    }
+  const clean = (raw: string | undefined): string | null => {
+    const val = (raw ?? '').trim();
+    if (!val || val.toLowerCase().startsWith('your_') || val.startsWith('MY_')) return null;
     return val;
-  }
-  if (provider === 'neon') {
-    const val = (process.env.NEON_DATABASE_URL ?? '').trim();
-    if (!val || val.toLowerCase().startsWith('your_') || !/^postgres(?:ql)?:\/\//i.test(val)) {
-      return null;
+  };
+  switch (provider) {
+    case 'openrouter':
+      return clean(process.env.OPENROUTER_API_KEY);
+    case 'groq':
+      return clean(process.env.GROQ_API_KEY);
+    case 'cerebras':
+      return clean(process.env.CEREBRAS_API_KEY);
+    case 'neon': {
+      const val = clean(process.env.NEON_DATABASE_URL);
+      return val && /^postgres(?:ql)?:\/\//i.test(val) ? val : null;
     }
-    return val;
+    case 'elevenlabs':
+      return clean(process.env.ELEVENLABS_API_KEY);
+    case 'meta_app_id':
+      return clean(process.env.META_APP_ID);
+    case 'meta_app_secret':
+      return clean(process.env.META_APP_SECRET);
+    case 'google_maps':
+      return clean(process.env.GOOGLE_MAPS_API_KEY);
+    case 'youtube_api':
+      return clean(process.env.YOUTUBE_API_KEY);
+    case 'whatsapp_token':
+      return clean(process.env.WHATSAPP_ACCESS_TOKEN) ?? clean(process.env.WHATSAPP_BUSINESS_TOKEN);
+    case 'whatsapp_phone_id':
+      return clean(process.env.WHATSAPP_PHONE_NUMBER_ID);
+    case 'telegram_bot':
+      return clean(process.env.TELEGRAM_BOT_TOKEN);
+    case 'discord_bot':
+      return clean(process.env.DISCORD_BOT_TOKEN);
+    default:
+      return null;
   }
-  return null;
 }
 
 export function resolveScopeKey(uid?: string | null): string {
@@ -253,8 +284,22 @@ export class EncryptedFileCredentialVault implements ICredentialVault {
     secret: string,
   ): CredentialStatusSummary {
     const clean = secret.trim();
-    if (clean.length < 8 || clean.length > 512) {
-      throw new Error('API key length looks invalid. Please check the key and try again.');
+    const meta = CREDENTIAL_PROVIDER_CATALOG.find((p) => p.id === provider);
+    const minLen = meta?.minLength ?? 6;
+    if (clean.length < minLen || clean.length > 512) {
+      throw new Error(`Credential length looks invalid (expected ${minLen}–512 characters).`);
+    }
+    if (provider === 'openrouter' && /^postgres(?:ql)?:\/\//i.test(clean)) {
+      throw new Error('Cannot save a PostgreSQL URL as an OpenRouter API key (expected sk-or-...).');
+    }
+    if (provider === 'groq' && !clean.startsWith('gsk_')) {
+      throw new Error('Invalid Groq API key format (expected key starting with gsk_).');
+    }
+    if (provider === 'cerebras' && !clean.startsWith('csk-')) {
+      throw new Error('Invalid Cerebras API key format (expected key starting with csk-).');
+    }
+    if (provider === 'neon' && !/^postgres(?:ql)?:\/\//i.test(clean)) {
+      throw new Error('Invalid Neon URL (expected postgresql://...).');
     }
     const vault = loadVault();
     const encrypted = encryptSecret(clean, vault.salt);
@@ -515,6 +560,7 @@ function defaultPreferences(): UserAiPreferences {
     taskModels: {},
     nativeVoiceProfileId: DEFAULT_NATIVE_VOICE_PROFILE,
     defaultSpeakingStyle: DEFAULT_SPEAKING_STYLE,
+    elevenLabsVoiceId: (process.env.ELEVENLABS_VOICE_ID ?? '').trim() || undefined,
     multiBrain: { ...DEFAULT_MULTI_BRAIN_PREFERENCES, brainModels: {}, preferredProviders: [] },
     updatedAt: new Date().toISOString(),
   };
@@ -565,6 +611,10 @@ export function getUserAiPreferences(scopeKey: string): UserAiPreferences {
       SAFE_VOICE_ID_PATTERN.test(saved.defaultSpeakingStyle.trim())
         ? saved.defaultSpeakingStyle.trim()
         : DEFAULT_SPEAKING_STYLE,
+    elevenLabsVoiceId:
+      typeof saved.elevenLabsVoiceId === 'string' && /^[a-zA-Z0-9_-]{4,64}$/.test(saved.elevenLabsVoiceId.trim())
+        ? saved.elevenLabsVoiceId.trim()
+        : (process.env.ELEVENLABS_VOICE_ID ?? '').trim() || undefined,
     multiBrain,
     updatedAt: saved.updatedAt ?? new Date().toISOString(),
   };
@@ -725,24 +775,23 @@ export function exportNonSecretConfig(scopeKey: string): {
   >;
   storage: ReturnType<typeof getStorageModeInfo>;
 } {
-  const orStatus = credentialVault.getStatus(scopeKey, 'openrouter');
-  const neonStatus = credentialVault.getStatus(scopeKey, 'neon');
+  const providers = {} as Record<
+    CredentialProviderId,
+    { configured: boolean; source: CredentialSource; lastVerificationOk: boolean | null }
+  >;
+  for (const providerId of ALL_CREDENTIAL_PROVIDERS) {
+    const status = credentialVault.getStatus(scopeKey, providerId);
+    providers[providerId] = {
+      configured: status.configured,
+      source: status.source,
+      lastVerificationOk: status.lastVerificationOk,
+    };
+  }
   return {
     format: 'jarvis-config-export',
     exportedAt: new Date().toISOString(),
     preferences: getUserAiPreferences(scopeKey),
-    providers: {
-      openrouter: {
-        configured: orStatus.configured,
-        source: orStatus.source,
-        lastVerificationOk: orStatus.lastVerificationOk,
-      },
-      neon: {
-        configured: neonStatus.configured,
-        source: neonStatus.source,
-        lastVerificationOk: neonStatus.lastVerificationOk,
-      },
-    },
+    providers,
     storage: getStorageModeInfo(),
   };
 }
