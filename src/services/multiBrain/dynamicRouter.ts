@@ -279,14 +279,6 @@ export function classifyBrainsForPrompt(
 }
 
 function estimateSpeedScore(model: OpenRouterModelInfo): number {
-  const stat = reliabilityStats.get(model.id);
-  if (stat && stat.attempts >= 1 && stat.avgLatencyMs > 0) {
-    if (stat.avgLatencyMs <= 900) return 24;
-    if (stat.avgLatencyMs <= 1800) return 20;
-    if (stat.avgLatencyMs <= 3200) return 15;
-    if (stat.avgLatencyMs <= 6000) return 10;
-    return 5;
-  }
   const lower = model.id.toLowerCase();
   if (/lightning|flash|mini|nano|haiku|instant|turbo|26b|8b|7b|3b|lite/.test(lower)) return 22;
   if (/ultra|550b|pro|opus|405b|70b|r1|o1|o3/.test(lower)) return 7;

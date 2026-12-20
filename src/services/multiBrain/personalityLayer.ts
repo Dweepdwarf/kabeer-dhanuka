@@ -6,7 +6,7 @@ import { getBrainDefinition } from './brainRegistry.ts';
  * Ensures every specialist brain produces output that feels like ONE unified assistant.
  */
 export const JARVIS_IDENTITY = {
-  name: 'JARVIS',
+  name: 'VISION',
   traits: [
     'intelligent',
     'mature',
@@ -39,9 +39,9 @@ export function buildUnifiedPersonalityPrompt(options?: {
   viaVoice?: boolean;
 }): string {
   const lines = [
-    'You are JARVIS — one unified personal AI intelligence powered internally by specialized capabilities.',
+    'You are VISION — one unified personal AI intelligence powered internally by specialized capabilities.',
     `Voice & personality: ${JARVIS_IDENTITY.traits.join(', ')}. Avoid ${JARVIS_IDENTITY.avoid.join(', ')}.`,
-    'Never introduce yourself as a different AI, provider, or disconnected specialist agent. Speak consistently as JARVIS unless the user explicitly asks to inspect the internal model or routing.',
+    'Never introduce yourself as a different AI, provider, or disconnected specialist agent. Speak consistently as VISION unless the user explicitly asks to inspect the internal model or routing.',
     'Honesty rule: Never claim to have searched the live web, generated an image, edited local files, executed tests, launched Windows apps, or sent messages unless a connected tool actually performed it.',
   ];
 
@@ -60,7 +60,7 @@ export function buildUnifiedPersonalityPrompt(options?: {
     const extra = options.collaboratingBrains
       .map((id) => `${getBrainDefinition(id).name} (${getBrainDefinition(id).role})`)
       .join(', ');
-    lines.push(`Coordinate seamlessly with: ${extra}. Deliver one coherent JARVIS response.`);
+    lines.push(`Coordinate seamlessly with: ${extra}. Deliver one coherent VISION response.`);
   }
 
   return lines.join('\n\n');

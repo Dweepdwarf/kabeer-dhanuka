@@ -17,7 +17,6 @@ import {
   type OpenRouterToolCall,
   type OpenRouterUsageSnapshot,
 } from '../openRouterService.ts';
-import { performanceTelemetry } from './performanceTelemetry.ts';
 
 export const PREFERRED_PRIMARY_MODEL = 'prime-intellect/intellect-4:free';
 
@@ -99,8 +98,6 @@ export type NeuralCompletionResponse =
       cacheHit?: boolean;
       deduplicated?: boolean;
       ttftMs?: number | null;
-      tokensPerSec?: number | null;
-      failoverDelayMs?: number;
       elapsedMs: number;
       toolCalls?: OpenRouterToolCall[];
       refusal?: boolean;
@@ -299,69 +296,6 @@ interface InternalModelStat extends ModelRuntimeMetrics {
   lastErrorAtMs: number | null;
   ttftSamples: number;
   latencySamples: number;
-  tpsSamples: number;
-  avgTokensPerSec: number | null;
-  lastTokensPerSec: number | null;
-  lastFailoverDelayMs: number | null;
-  toolCallsTotal: number;
-  toolCallsSucceeded: number;
-}
-
-/**
- * Computes a 0..100 empirical performance score combining measured TTFT,
- * generation speed (tok/s), full response latency, success rate, and tool reliability.
- */
-export function computeModelPerformanceScore(stat: {
-  attempts: number;
-  successes: number;
-  avgTtftMs: number | null;
-  avgTokensPerSec?: number | null;
-  avgLatencyMs: number | null;
-  toolCallsTotal?: number;
-  toolCallsSucceeded?: number;
-}): number {
-  if (stat.attempts <= 0) return 50;
-  const successRate = stat.successes / stat.attempts;
-  const reliabilityPts = successRate * 40;
-  const ttftPts =
-    stat.avgTtftMs == null
-      ? 12
-      : stat.avgTtftMs <= 600
-        ? 24
-        : stat.avgTtftMs <= 1200
-          ? 20
-          : stat.avgTtftMs <= 2500
-            ? 14
-            : stat.avgTtftMs <= 5000
-              ? 8
-              : 3;
-  const tpsPts =
-    stat.avgTokensPerSec == null
-      ? 10
-      : stat.avgTokensPerSec >= 60
-        ? 20
-        : stat.avgTokensPerSec >= 35
-          ? 16
-          : stat.avgTokensPerSec >= 18
-            ? 12
-            : stat.avgTokensPerSec >= 8
-              ? 7
-              : 3;
-  const latencyPts =
-    stat.avgLatencyMs == null
-      ? 5
-      : stat.avgLatencyMs <= 2000
-        ? 10
-        : stat.avgLatencyMs <= 5000
-          ? 7
-          : stat.avgLatencyMs <= 10000
-            ? 4
-            : 1;
-  const toolPts =
-    stat.toolCallsTotal && stat.toolCallsTotal > 0
-      ? ((stat.toolCallsSucceeded ?? 0) / stat.toolCallsTotal) * 6
-      : 4;
-  return Math.max(0, Math.min(100, Math.round(reliabilityPts + ttftPts + tpsPts + latencyPts + toolPts)));
 }
 
 interface QueueWaiter {
@@ -416,8 +350,6 @@ export class NeuralRequestManager {
   private lastFailoverNotice: string | null = null;
   private lastFailoverAtIso: string | null = null;
   private lastErrorMessage: string | null = null;
-  private accountQuotaUntilMs: number | null = null;
-  private accountQuotaReason: string | null = null;
 
   constructor(options?: {
     maxConcurrency?: number;
@@ -455,8 +387,6 @@ export class NeuralRequestManager {
     this.lastFailoverNotice = null;
     this.lastFailoverAtIso = null;
     this.lastErrorMessage = null;
-    this.accountQuotaUntilMs = null;
-    this.accountQuotaReason = null;
   }
 
   private getOrCreateStat(modelId: string, catalog?: OpenRouterModelInfo[]): InternalModelStat {
@@ -479,12 +409,6 @@ export class NeuralRequestManager {
         avgTtftMs: null,
         lastTtftMs: null,
         lastFullResponseMs: null,
-        avgTokensPerSec: null,
-        lastTokensPerSec: null,
-        lastFailoverDelayMs: null,
-        toolCallsTotal: 0,
-        toolCallsSucceeded: 0,
-        performanceScore: 50,
         lastSuccessAtIso: null,
         lastErrorAtIso: null,
         lastErrorCode: null,
@@ -496,7 +420,6 @@ export class NeuralRequestManager {
         lastErrorAtMs: null,
         ttftSamples: 0,
         latencySamples: 0,
-        tpsSamples: 0,
       };
       this.modelStats.set(modelId, stat);
     } else if (catInfo) {
@@ -575,8 +498,7 @@ export class NeuralRequestManager {
     elapsedMs: number,
     ttftMs: number | null,
     catalog?: OpenRouterModelInfo[],
-    meta?: { completionTokens?: number; hadToolCalls?: boolean; failoverDelayMs?: number },
-  ): number | null {
+  ): void {
     const now = this.nowFn();
     const stat = this.getOrCreateStat(modelId, catalog);
     stat.attempts += 1;
@@ -600,33 +522,8 @@ export class NeuralRequestManager {
           ? Math.round(ttftMs)
           : Math.round(stat.avgTtftMs * 0.7 + ttftMs * 0.3);
     }
-    let measuredTps: number | null = null;
-    if (meta?.completionTokens && meta.completionTokens > 0 && elapsedMs > 50) {
-      const genMs =
-        ttftMs !== null && elapsedMs > ttftMs + 50 ? elapsedMs - ttftMs : elapsedMs;
-      measuredTps = Math.round((meta.completionTokens / (genMs / 1000)) * 10) / 10;
-      if (Number.isFinite(measuredTps) && measuredTps > 0 && measuredTps < 2000) {
-        stat.lastTokensPerSec = measuredTps;
-        stat.tpsSamples += 1;
-        stat.avgTokensPerSec =
-          stat.avgTokensPerSec === null
-            ? measuredTps
-            : Math.round((stat.avgTokensPerSec * 0.7 + measuredTps * 0.3) * 10) / 10;
-      } else {
-        measuredTps = null;
-      }
-    }
-    if (meta?.hadToolCalls) {
-      stat.toolCallsTotal += 1;
-      stat.toolCallsSucceeded += 1;
-    }
-    if (meta?.failoverDelayMs && meta.failoverDelayMs > 0) {
-      stat.lastFailoverDelayMs = Math.round(meta.failoverDelayMs);
-    }
-    stat.performanceScore = computeModelPerformanceScore(stat);
     stat.lastSuccessAtIso = new Date(now).toISOString();
     this.currentlyActiveModel = modelId;
-    return measuredTps;
   }
 
   private recordFailure(
@@ -971,28 +868,6 @@ export class NeuralRequestManager {
       requireTools: req.requireTools,
     });
 
-    // Account-wide free quota circuit breaker: avoids hopping across models when account allowance is gone
-    const nowCheck = this.nowFn();
-    if (this.accountQuotaUntilMs && this.accountQuotaUntilMs > nowCheck && freeOnly && !allowPaidFallback) {
-      this.failedRequests += 1;
-      const msg =
-        this.accountQuotaReason ||
-        'OpenRouter account-wide free quota is temporarily exhausted. Waiting for reset without wasting retries.';
-      return {
-        ok: false,
-        error: {
-          status: 429,
-          code: 'RATE_LIMITED',
-          message: msg,
-          retryable: false,
-        },
-        primaryModel: preferredPrimary,
-        attemptedModels: [],
-        failoverNotice: msg,
-        elapsedMs: nowCheck - startMs,
-      };
-    }
-
     if (eligible.length === 0) {
       this.failedRequests += 1;
       const onlyPaidLeft = freeOnly && !allowPaidFallback && rejectedPaid.length > 0 && skippedCooldown.length === 0;
@@ -1043,8 +918,6 @@ export class NeuralRequestManager {
     };
     let failoverOccurred = false;
     let failoverNotice: string | null = null;
-    let firstAttemptFailAtMs: number | null = null;
-    let dailyQuotaHitsThisTurn = 0;
 
     if (preferredPrimary && skippedCooldown.includes(preferredPrimary) && eligible[0] !== preferredPrimary) {
       failoverOccurred = true;
@@ -1163,13 +1036,7 @@ export class NeuralRequestManager {
             this.lastFailoverNotice = FAILOVER_SWITCH_NOTICE;
             this.lastFailoverAtIso = new Date(this.nowFn()).toISOString();
           }
-          const failoverDelayMs =
-            firstAttemptFailAtMs !== null ? Math.max(0, Math.round(callStart - firstAttemptFailAtMs)) : 0;
-          const measuredTps = this.recordSuccess(res.model, callElapsed, firstTokenMs, req.catalog, {
-            completionTokens: res.usage?.completionTokens,
-            hadToolCalls: Boolean(res.toolCalls && res.toolCalls.length > 0),
-            failoverDelayMs,
-          });
+          this.recordSuccess(res.model, callElapsed, firstTokenMs, req.catalog);
           this.succeededRequests += 1;
           return {
             ok: true,
@@ -1180,8 +1047,6 @@ export class NeuralRequestManager {
             usedFallback,
             failoverNotice: usedFallback ? failoverNotice : null,
             ttftMs: firstTokenMs,
-            tokensPerSec: measuredTps,
-            failoverDelayMs,
             elapsedMs: this.nowFn() - startMs,
             toolCalls: res.toolCalls,
             refusal: res.refusal,
@@ -1194,39 +1059,10 @@ export class NeuralRequestManager {
         }
 
         lastError = res.error;
-        if (firstAttemptFailAtMs === null) {
-          firstAttemptFailAtMs = this.nowFn();
-        }
         const kind = classifyFailureKind(res.error);
         const retryAfterMs = (res.diagnostics as (OpenRouterDiagnostics & { retryAfterMs?: number | null }) | undefined)?.retryAfterMs ?? null;
         retryNotes.push(`${model}: ${kind} (${res.error.code})`);
         this.recordFailure(model, callElapsed, kind, res.error, req.catalog, retryAfterMs);
-
-        if (kind === 'daily_quota') {
-          dailyQuotaHitsThisTurn += 1;
-          const explicitAccountExhausted = /\b(account|credits exhausted|billing|insufficient credits)\b/i.test(
-            res.error.message,
-          );
-          if (explicitAccountExhausted || (freeOnly && !allowPaidFallback && dailyQuotaHitsThisTurn >= 2)) {
-            this.accountQuotaUntilMs = this.nowFn() + 15 * 60_000;
-            this.accountQuotaReason =
-              'OpenRouter account-wide free quota appears temporarily exhausted. Pausing model failover to avoid wasted retries.';
-            this.failedRequests += 1;
-            return {
-              ok: false,
-              error: {
-                ...res.error,
-                message: this.accountQuotaReason,
-                retryable: false,
-              },
-              primaryModel: preferredPrimary,
-              attemptedModels,
-              failoverNotice: this.accountQuotaReason,
-              elapsedMs: this.nowFn() - startMs,
-              diagnostics: { attempts: attemptedModels.length, retryNotes },
-            };
-          }
-        }
 
         if (kind === 'cancelled' || kind === 'invalid_key') {
           this.failedRequests += 1;
@@ -1306,12 +1142,6 @@ export class NeuralRequestManager {
         avgTtftMs: stat.avgTtftMs,
         lastTtftMs: stat.lastTtftMs,
         lastFullResponseMs: stat.lastFullResponseMs,
-        avgTokensPerSec: stat.avgTokensPerSec,
-        lastTokensPerSec: stat.lastTokensPerSec,
-        lastFailoverDelayMs: stat.lastFailoverDelayMs,
-        toolCallsTotal: stat.toolCallsTotal,
-        toolCallsSucceeded: stat.toolCallsSucceeded,
-        performanceScore: computeModelPerformanceScore(stat),
         lastSuccessAtIso: stat.lastSuccessAtIso,
         lastErrorAtIso: stat.lastErrorAtIso,
         lastErrorCode: stat.lastErrorCode,
@@ -1321,12 +1151,7 @@ export class NeuralRequestManager {
         status: stat.status,
       });
     }
-    models.sort((a, b) => (b.performanceScore ?? 0) - (a.performanceScore ?? 0) || b.attempts - a.attempts);
-    const accountActive = Boolean(this.accountQuotaUntilMs && this.accountQuotaUntilMs > now);
-    if (!accountActive) {
-      this.accountQuotaUntilMs = null;
-      this.accountQuotaReason = null;
-    }
+    models.sort((a, b) => b.attempts - a.attempts);
     return {
       primaryModel: this.primaryModel,
       currentlyActiveModel: this.currentlyActiveModel,
@@ -1340,14 +1165,10 @@ export class NeuralRequestManager {
       cacheHits: this.cacheHits,
       totalFailovers: this.totalFailovers,
       paidRejections: this.paidRejections,
-      accountQuotaActive: accountActive,
-      accountQuotaUntilMs: accountActive ? this.accountQuotaUntilMs : null,
-      accountQuotaReason: accountActive ? this.accountQuotaReason : null,
       lastFailoverNotice: this.lastFailoverNotice,
       lastFailoverAtIso: this.lastFailoverAtIso,
       lastErrorMessage: this.lastErrorMessage,
       models,
-      telemetry: performanceTelemetry.getSnapshot(),
     };
   }
 }

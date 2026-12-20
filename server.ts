@@ -1,15 +1,8 @@
 import dotenv from 'dotenv';
 import express from 'express';
 import fs from 'node:fs';
-import http from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import {
-  attachGeminiLiveWebSocketBridge,
-  GEMINI_LIVE_MODEL,
-  getGeminiLiveStatus,
-} from './src/services/geminiLiveBrain.ts';
-import { getQwenLocalStatus } from './src/services/qwenLocalService.ts';
 import {
   checkNeonHealth,
   createEphemeralNeonPool,
@@ -18,6 +11,161 @@ import {
   sanitizeDatabaseError,
   validateNeonConnectionUrl,
 } from './src/db/index.ts';
+import {
+  discoverFreeOpenRouterModels,
+  getBrainById,
+  getBrainUsageDashboard,
+  loadBrainRegistry,
+  recordBrainExecution,
+  setPaidEscalationPolicy,
+  updateBrainOverride,
+} from './src/services/multiBrain/brains22.ts';
+import { evaluateDeterministicMath } from './src/services/multiBrain/mathTool.ts';
+import { routeMessage } from './src/services/multiBrain/taskRouter.ts';
+import {
+  appendP3Message,
+  createP3Memory,
+  exportP3UserData,
+  getP3Counts,
+  getP3PrivateMode,
+  listP3AuditLog,
+  listP3Devices,
+  listP3Memories,
+  listP3SyncLog,
+  setP3PrivateMode,
+  tombstoneP3Memory,
+  updateP3Memory,
+  wipeP3UserData,
+  type MemoryType,
+  type PrivacyLevel,
+} from './src/db/phase3Store.ts';
+import {
+  getPermissionMatrix,
+  getTrustedActions,
+  guardUntrustedData,
+  setTrustedActions,
+  type RiskTier,
+} from './src/services/pcControl/policyEngine.ts';
+import {
+  listAuditChainEntries,
+  undoAuditEntry,
+  verifyAuditChain,
+  type HashChainAuditEntry,
+} from './src/services/pcControl/auditChain.ts';
+import {
+  engageKillSwitch,
+  getKillSwitchState,
+  resetKillSwitch,
+} from './src/services/pcControl/killSwitch.ts';
+import {
+  confirmPendingAction,
+  executeOsAction,
+  listPendingConfirmations,
+  OS_TOOL_REGISTRY,
+  rejectPendingAction,
+  tryCompoundOsFastPath,
+} from './src/services/pcControl/osActionRegistry.ts';
+import {
+  executeConfirmedDryRunPlan,
+  getFileSandboxRoot,
+  getFileWatcherEvents,
+  listPendingDryRunPlans,
+  previewAutoSortDownloads,
+  previewDeleteOlderThan,
+  renameFileWithUndo,
+  searchFilesNatural,
+  startFileWatcher,
+  stopFileWatcher,
+} from './src/services/pcControl/fileIntelligence.ts';
+import {
+  deleteMacro,
+  listMacros,
+  readActiveWindowTreeSafe,
+  replayMacro,
+  saveMacro,
+  type MacroStep,
+} from './src/services/pcControl/screenMacros.ts';
+import {
+  addClipboardEntry,
+  diagnoseSlowLaptop,
+  emitPresenceEvent,
+  getClipboardHistory,
+  getLiveSystemMetrics,
+  getPresenceState,
+  pushNotification,
+  runSafeDevTool,
+  summarizeNotifications,
+} from './src/services/pcControl/systemMonitor.ts';
+import {
+  indexMemoryEmbedding,
+  searchMemoriesSemantic,
+} from './src/services/memory/localEmbeddings.ts';
+import {
+  compressRollingConversationSummary,
+  forgetLastMentionedMemory,
+  runMemoryKeeperAfterTurn,
+} from './src/services/memory/memoryKeeper.ts';
+import { buildContextPrompt } from './src/services/memory/contextBuilder.ts';
+import { scanForForbiddenSecrets } from './src/services/memory/piiGuard.ts';
+import {
+  registerCurrentDevice,
+  resolveActiveSyncAdapter,
+  revokeDeviceAndRotateVault,
+  runMemorySync,
+} from './src/services/memory/syncEngineV2.ts';
+import {
+  evaluatePrivacyGate,
+  getLastEgressStatus,
+} from './src/services/memory/privacyRouter.ts';
+import {
+  chatOfflineLocal,
+  detectHardwareProfile,
+  getOfflineBrainMatrix,
+  getOfflineState,
+  probeLocalRuntimes,
+  setOfflineMode,
+} from './src/services/offline/offlineManager.ts';
+import {
+  streamOpenRouterV2,
+  testOpenRouterKey,
+} from './src/services/openRouterClientV2.ts';
+import {
+  clearLatencyMetrics,
+  getAuditLogs,
+  getLatencySummary,
+  logAuditEvent,
+  recordLatency,
+} from './src/services/latencyProfiler.ts';
+import {
+  getResponseCacheStats,
+  clearResponseCache,
+} from './src/services/responseCache.ts';
+import {
+  type EncryptedVaultBundle,
+  getUnlockedSecret,
+  getVaultStatus,
+  initializeVault,
+  loadVaultBundleFromDisk,
+  restoreVault,
+  rotateVaultKey,
+} from './src/services/encryptedVault.ts';
+import {
+  DEFAULT_METALLIC_PARAMS,
+  encodePcmToWav,
+  METALLIC_PRESETS,
+  processMetallicDspBuffer,
+  sanitizeDspParams,
+  synthesizeTestSpeechPcm,
+} from './src/services/voice/metallicDsp.ts';
+import {
+  listFastPathCommands,
+  matchFastPathCommand,
+} from './src/services/voice/fastPathCommands.ts';
+import {
+  clearVoiceLatency,
+  getVoiceLatencySummary,
+  recordVoiceLatency,
+} from './src/services/voice/voiceLatencyProfiler.ts';
 import {
   clearMemoriesForUser,
   createMemoryForUser,
@@ -70,7 +218,6 @@ import {
   optionalAuth,
   type AuthRequest,
 } from './src/middleware/auth.ts';
-import { performanceTelemetry } from './src/services/multiBrain/performanceTelemetry.ts';
 import { validateChatRequest } from './src/services/chatHelpers.ts';
 import {
   clearScopeCredentials,
@@ -235,23 +382,7 @@ async function startServer() {
   });
 
   app.get('/api/health', (_req, res) => {
-    res.json({
-      ok: true,
-      primaryBrain: 'gemini-live',
-      primaryModel: GEMINI_LIVE_MODEL,
-      fallbackBrain: 'qwen-local',
-      geminiLive: getGeminiLiveStatus(),
-    });
-  });
-
-  app.get('/api/brain/status', async (_req, res) => {
-    const geminiLive = getGeminiLiveStatus();
-    const qwenLocal = await getQwenLocalStatus(800);
-    res.json({
-      ok: true,
-      primary: { id: 'gemini-live', ...geminiLive },
-      fallback: { id: 'qwen-local', ...qwenLocal },
-    });
+    res.json({ ok: true, provider: 'openrouter' });
   });
 
   // --- Provider & Voice Status (never returns secrets) ---
@@ -265,13 +396,13 @@ async function startServer() {
     let notes: string;
     if (openRouterStatus.configured && pythonStatus.offlineReady) {
       notes =
-        'OpenRouter powers AI responses and the fast local Python Piper ONNX engine renders JARVIS speech offline (~0.08× real-time).';
+        'OpenRouter powers AI responses and the fast local Python Piper ONNX engine renders VISION speech offline (~0.08× real-time).';
     } else if (openRouterStatus.configured && engineStatus.offlineReady) {
       notes =
-        'OpenRouter powers AI responses and the local Kokoro-82M ONNX neural voice engine renders original JARVIS speech completely offline.';
+        'OpenRouter powers AI responses and the local Kokoro-82M ONNX neural voice engine renders original VISION speech completely offline.';
     } else if (openRouterStatus.configured) {
       notes =
-        'OpenRouter powers AI responses. Install the local voice model in Settings → Voice Studio for offline native JARVIS speech.';
+        'OpenRouter powers AI responses. Install the local voice model in Settings → Voice Studio for offline native VISION speech.';
     } else {
       notes =
         'No OpenRouter API key configured yet. Open Settings → AI Connections (or launch the Setup Wizard) to add your own API key.';
@@ -1704,7 +1835,7 @@ async function startServer() {
   });
 
   const TASK_PERSISTENCE_NOTE =
-    'Runs inside the active JARVIS server session only; tasks do not continue after server shutdown.';
+    'Runs inside the active VISION server session only; tasks do not continue after server shutdown.';
 
   const ALLOWED_TASK_KINDS = new Set<AutonomousTaskKind>([
     'research',
@@ -1788,10 +1919,6 @@ async function startServer() {
       typeof bodyObj?.language === 'string'
         ? String(bodyObj.language).trim()
         : undefined;
-    const rawVisualContext =
-      typeof bodyObj?.visualContext === 'string'
-        ? String(bodyObj.visualContext).trim().slice(0, 2400)
-        : undefined;
     const clientState = sanitizeClientState(bodyObj?.clientState);
 
     const result = await orchestrateJarvisTurn({
@@ -1803,7 +1930,6 @@ async function startServer() {
       currentEmotion: validated.value.currentEmotion,
       viaVoice: validated.value.viaVoice,
       language: rawLang,
-      visualContext: rawVisualContext,
       clientState,
       stream: false,
     });
@@ -1836,9 +1962,6 @@ async function startServer() {
       transparency: result.transparency,
       multiBrain: result.multiBrain,
       failoverNotice: result.failoverNotice ?? null,
-      thinkingLevel: result.thinkingLevel,
-      intentCategory: result.intentCategory,
-      timing: result.timing,
     });
   });
 
@@ -1877,10 +2000,6 @@ async function startServer() {
       typeof bodyObj?.language === 'string'
         ? String(bodyObj.language).trim()
         : undefined;
-    const rawVisualContext =
-      typeof bodyObj?.visualContext === 'string'
-        ? String(bodyObj.visualContext).trim().slice(0, 2400)
-        : undefined;
     const clientState = sanitizeClientState(bodyObj?.clientState);
 
     const result = await orchestrateJarvisTurn({
@@ -1892,7 +2011,6 @@ async function startServer() {
       currentEmotion: validated.value.currentEmotion,
       viaVoice: validated.value.viaVoice,
       language: rawLang,
-      visualContext: rawVisualContext,
       clientState,
       stream: true,
       signal: abortController.signal,
@@ -1930,9 +2048,6 @@ async function startServer() {
       transparency: result.transparency,
       multiBrain: result.multiBrain,
       failoverNotice: result.failoverNotice ?? null,
-      thinkingLevel: result.thinkingLevel,
-      intentCategory: result.intentCategory,
-      timing: result.timing,
     });
     res.end();
   });
@@ -2046,7 +2161,7 @@ async function startServer() {
 
   // --- Database Architecture: Local SQLite + Neon PostgreSQL + Sync + Backup ---
   const DB_MIGRATION_NOTE =
-    'Every JARVIS installation connects to its own personal Neon PostgreSQL database. Local SQLite works offline with no account or cloud database required.';
+    'Every VISION installation connects to its own personal Neon PostgreSQL database. Local SQLite works offline with no account or cloud database required.';
 
   async function resolveDatabaseDataScope(req: AuthRequest): Promise<string> {
     const owner = getMemoryOwner(req);
@@ -2349,7 +2464,7 @@ async function startServer() {
         if (info && !info.supportsVision) {
           res.status(400).json({
             code: 'MODEL_NO_VISION',
-            error: `Model "${requestedModel}" does not support image input. Leave model blank so JARVIS routes automatically to the Vision Brain.`,
+            error: `Model "${requestedModel}" does not support image input. Leave model blank so VISION routes automatically to the Vision Brain.`,
           });
           return;
         }
@@ -2627,34 +2742,19 @@ async function startServer() {
   });
 
   // --- Autonomous AI System Registry & Central Neural Request Manager ---
-  app.get('/api/ai-system/status', optionalAuth, async (req: AuthRequest, res) => {
+  app.get('/api/ai-system/status', optionalAuth, (req: AuthRequest, res) => {
     const scopeKey = getScopeFromReq(req);
     const registry = getAiSystemRegistry(scopeKey);
     const osBridge = getOsBridgeStatus({ gmailConnected: false });
-    const geminiLive = getGeminiLiveStatus();
-    const qwenLocal = await getQwenLocalStatus(600);
     res.json({
       ok: true,
-      brainRouting: {
-        primary: GEMINI_LIVE_MODEL,
-        primaryProvider: 'gemini-live',
-        fallbackProvider: 'qwen-local',
-        geminiLive,
-        qwenLocal,
-      },
       registry,
       osBridge,
       neuralManager: neuralRequestManager.getSnapshot(),
       switchHistory: getSwitchHistory(25),
       reliability: getModelReliabilitySnapshot(),
       activeTasks: getActiveOrchestrationTasks(),
-      telemetry: performanceTelemetry.getSnapshot(),
     });
-  });
-
-  app.post('/api/ai-system/telemetry/clear', optionalAuth, (_req: AuthRequest, res) => {
-    performanceTelemetry.clear();
-    res.json({ ok: true, telemetry: performanceTelemetry.getSnapshot() });
   });
 
   app.post('/api/ai-system/reconfigure', optionalAuth, async (req: AuthRequest, res) => {
@@ -2939,6 +3039,1355 @@ async function startServer() {
     });
   });
 
+  // =========================================================================
+  // PHASE 1 V2 API: 22-Brain Registry, Discovery, Router, Streaming SSE,
+  // Latency Profiler, Audit Logs, AES-256-GCM Encrypted Vault
+  // =========================================================================
+
+  const resolvePhase1OpenRouterKey = (req: express.Request): string => {
+    const scopeKey = getScopeFromReq(req);
+    return (
+      getUnlockedSecret('openRouterApiKey') ||
+      credentialVault.getSecret(scopeKey, 'openrouter') ||
+      process.env.OPENROUTER_API_KEY?.trim() ||
+      ''
+    );
+  };
+
+  app.get('/api/v2/brains', (_req, res) => {
+    const registry = loadBrainRegistry();
+    res.json({
+      ok: true,
+      version: registry.version,
+      spendCapUsd: registry.spendCapUsd,
+      updatedAt: registry.updatedAt,
+      discovery: registry.discovery,
+      brains: registry.brains,
+      cache: getResponseCacheStats(),
+    });
+  });
+
+  app.put('/api/v2/brains/:id', (req, res) => {
+    const brainId = String(req.params.id ?? '').trim();
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+    const updated = updateBrainOverride(brainId, {
+      primaryModel: typeof body.primaryModel === 'string' ? body.primaryModel : undefined,
+      fallbackModels: Array.isArray(body.fallbackModels)
+        ? body.fallbackModels.filter((x): x is string => typeof x === 'string')
+        : undefined,
+      temperature: typeof body.temperature === 'number' ? body.temperature : undefined,
+      ttftTimeoutMs: typeof body.ttftTimeoutMs === 'number' ? body.ttftTimeoutMs : undefined,
+      allowPaid: typeof body.allowPaid === 'boolean' ? body.allowPaid : undefined,
+      localOnly: typeof body.localOnly === 'boolean' ? body.localOnly : undefined,
+      systemPrompt: typeof body.systemPrompt === 'string' ? body.systemPrompt : undefined,
+    });
+    if (!updated) {
+      res.status(404).json({ ok: false, error: `Unknown brain id "${brainId}".` });
+      return;
+    }
+    logAuditEvent({
+      level: 'info',
+      category: 'route',
+      message: `Updated configuration override for brain "${updated.id}".`,
+      meta: { brain: updated.id, allowPaid: updated.allowPaid, localOnly: updated.localOnly },
+    });
+    res.json({ ok: true, brain: updated });
+  });
+
+  app.post('/api/v2/brains/discover', async (_req, res) => {
+    const snapshot = await discoverFreeOpenRouterModels({ force: true });
+    logAuditEvent({
+      level: snapshot.error ? 'warn' : 'info',
+      category: 'discovery',
+      message: snapshot.error
+        ? `Weekly model discovery warning: ${snapshot.error}`
+        : `Discovered ${snapshot.freeModelCount} $0 OpenRouter models (catalog: ${snapshot.totalCatalogModels}).`,
+      meta: { freeCount: snapshot.freeModelCount, catalogCount: snapshot.totalCatalogModels },
+    });
+    res.json({ ok: !snapshot.error, discovery: snapshot });
+  });
+
+  app.post('/api/v2/route', async (req, res) => {
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+    const message = typeof body.message === 'string' ? body.message.trim() : '';
+    if (!message) {
+      res.status(400).json({ ok: false, error: 'Message is required.' });
+      return;
+    }
+    const useLlmRouter = body.useLlmRouter === true;
+    const isPrivate = body.isPrivate === true;
+    const decision = await routeMessage({
+      message: message.slice(0, 4000),
+      apiKey: resolvePhase1OpenRouterKey(req),
+      useLlmRouter,
+      isPrivate,
+    });
+    res.json({ ok: true, route: decision });
+  });
+
+  app.post('/api/v2/chat/stream', async (req, res) => {
+    const totalStart = performance.now();
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+    const message = typeof body.message === 'string' ? body.message.trim() : '';
+    if (!message) {
+      res.status(400).json({ ok: false, error: 'Message is required.' });
+      return;
+    }
+    const history = Array.isArray(body.history)
+      ? body.history
+          .filter(
+            (item): item is { role: 'user' | 'assistant'; content: string } =>
+              Boolean(item) &&
+              typeof item === 'object' &&
+              ((item as { role?: unknown }).role === 'user' || (item as { role?: unknown }).role === 'assistant') &&
+              typeof (item as { content?: unknown }).content === 'string',
+          )
+          .slice(-8)
+      : [];
+
+    const isPrivate = body.isPrivate === true;
+    const privateApproved = body.privateApproved === true;
+    const useLlmRouter = body.useLlmRouter === true;
+    const useCache = body.useCache !== false;
+    const apiKey = resolvePhase1OpenRouterKey(req);
+
+    res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+    res.setHeader('Cache-Control', 'no-cache, no-transform');
+    res.setHeader('Connection', 'keep-alive');
+    res.setHeader('X-Accel-Buffering', 'no');
+    res.flushHeaders();
+
+    const sendEvent = (event: string, data: unknown) => {
+      if (!res.writableEnded) {
+        res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
+      }
+    };
+
+    const abortController = new AbortController();
+    req.on('close', () => {
+      if (!res.writableEnded) abortController.abort();
+    });
+
+    const userId = getScopeFromReq(req) || 'local_workspace';
+    const conversationId =
+      typeof body.conversationId === 'string' && body.conversationId.trim()
+        ? body.conversationId.trim().slice(0, 120)
+        : 'default-convo';
+    const deviceId =
+      typeof body.deviceId === 'string' && body.deviceId.trim()
+        ? body.deviceId.trim().slice(0, 80)
+        : 'local-primary';
+    const registry = loadBrainRegistry();
+
+    const route = await routeMessage({
+      message: message.slice(0, 6000),
+      apiKey,
+      useLlmRouter,
+      isPrivate,
+      paidEscalationEnabled: registry.paidEscalationEnabled,
+    });
+
+    sendEvent('route', {
+      task: route.task,
+      brain: route.brain,
+      confidence: route.confidence,
+      fallback: route.fallback,
+      chain: route.chain,
+      privacy: route.privacy,
+      online_required: route.online_required,
+      escalation: route.escalation,
+      fastPath: route.fastPath,
+      routeMs: route.routeMs,
+      method: route.method,
+      action: route.action ?? null,
+    });
+
+    // Phase 3 & 4 voice commands (kill switch / go offline / go online / forget that / compound OS)
+    const fastVoice = matchFastPathCommand(message);
+    if (fastVoice.matched && fastVoice.action.type === 'kill_switch') {
+      const ks = engageKillSwitch('voice', message);
+      sendEvent('kill_switch', ks);
+      sendEvent('token', { delta: fastVoice.replyText });
+      sendEvent('done', {
+        task: 'kill_switch',
+        brain: 'safety_guard',
+        brainName: 'Safety Guard',
+        model: 'local:kill-switch',
+        routeMs: fastVoice.execMs,
+        firstTokenMs: fastVoice.execMs,
+        totalMs: Number((performance.now() - totalStart).toFixed(2)),
+        fastPath: true,
+        killSwitch: ks,
+      });
+      res.end();
+      return;
+    }
+
+    const compoundOs = await tryCompoundOsFastPath(message);
+    if (compoundOs.matched) {
+      sendEvent('pc_action', compoundOs);
+      sendEvent('token', { delta: compoundOs.replyText });
+      sendEvent('done', {
+        task: 'pc_fast_path',
+        brain: 'pc_operator',
+        brainName: 'PC Operator',
+        model: 'local:os-fast-path',
+        routeMs: compoundOs.totalMs,
+        firstTokenMs: compoundOs.totalMs,
+        totalMs: Number((performance.now() - totalStart).toFixed(2)),
+        fastPath: true,
+      });
+      res.end();
+      return;
+    }
+
+    if (fastVoice.matched && fastVoice.action.type === 'offline_mode') {
+      const nextOffline = setOfflineMode({
+        manualOffline: Boolean(fastVoice.action.offline),
+        source: 'voice',
+      });
+      const reply = nextOffline.announcement || fastVoice.replyText;
+      sendEvent('offline', nextOffline);
+      sendEvent('token', { delta: reply });
+      sendEvent('done', {
+        task: 'offline_toggle',
+        brain: 'pc_operator',
+        brainName: 'PC Operator',
+        model: 'local:fast-path',
+        routeMs: fastVoice.execMs,
+        firstTokenMs: fastVoice.execMs,
+        totalMs: Number((performance.now() - totalStart).toFixed(2)),
+        fastPath: true,
+        offline: nextOffline.effectiveOffline,
+      });
+      res.end();
+      return;
+    }
+    if (fastVoice.matched && fastVoice.action.type === 'memory_forget_last') {
+      const resForget = forgetLastMentionedMemory(userId, deviceId);
+      sendEvent('memory', { forgotten: resForget.deleted?.id ?? null });
+      sendEvent('token', { delta: resForget.message });
+      sendEvent('done', {
+        task: 'memory_forget',
+        brain: 'memory_keeper',
+        brainName: 'Memory Keeper',
+        model: 'local:memory-keeper',
+        routeMs: fastVoice.execMs,
+        firstTokenMs: fastVoice.execMs,
+        totalMs: Number((performance.now() - totalStart).toFixed(2)),
+        fastPath: true,
+      });
+      res.end();
+      return;
+    }
+
+    // Keyword fast path (no LLM, sub-5ms)
+    if (route.fastPath && route.action) {
+      sendEvent('token', { delta: route.action.text });
+      const totalMs = Number((performance.now() - totalStart).toFixed(2));
+      recordLatency({
+        task: route.task,
+        brain: route.brain,
+        model: 'local:keyword-fast-path',
+        routeMs: route.routeMs,
+        firstTokenMs: totalMs,
+        totalMs,
+        cacheHit: false,
+        cacheSource: 'none',
+        fastPath: true,
+        fallbackUsed: false,
+        error: null,
+      });
+      recordBrainExecution({
+        brainId: route.brain,
+        modelId: 'local:keyword-fast-path',
+        tier: 'local',
+        latencyMs: totalMs,
+        ok: true,
+      });
+      sendEvent('done', {
+        task: route.task,
+        brain: route.brain,
+        model: 'local:keyword-fast-path',
+        routeMs: route.routeMs,
+        firstTokenMs: totalMs,
+        totalMs,
+        cacheHit: false,
+        fastPath: true,
+        fallbackUsed: false,
+        action: route.action,
+      });
+      res.end();
+      return;
+    }
+
+    // Deterministic math fast path for Brain 18
+    if (route.brain === 'math_data') {
+      const math = evaluateDeterministicMath(message);
+      if (math) {
+        const answer = `${math.expression} = ${math.formatted}`;
+        sendEvent('token', { delta: answer });
+        const totalMs = Number((performance.now() - totalStart).toFixed(2));
+        recordBrainExecution({
+          brainId: 'math_data',
+          modelId: 'local:math-parser',
+          tier: 'local',
+          latencyMs: totalMs,
+          ok: true,
+        });
+        sendEvent('done', {
+          task: route.task,
+          brain: 'math_data',
+          brainName: 'Math / Data',
+          model: 'local:math-parser',
+          routeMs: route.routeMs,
+          firstTokenMs: totalMs,
+          totalMs,
+          fastPath: true,
+        });
+        res.end();
+        return;
+      }
+    }
+
+    const brainSpec = getBrainById(route.brain);
+
+    // Phase 3: Context Builder (< 50 ms local semantic retrieval + token budget)
+    const context = await buildContextPrompt({
+      brainId: brainSpec.id,
+      persona: brainSpec.systemPrompt,
+      query: message,
+      userId,
+      conversationId,
+      topKMemories: 4,
+      maxRecentTurns: 6,
+    });
+    sendEvent('memory', {
+      retrievalMs: context.retrievalMs,
+      memoriesUsed: context.memoriesUsed.length,
+      estimatedTokens: context.estimatedTokens,
+      tokenBudget: context.tokenBudget,
+      embeddingModel: context.embeddingModel,
+    });
+
+    // Record user turn unless Private Mode is enabled
+    const privateMode = getP3PrivateMode(userId);
+    if (!privateMode) {
+      appendP3Message({
+        conversationId,
+        userId,
+        role: 'user',
+        content: message.slice(0, 6000),
+        privacyLevel: context.highestPrivacyLevel,
+        deviceId,
+      });
+    }
+
+    // Phase 3: Privacy Router + Offline Mode check
+    const offlineState = getOfflineState();
+    const targetIsHosted = !offlineState.effectiveOffline && !brainSpec.localOnly && Boolean(apiKey);
+    const privacyEval = evaluatePrivacyGate({
+      userId,
+      deviceId,
+      prompt: message,
+      targetIsHosted,
+      privateApproved,
+      explicitLevel: isPrivate ? 'private' : route.privacy,
+      contextHighestPrivacy: context.highestPrivacyLevel,
+    });
+    sendEvent('privacy', privacyEval);
+
+    if (offlineState.effectiveOffline || privacyEval.blocked || !targetIsHosted) {
+      const localRes = await chatOfflineLocal({ userId, query: message, brainId: brainSpec.id });
+      sendEvent('token', { delta: localRes.reply });
+      const totalMs = Number((performance.now() - totalStart).toFixed(2));
+      if (!privateMode) {
+        appendP3Message({
+          conversationId,
+          userId,
+          role: 'assistant',
+          content: localRes.reply,
+          brainId: brainSpec.id,
+          privacyLevel: privacyEval.level,
+          deviceId,
+        });
+        void runMemoryKeeperAfterTurn({ userId, userMessage: message, conversationId, deviceId }).catch(() => {});
+        compressRollingConversationSummary(userId, conversationId, { deviceId });
+      }
+      recordBrainExecution({
+        brainId: brainSpec.id,
+        modelId: localRes.engine,
+        tier: 'local',
+        latencyMs: totalMs,
+        ok: true,
+      });
+      sendEvent('done', {
+        task: route.task,
+        brain: brainSpec.id,
+        brainName: brainSpec.name,
+        model: localRes.engine,
+        routeMs: route.routeMs,
+        firstTokenMs: totalMs,
+        totalMs,
+        cacheHit: false,
+        fastPath: false,
+        fallbackUsed: false,
+        privacyBlocked: privacyEval.blocked,
+        offline: offlineState.effectiveOffline,
+        memoryRetrievalMs: context.retrievalMs,
+      });
+      res.end();
+      return;
+    }
+
+    let fullAssistantText = '';
+    try {
+      const result = await streamOpenRouterV2({
+        brain: { ...brainSpec, systemPrompt: context.systemPrompt },
+        task: route.task,
+        message: message.slice(0, 6000),
+        history,
+        apiKey,
+        isPrivate: privacyEval.level === 'private',
+        privateApproved,
+        useCache,
+        signal: abortController.signal,
+        onToken: (delta) => {
+          fullAssistantText += delta;
+          sendEvent('token', { delta });
+        },
+      });
+
+      const totalMs = Number((performance.now() - totalStart).toFixed(2));
+      if (!privateMode && fullAssistantText.trim()) {
+        appendP3Message({
+          conversationId,
+          userId,
+          role: 'assistant',
+          content: fullAssistantText,
+          brainId: result.brain,
+          privacyLevel: privacyEval.level,
+          deviceId,
+        });
+        void runMemoryKeeperAfterTurn({ userId, userMessage: message, conversationId, deviceId }).catch(() => {});
+        compressRollingConversationSummary(userId, conversationId, { deviceId });
+      }
+
+      recordLatency({
+        task: route.task,
+        brain: result.brain,
+        model: result.model,
+        routeMs: route.routeMs,
+        firstTokenMs: result.firstTokenMs,
+        totalMs,
+        cacheHit: result.cacheHit,
+        cacheSource: result.cacheSource,
+        fastPath: false,
+        fallbackUsed: result.fallbackUsed,
+        error: null,
+      });
+      recordBrainExecution({
+        brainId: result.brain as typeof brainSpec.id,
+        modelId: result.model,
+        tier: result.model.startsWith('local:') ? 'local' : route.escalation ? 'paid' : 'free',
+        latencyMs: totalMs,
+        ok: true,
+      });
+
+      sendEvent('done', {
+        task: route.task,
+        brain: result.brain,
+        brainName: brainSpec.name,
+        model: result.model,
+        routeMs: route.routeMs,
+        firstTokenMs: result.firstTokenMs,
+        totalMs,
+        cacheHit: result.cacheHit,
+        cacheSource: result.cacheSource,
+        fastPath: false,
+        fallbackUsed: result.fallbackUsed,
+        privacyBlocked: result.privacyBlocked ?? false,
+        attempts: result.attempts,
+        memoryRetrievalMs: context.retrievalMs,
+      });
+    } catch (err) {
+      const totalMs = Number((performance.now() - totalStart).toFixed(2));
+      const errMsg = err instanceof Error ? err.message : 'Streaming failed.';
+      recordLatency({
+        task: route.task,
+        brain: route.brain,
+        model: brainSpec.primaryModel,
+        routeMs: route.routeMs,
+        firstTokenMs: 0,
+        totalMs,
+        cacheHit: false,
+        cacheSource: 'none',
+        fastPath: false,
+        fallbackUsed: false,
+        error: errMsg,
+      });
+      recordBrainExecution({
+        brainId: route.brain,
+        modelId: brainSpec.primaryModel,
+        tier: 'free',
+        latencyMs: totalMs,
+        ok: false,
+      });
+      logAuditEvent({
+        level: 'error',
+        category: 'stream',
+        message: `Stream error for ${route.brain}: ${errMsg}`,
+        meta: { task: route.task, totalMs },
+      });
+      sendEvent('error', { error: errMsg });
+    } finally {
+      if (!res.writableEnded) res.end();
+    }
+  });
+
+  app.get('/api/v2/latency', (req, res) => {
+    const limit = Number(req.query.limit ?? 50);
+    res.json({
+      ok: true,
+      summary: getLatencySummary(Number.isFinite(limit) ? limit : 50),
+      cache: getResponseCacheStats(),
+    });
+  });
+
+  app.delete('/api/v2/latency', (_req, res) => {
+    clearLatencyMetrics();
+    res.json({ ok: true });
+  });
+
+  app.delete('/api/v2/cache', (_req, res) => {
+    clearResponseCache();
+    logAuditEvent({
+      level: 'info',
+      category: 'cache',
+      message: 'Cleared in-memory and SQLite response cache.',
+      meta: {},
+    });
+    res.json({ ok: true });
+  });
+
+  app.get('/api/v2/logs', (req, res) => {
+    const limit = Number(req.query.limit ?? 100);
+    const category = typeof req.query.category === 'string' && req.query.category.trim()
+      ? req.query.category.trim()
+      : undefined;
+    res.json({
+      ok: true,
+      logs: getAuditLogs(Number.isFinite(limit) ? limit : 100, category),
+    });
+  });
+
+  app.post('/api/v2/openrouter/test', async (req, res) => {
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+    const candidate =
+      typeof body.apiKey === 'string' && body.apiKey.trim()
+        ? body.apiKey.trim()
+        : resolvePhase1OpenRouterKey(req);
+    const result = await testOpenRouterKey(candidate);
+    res.json(result);
+  });
+
+  app.get('/api/v2/vault/status', (_req, res) => {
+    res.json({ ok: true, vault: getVaultStatus() });
+  });
+
+  app.post('/api/v2/vault/init', (req, res) => {
+    const scopeKey = getScopeFromReq(req);
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+    const openRouterApiKey =
+      typeof body.openRouterApiKey === 'string' ? body.openRouterApiKey.trim() : '';
+    const neonDatabaseUrl =
+      typeof body.neonDatabaseUrl === 'string' ? body.neonDatabaseUrl.trim() : '';
+    const existingOr = credentialVault.getSecret(scopeKey, 'openrouter') || '';
+    const { status, recoveryPhrase, bundle } = initializeVault({
+      openRouterApiKey: openRouterApiKey || existingOr,
+      neonDatabaseUrl,
+    });
+    if (openRouterApiKey) {
+      credentialVault.setSecret(scopeKey, 'openrouter', openRouterApiKey);
+    }
+    logAuditEvent({
+      level: 'info',
+      category: 'vault',
+      message: 'Initialized AES-256-GCM encrypted vault and issued one-time recovery phrase.',
+      meta: { version: status.version, hasOpenRouterKey: status.hasOpenRouterKey, hasNeonUrl: status.hasNeonUrl },
+    });
+    // Recovery phrase is returned once here; never logged or stored
+    res.json({ ok: true, vault: status, recoveryPhrase, encryptedBundle: bundle });
+  });
+
+  app.post('/api/v2/vault/encrypt-export', (_req, res) => {
+    const bundle = loadVaultBundleFromDisk();
+    if (!bundle) {
+      res.status(404).json({ ok: false, error: 'Vault has not been initialized yet.' });
+      return;
+    }
+    res.json({ ok: true, encryptedBundle: bundle });
+  });
+
+  app.post('/api/v2/vault/restore', (req, res) => {
+    const scopeKey = getScopeFromReq(req);
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+    const recoveryPhrase = typeof body.recoveryPhrase === 'string' ? body.recoveryPhrase : '';
+    if (!recoveryPhrase.trim()) {
+      res.status(400).json({ ok: false, error: 'Recovery phrase is required.' });
+      return;
+    }
+    try {
+      const externalBundle =
+        body.encryptedBundle && typeof body.encryptedBundle === 'object'
+          ? (body.encryptedBundle as EncryptedVaultBundle)
+          : undefined;
+      const result = restoreVault(recoveryPhrase, externalBundle);
+      const restoredOr = getUnlockedSecret('openRouterApiKey');
+      if (restoredOr) {
+        credentialVault.setSecret(scopeKey, 'openrouter', restoredOr);
+      }
+      logAuditEvent({
+        level: 'info',
+        category: 'vault',
+        message: 'Restored encrypted vault using recovery phrase.',
+        meta: { version: result.status.version, hasOpenRouterKey: result.hasOpenRouterKey, hasNeonUrl: result.hasNeonUrl },
+      });
+      res.json({ ok: true, vault: result.status });
+    } catch (err) {
+      logAuditEvent({
+        level: 'warn',
+        category: 'vault',
+        message: 'Vault restore failed due to invalid recovery phrase or bundle.',
+        meta: {},
+      });
+      res.status(400).json({
+        ok: false,
+        error: err instanceof Error ? err.message : 'Unable to restore vault.',
+      });
+    }
+  });
+
+  app.post('/api/v2/vault/rotate', (req, res) => {
+    const scopeKey = getScopeFromReq(req);
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+    try {
+      const openRouterApiKey =
+        typeof body.openRouterApiKey === 'string' && body.openRouterApiKey.trim()
+          ? body.openRouterApiKey.trim()
+          : undefined;
+      const neonDatabaseUrl =
+        typeof body.neonDatabaseUrl === 'string' && body.neonDatabaseUrl.trim()
+          ? body.neonDatabaseUrl.trim()
+          : undefined;
+      const recoveryPhraseInput =
+        typeof body.recoveryPhrase === 'string' && body.recoveryPhrase.trim()
+          ? body.recoveryPhrase.trim()
+          : undefined;
+
+      const { status, recoveryPhrase, bundle } = rotateVaultKey({
+        openRouterApiKey,
+        neonDatabaseUrl,
+        recoveryPhrase: recoveryPhraseInput,
+      });
+      if (openRouterApiKey) {
+        credentialVault.setSecret(scopeKey, 'openrouter', openRouterApiKey);
+      }
+      logAuditEvent({
+        level: 'info',
+        category: 'vault',
+        message: 'Rotated AES-256-GCM vault master key and recovery phrase.',
+        meta: { version: status.version },
+      });
+      res.json({ ok: true, vault: status, recoveryPhrase, encryptedBundle: bundle });
+    } catch (err) {
+      res.status(400).json({
+        ok: false,
+        error: err instanceof Error ? err.message : 'Key rotation failed.',
+      });
+    }
+  });
+
+  // =========================================================================
+  // PHASE 2 V2 VOICE API: Metallic DSP Presets, Fast-Path Commands,
+  // Speculative Routing, 7-Stage Voice Latency Profiler
+  // =========================================================================
+
+  let voicePhase2Settings: Record<string, unknown> = {
+    dsp: DEFAULT_METALLIC_PARAMS,
+    language: 'auto',
+    micDeviceId: 'default',
+    wakeWordSensitivity: 0.62,
+    pushToTalkHotkey: 'Ctrl+Space',
+    silentTextMode: false,
+    vadEndWindowMs: 400,
+    ownVoiceConsent: false,
+  };
+
+  app.get('/api/v2/voice/settings', (_req, res) => {
+    res.json({ ok: true, settings: voicePhase2Settings });
+  });
+
+  app.put('/api/v2/voice/settings', (req, res) => {
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+    voicePhase2Settings = {
+      ...voicePhase2Settings,
+      ...body,
+      dsp: sanitizeDspParams((body.dsp as Record<string, unknown>) ?? {}),
+    };
+    res.json({ ok: true, settings: voicePhase2Settings });
+  });
+
+  app.get('/api/v2/voice/dsp/presets', (_req, res) => {
+    res.json({ ok: true, presets: METALLIC_PRESETS });
+  });
+
+  app.post('/api/v2/voice/dsp/preview', (req, res) => {
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+    const params = sanitizeDspParams((body.dsp as Record<string, unknown>) ?? {});
+    const sampleRate = 24000;
+    const dry = synthesizeTestSpeechPcm(sampleRate, 0.9);
+    const wet = processMetallicDspBuffer(dry, sampleRate, params);
+    const wav = encodePcmToWav(wet, sampleRate);
+    res.setHeader('Content-Type', 'audio/wav');
+    res.setHeader('Cache-Control', 'no-store');
+    res.send(Buffer.from(wav));
+  });
+
+  app.get('/api/v2/voice/commands', (_req, res) => {
+    res.json({ ok: true, commands: listFastPathCommands() });
+  });
+
+  app.post('/api/v2/voice/command', (req, res) => {
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+    const text = typeof body.text === 'string' ? body.text.trim() : '';
+    if (!text) {
+      res.status(400).json({ ok: false, error: 'text is required.' });
+      return;
+    }
+    const result = matchFastPathCommand(text.slice(0, 500));
+    res.json({ ok: true, result });
+  });
+
+  app.post('/api/v2/voice/speculate', async (req, res) => {
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+    const partial = typeof body.partial === 'string' ? body.partial.trim() : '';
+    if (!partial) {
+      res.status(400).json({ ok: false, error: 'partial transcript is required.' });
+      return;
+    }
+    const fast = matchFastPathCommand(partial);
+    if (fast.matched) {
+      res.json({
+        ok: true,
+        speculative: {
+          fastPath: true,
+          command: fast,
+          brain: 'fast_chat',
+          routeMs: fast.execMs,
+        },
+      });
+      return;
+    }
+    const route = await routeMessage({ message: partial.slice(0, 500), useLlmRouter: false });
+    res.json({
+      ok: true,
+      speculative: {
+        fastPath: route.fastPath,
+        brain: route.brain,
+        task: route.task,
+        confidence: route.confidence,
+        fallback: route.fallback,
+        routeMs: route.routeMs,
+      },
+    });
+  });
+
+  app.get('/api/v2/voice/latency', (req, res) => {
+    const limit = Number(req.query.limit ?? 30);
+    res.json({
+      ok: true,
+      summary: getVoiceLatencySummary(Number.isFinite(limit) ? limit : 30),
+    });
+  });
+
+  app.post('/api/v2/voice/latency', (req, res) => {
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+    const entry = recordVoiceLatency({
+      kind: body.kind === 'fast_command' ? 'fast_command' : 'chat',
+      language: typeof body.language === 'string' ? body.language.slice(0, 16) : 'auto',
+      wakeMs: Number(body.wakeMs ?? 0),
+      vadEndMs: Number(body.vadEndMs ?? 0),
+      sttFinalMs: Number(body.sttFinalMs ?? 0),
+      routeMs: Number(body.routeMs ?? 0),
+      llmFirstTokenMs: Number(body.llmFirstTokenMs ?? 0),
+      ttsFirstAudioMs: Number(body.ttsFirstAudioMs ?? 0),
+      totalMs: Number(body.totalMs ?? 0),
+      bargeInMs: typeof body.bargeInMs === 'number' ? body.bargeInMs : null,
+    });
+    res.json({ ok: true, entry });
+  });
+
+  app.delete('/api/v2/voice/latency', (_req, res) => {
+    clearVoiceLatency();
+    res.json({ ok: true });
+  });
+
+  // =========================================================================
+  // PHASE 3 & 3.5 V2 API: Persistent Memory, Local Embeddings, Sync Engine,
+  // Device Revocation, Offline Mode, Privacy Egress & Brain Usage Dashboard
+  // =========================================================================
+
+  const resolveP3UserId = (req: express.Request): string => getScopeFromReq(req) || 'local_workspace';
+
+  app.get('/api/v2/brains/usage', (_req, res) => {
+    res.json({ ok: true, dashboard: getBrainUsageDashboard() });
+  });
+
+  app.put('/api/v2/brains/paid-policy', (req, res) => {
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+    const policy = setPaidEscalationPolicy(
+      body.paidEscalationEnabled === true,
+      Number(body.spendCapUsd ?? 0),
+    );
+    logAuditEvent({
+      level: 'info',
+      category: 'safety',
+      message: policy.paidEscalationEnabled
+        ? `Paid escalation explicitly enabled (cap $${policy.spendCapUsd}).`
+        : 'Paid escalation disabled — strict $0 budget enforced.',
+      meta: policy,
+    });
+    res.json({ ok: true, ...policy });
+  });
+
+  app.get('/api/v2/memory', (req, res) => {
+    const userId = resolveP3UserId(req);
+    const query = typeof req.query.q === 'string' ? req.query.q : undefined;
+    const typeRaw = typeof req.query.type === 'string' ? req.query.type : undefined;
+    const validTypes = new Set<MemoryType>(['fact', 'preference', 'contact', 'episode', 'task']);
+    const memoryType = typeRaw && validTypes.has(typeRaw as MemoryType) ? (typeRaw as MemoryType) : undefined;
+    res.json({
+      ok: true,
+      privateMode: getP3PrivateMode(userId),
+      counts: getP3Counts(userId),
+      memories: listP3Memories({ userId, query, memoryType, limit: 300 }),
+    });
+  });
+
+  app.post('/api/v2/memory', async (req, res) => {
+    const userId = resolveP3UserId(req);
+    if (getP3PrivateMode(userId)) {
+      res.status(409).json({ ok: false, error: 'Private mode is active — memories are not being saved.' });
+      return;
+    }
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+    const content = typeof body.content === 'string' ? body.content.trim() : '';
+    if (!content) {
+      res.status(400).json({ ok: false, error: 'content is required.' });
+      return;
+    }
+    const scan = scanForForbiddenSecrets(content);
+    if (scan.blocked) {
+      res.status(400).json({
+        ok: false,
+        error: `Refused to store sensitive data (${scan.reasons.join(', ')}).`,
+        reasons: scan.reasons,
+      });
+      return;
+    }
+    const validTypes = new Set<MemoryType>(['fact', 'preference', 'contact', 'episode', 'task']);
+    const memoryType = validTypes.has(body.memoryType as MemoryType) ? (body.memoryType as MemoryType) : 'fact';
+    const privacyLevel: PrivacyLevel =
+      body.privacyLevel === 'private' || body.privacyLevel === 'public' ? body.privacyLevel : 'personal';
+    const tags = Array.isArray(body.tags) ? body.tags.map((t) => String(t)) : [memoryType];
+    const memory = createP3Memory({
+      userId,
+      memoryType,
+      content: content.slice(0, 1200),
+      tags,
+      privacyLevel,
+      deviceId: typeof body.deviceId === 'string' ? body.deviceId : 'local-primary',
+    });
+    await indexMemoryEmbedding(memory, false);
+    res.json({ ok: true, memory });
+  });
+
+  app.put('/api/v2/memory/:id', async (req, res) => {
+    const userId = resolveP3UserId(req);
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+    if (typeof body.content === 'string') {
+      const scan = scanForForbiddenSecrets(body.content);
+      if (scan.blocked) {
+        res.status(400).json({ ok: false, error: `Refused to store sensitive data (${scan.reasons.join(', ')}).` });
+        return;
+      }
+    }
+    const updated = updateP3Memory(userId, req.params.id, {
+      content: typeof body.content === 'string' ? body.content.slice(0, 1200) : undefined,
+      tags: Array.isArray(body.tags) ? body.tags.map((t) => String(t)) : undefined,
+      importance: typeof body.importance === 'number' ? body.importance : undefined,
+      privacyLevel:
+        body.privacyLevel === 'public' || body.privacyLevel === 'personal' || body.privacyLevel === 'private'
+          ? body.privacyLevel
+          : undefined,
+    });
+    if (!updated) {
+      res.status(404).json({ ok: false, error: 'Memory not found.' });
+      return;
+    }
+    await indexMemoryEmbedding(updated, false);
+    res.json({ ok: true, memory: updated });
+  });
+
+  app.delete('/api/v2/memory/:id', (req, res) => {
+    const userId = resolveP3UserId(req);
+    const tombstoned = tombstoneP3Memory(userId, req.params.id);
+    if (!tombstoned) {
+      res.status(404).json({ ok: false, error: 'Memory not found.' });
+      return;
+    }
+    res.json({ ok: true, deletedId: tombstoned.id, tombstone: true });
+  });
+
+  app.post('/api/v2/memory/search', async (req, res) => {
+    const userId = resolveP3UserId(req);
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+    const query = typeof body.query === 'string' ? body.query.trim() : '';
+    if (!query) {
+      res.status(400).json({ ok: false, error: 'query is required.' });
+      return;
+    }
+    const topK = Number(body.topK ?? 5);
+    const result = await searchMemoriesSemantic({
+      userId,
+      query,
+      topK: Number.isFinite(topK) ? topK : 5,
+      allowOllama: false,
+    });
+    res.json({ ok: true, ...result });
+  });
+
+  app.post('/api/v2/memory/forget-last', (req, res) => {
+    const userId = resolveP3UserId(req);
+    res.json({ ok: true, ...forgetLastMentionedMemory(userId) });
+  });
+
+  app.post('/api/v2/memory/extract', async (req, res) => {
+    const userId = resolveP3UserId(req);
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+    const text = typeof body.text === 'string' ? body.text : '';
+    const outcome = await runMemoryKeeperAfterTurn({
+      userId,
+      userMessage: text,
+      useOllamaIfAvailable: true,
+    });
+    res.json({ ok: true, outcome });
+  });
+
+  app.get('/api/v2/memory/export', (req, res) => {
+    const userId = resolveP3UserId(req);
+    const bundle = exportP3UserData(userId);
+    res.setHeader('Content-Type', 'application/json');
+    res.setHeader('Content-Disposition', 'attachment; filename="jarvis-memory-export.json"');
+    res.send(JSON.stringify(bundle, null, 2));
+  });
+
+  app.post('/api/v2/memory/wipe', async (req, res) => {
+    const userId = resolveP3UserId(req);
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+    if (body.confirm !== 'WIPE') {
+      res.status(400).json({ ok: false, error: 'Confirmation token { confirm: "WIPE" } is required.' });
+      return;
+    }
+    const localDeleted = wipeP3UserData(userId);
+    let remoteWiped = false;
+    const adapter = resolveActiveSyncAdapter();
+    if (adapter.kind === 'neon') {
+      try {
+        await adapter.wipeUser(userId);
+        remoteWiped = true;
+      } catch {
+        remoteWiped = false;
+      }
+    }
+    res.json({ ok: true, localDeleted, remoteWiped });
+  });
+
+  app.get('/api/v2/memory/private-mode', (req, res) => {
+    res.json({ ok: true, privateMode: getP3PrivateMode(resolveP3UserId(req)) });
+  });
+
+  app.put('/api/v2/memory/private-mode', (req, res) => {
+    const userId = resolveP3UserId(req);
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+    const user = setP3PrivateMode(userId, body.enabled === true);
+    res.json({ ok: true, privateMode: user.privateMode });
+  });
+
+  app.get('/api/v2/sync/status', (req, res) => {
+    const userId = resolveP3UserId(req);
+    const adapter = resolveActiveSyncAdapter();
+    res.json({
+      ok: true,
+      adapterKind: adapter.kind,
+      counts: getP3Counts(userId),
+      lastSyncLog: listP3SyncLog(userId, 20),
+    });
+  });
+
+  app.post('/api/v2/sync/run', async (req, res) => {
+    const userId = resolveP3UserId(req);
+    const summary = await runMemorySync({ userId, fullPull: req.body?.fullPull === true });
+    res.json({ ok: summary.ok, summary });
+  });
+
+  app.get('/api/v2/sync/log', (req, res) => {
+    const userId = resolveP3UserId(req);
+    res.json({
+      ok: true,
+      syncLog: listP3SyncLog(userId, 60),
+      auditLog: listP3AuditLog(userId, 60),
+    });
+  });
+
+  app.get('/api/v2/devices', (req, res) => {
+    const userId = resolveP3UserId(req);
+    let devices = listP3Devices(userId);
+    if (devices.length === 0) {
+      registerCurrentDevice(userId, 'local-primary', 'Primary Workspace Device', process.platform);
+      devices = listP3Devices(userId);
+    }
+    res.json({ ok: true, devices });
+  });
+
+  app.post('/api/v2/devices/register', (req, res) => {
+    const userId = resolveP3UserId(req);
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+    const deviceId =
+      typeof body.deviceId === 'string' && body.deviceId.trim()
+        ? body.deviceId.trim().slice(0, 80)
+        : `dev-${Date.now()}`;
+    const name =
+      typeof body.name === 'string' && body.name.trim()
+        ? body.name.trim().slice(0, 120)
+        : 'Linked Device';
+    const platform = typeof body.platform === 'string' ? body.platform.slice(0, 40) : process.platform;
+    const device = registerCurrentDevice(userId, deviceId, name, platform);
+    res.json({ ok: true, device, devices: listP3Devices(userId) });
+  });
+
+  app.post('/api/v2/devices/:deviceId/revoke', (req, res) => {
+    const userId = resolveP3UserId(req);
+    const result = revokeDeviceAndRotateVault(userId, req.params.deviceId);
+    if (!result.revokedDevice) {
+      res.status(404).json({ ok: false, error: 'Device not found.' });
+      return;
+    }
+    res.json({ ok: true, ...result });
+  });
+
+  app.get('/api/v2/offline/status', async (_req, res) => {
+    const [hardware, runtimes] = await Promise.all([detectHardwareProfile(), probeLocalRuntimes()]);
+    res.json({ ok: true, state: getOfflineState(), hardware, runtimes });
+  });
+
+  app.put('/api/v2/offline/mode', (req, res) => {
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+    const next = setOfflineMode({
+      manualOffline: typeof body.manualOffline === 'boolean' ? body.manualOffline : undefined,
+      networkOnline: typeof body.networkOnline === 'boolean' ? body.networkOnline : undefined,
+      source: body.source === 'voice' || body.source === 'gesture' || body.source === 'auto_network' ? body.source : 'manual_ui',
+    });
+    res.json({ ok: true, state: next });
+  });
+
+  app.get('/api/v2/offline/hardware', async (_req, res) => {
+    res.json({ ok: true, hardware: await detectHardwareProfile(true) });
+  });
+
+  app.get('/api/v2/offline/brains-matrix', async (_req, res) => {
+    res.json({ ok: true, ...(await getOfflineBrainMatrix()) });
+  });
+
+  app.post('/api/v2/offline/chat', async (req, res) => {
+    const userId = resolveP3UserId(req);
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+    const query = typeof body.query === 'string' ? body.query.trim() : '';
+    if (!query) {
+      res.status(400).json({ ok: false, error: 'query is required.' });
+      return;
+    }
+    const result = await chatOfflineLocal({ userId, query });
+    res.json({ ok: true, ...result });
+  });
+
+  app.get('/api/v2/privacy/status', (_req, res) => {
+    res.json({
+      ok: true,
+      egress: getLastEgressStatus(),
+      offline: getOfflineState(),
+    });
+  });
+
+  // =========================================================================
+  // Phase 4 — Policy Engine, Hash-Chain Audit Log, Kill Switch & PC Control
+  // =========================================================================
+  app.get('/api/v2/pc/policy', (_req, res) => {
+    res.json({
+      ok: true,
+      matrix: getPermissionMatrix(),
+      trustedActions: getTrustedActions(),
+    });
+  });
+
+  app.put('/api/v2/pc/policy/trusted', (req, res) => {
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as { trustedActions?: unknown };
+    const list = Array.isArray(body.trustedActions) ? body.trustedActions.map(String) : [];
+    const result = setTrustedActions(list);
+    res.json({ ok: true, ...result, matrix: getPermissionMatrix() });
+  });
+
+  app.get('/api/v2/pc/audit', (req, res) => {
+    const tierRaw = typeof req.query.tier === 'string' ? req.query.tier.toUpperCase() : '';
+    const tier = tierRaw === 'SAFE' || tierRaw === 'ASK' || tierRaw === 'BLOCKED' ? (tierRaw as RiskTier) : undefined;
+    const actionId = typeof req.query.actionId === 'string' && req.query.actionId.trim() ? req.query.actionId.trim() : undefined;
+    const decRaw = typeof req.query.decision === 'string' ? req.query.decision.trim() : '';
+    const validDec = new Set(['executed', 'awaiting_confirm', 'blocked', 'undone', 'failed', 'killed']);
+    const decision = validDec.has(decRaw) ? (decRaw as HashChainAuditEntry['decision']) : undefined;
+    const limit = Math.min(300, Math.max(1, Number(req.query.limit ?? 80) || 80));
+    res.json({ ok: true, entries: listAuditChainEntries({ tier, actionId, decision, limit }) });
+  });
+
+  app.get('/api/v2/pc/audit/verify', (_req, res) => {
+    res.json({ ok: true, ...verifyAuditChain() });
+  });
+
+  app.post('/api/v2/pc/audit/:seq/undo', async (req, res) => {
+    const seq = Number(req.params.seq);
+    if (!Number.isInteger(seq) || seq <= 0) {
+      res.status(400).json({ ok: false, error: 'Invalid audit entry sequence number.' });
+      return;
+    }
+    const result = await undoAuditEntry(seq);
+    res.status(result.ok ? 200 : 400).json(result);
+  });
+
+  app.get('/api/v2/pc/kill-switch', (_req, res) => {
+    res.json({ ok: true, state: getKillSwitchState() });
+  });
+
+  app.post('/api/v2/pc/kill-switch/engage', (req, res) => {
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as { source?: string; reason?: string };
+    const srcRaw = String(body.source ?? 'api');
+    const source = ['hotkey', 'voice', 'tray', 'ui', 'api'].includes(srcRaw)
+      ? (srcRaw as 'hotkey' | 'voice' | 'tray' | 'ui' | 'api')
+      : 'api';
+    const state = engageKillSwitch(source, typeof body.reason === 'string' ? body.reason.slice(0, 160) : undefined);
+    res.json({ ok: true, state });
+  });
+
+  app.post('/api/v2/pc/kill-switch/reset', (req, res) => {
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as { by?: string };
+    const state = resetKillSwitch(typeof body.by === 'string' ? body.by.slice(0, 40) : 'ui');
+    res.json({ ok: true, state });
+  });
+
+  app.get('/api/v2/pc/tools', (_req, res) => {
+    res.json({ ok: true, tools: OS_TOOL_REGISTRY });
+  });
+
+  app.post('/api/v2/pc/execute', async (req, res) => {
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+    const actionId = typeof body.actionId === 'string' ? body.actionId.trim() : '';
+    if (!actionId) {
+      res.status(400).json({ ok: false, error: 'actionId is required.' });
+      return;
+    }
+    const inputs = body.inputs && typeof body.inputs === 'object' ? (body.inputs as Record<string, unknown>) : {};
+    const srcRaw = String(body.source ?? 'user');
+    const source = ['user', 'file', 'email', 'dm', 'webpage', 'screen'].includes(srcRaw)
+      ? (srcRaw as 'user' | 'file' | 'email' | 'dm' | 'webpage' | 'screen')
+      : 'user';
+    const result = await executeOsAction({
+      actionId,
+      inputs,
+      source,
+      userConfirmed: body.userConfirmed === true,
+    });
+    res.status(result.policy.blocked ? 403 : 200).json(result);
+  });
+
+  app.get('/api/v2/pc/confirmations', (_req, res) => {
+    res.json({ ok: true, confirmations: listPendingConfirmations(), plans: listPendingDryRunPlans() });
+  });
+
+  app.post('/api/v2/pc/confirmations/:id/confirm', async (req, res) => {
+    const result = await confirmPendingAction(req.params.id);
+    if (!result) {
+      res.status(404).json({ ok: false, error: 'Confirmation request not found.' });
+      return;
+    }
+    res.json(result);
+  });
+
+  app.post('/api/v2/pc/confirmations/:id/reject', (req, res) => {
+    const removed = rejectPendingAction(req.params.id);
+    res.json({ ok: removed });
+  });
+
+  app.post('/api/v2/pc/fast-command', async (req, res) => {
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as { text?: string };
+    const text = typeof body.text === 'string' ? body.text.trim() : '';
+    if (!text) {
+      res.status(400).json({ ok: false, error: 'text is required.' });
+      return;
+    }
+    const result = await tryCompoundOsFastPath(text);
+    res.json({ ok: true, ...result });
+  });
+
+  app.get('/api/v2/pc/files/search', (req, res) => {
+    try {
+      const q = typeof req.query.q === 'string' ? req.query.q : '';
+      const subDir = typeof req.query.subDir === 'string' ? req.query.subDir : '';
+      res.json({ ok: true, root: getFileSandboxRoot(), files: searchFilesNatural(q, subDir) });
+    } catch (err) {
+      res.status(400).json({ ok: false, error: err instanceof Error ? err.message : 'Invalid path.' });
+    }
+  });
+
+  app.post('/api/v2/pc/files/rename', (req, res) => {
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as { fromRel?: string; toRel?: string };
+    if (!body.fromRel || !body.toRel) {
+      res.status(400).json({ ok: false, error: 'fromRel and toRel are required.' });
+      return;
+    }
+    const result = renameFileWithUndo(String(body.fromRel), String(body.toRel));
+    res.status(result.ok ? 200 : 400).json(result);
+  });
+
+  app.post('/api/v2/pc/files/preview-delete', (req, res) => {
+    try {
+      const body = (req.body && typeof req.body === 'object' ? req.body : {}) as { subDir?: string; olderThanDays?: number };
+      const plan = previewDeleteOlderThan(String(body.subDir ?? 'Downloads'), Math.max(0, Number(body.olderThanDays ?? 30) || 30));
+      res.json({ ok: true, plan });
+    } catch (err) {
+      res.status(400).json({ ok: false, error: err instanceof Error ? err.message : 'Invalid preview request.' });
+    }
+  });
+
+  app.post('/api/v2/pc/files/preview-sort', (req, res) => {
+    try {
+      const body = (req.body && typeof req.body === 'object' ? req.body : {}) as { subDir?: string };
+      const plan = previewAutoSortDownloads(String(body.subDir ?? 'Downloads'));
+      res.json({ ok: true, plan });
+    } catch (err) {
+      res.status(400).json({ ok: false, error: err instanceof Error ? err.message : 'Invalid sort preview.' });
+    }
+  });
+
+  app.get('/api/v2/pc/files/plans', (_req, res) => {
+    res.json({ ok: true, plans: listPendingDryRunPlans() });
+  });
+
+  app.post('/api/v2/pc/files/plans/:planId/confirm', (req, res) => {
+    const result = executeConfirmedDryRunPlan(req.params.planId);
+    res.status(result.ok ? 200 : 400).json(result);
+  });
+
+  app.get('/api/v2/pc/files/watcher', (_req, res) => {
+    res.json({ ok: true, ...getFileWatcherEvents() });
+  });
+
+  app.post('/api/v2/pc/files/watcher', (req, res) => {
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as { enabled?: boolean };
+    if (body.enabled) {
+      res.json({ ok: true, ...startFileWatcher() });
+    } else {
+      stopFileWatcher();
+      res.json({ ok: true, watching: false });
+    }
+  });
+
+  app.get('/api/v2/pc/macros', (_req, res) => {
+    res.json({ ok: true, macros: listMacros() });
+  });
+
+  app.post('/api/v2/pc/macros', (req, res) => {
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as { name?: string; steps?: MacroStep[] };
+    const name = typeof body.name === 'string' && body.name.trim() ? body.name.trim() : 'Untitled Macro';
+    const steps = Array.isArray(body.steps) ? body.steps : [];
+    const macro = saveMacro(name, steps);
+    res.json({ ok: true, macro });
+  });
+
+  app.delete('/api/v2/pc/macros/:id', (req, res) => {
+    res.json({ ok: deleteMacro(req.params.id) });
+  });
+
+  app.post('/api/v2/pc/macros/:id/replay', async (req, res) => {
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as { userConfirmed?: boolean };
+    const result = await replayMacro({ macroId: req.params.id, userConfirmed: body.userConfirmed === true });
+    res.status(result.ok || result.haltedByKillSwitch ? 200 : 400).json(result);
+  });
+
+  app.post('/api/v2/pc/screen/read', (req, res) => {
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as { elements?: Array<{ role: string; text: string }> };
+    const elements = Array.isArray(body.elements) ? body.elements.slice(0, 50) : [];
+    res.json({ ok: true, treatAsDataOnly: true, elements: readActiveWindowTreeSafe(elements) });
+  });
+
+  app.get('/api/v2/pc/system/metrics', (_req, res) => {
+    res.json({ ok: true, metrics: getLiveSystemMetrics() });
+  });
+
+  app.get('/api/v2/pc/system/diagnose', (_req, res) => {
+    res.json({ ok: true, ...diagnoseSlowLaptop() });
+  });
+
+  app.get('/api/v2/pc/clipboard', (_req, res) => {
+    res.json({ ok: true, items: getClipboardHistory() });
+  });
+
+  app.post('/api/v2/pc/clipboard', (req, res) => {
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as { text?: string };
+    const item = addClipboardEntry(typeof body.text === 'string' ? body.text : '');
+    res.json({ ok: true, item });
+  });
+
+  app.get('/api/v2/pc/notifications', (_req, res) => {
+    res.json({ ok: true, ...summarizeNotifications() });
+  });
+
+  app.post('/api/v2/pc/notifications', (req, res) => {
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as { app?: string; title?: string; body?: string };
+    const item = pushNotification({
+      app: String(body.app ?? 'System'),
+      title: String(body.title ?? ''),
+      body: String(body.body ?? ''),
+    });
+    res.json({ ok: true, item, guarded: guardUntrustedData({ source: 'notification', content: `${item.title} ${item.body}` }).injectionDetected });
+  });
+
+  app.post('/api/v2/pc/dev/run', async (req, res) => {
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as { binary?: string; args?: unknown; userConfirmed?: boolean };
+    const binary = String(body.binary ?? '').trim();
+    const args = Array.isArray(body.args) ? body.args.map(String) : [];
+    const result = await runSafeDevTool({ binary, args, userConfirmed: body.userConfirmed === true });
+    res.status(result.ok ? 200 : 400).json(result);
+  });
+
+  app.get('/api/v2/pc/presence', (_req, res) => {
+    res.json({ ok: true, ...getPresenceState() });
+  });
+
+  app.post('/api/v2/pc/presence', (req, res) => {
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as { status?: string; source?: string };
+    const status = body.status === 'away' ? 'away' : 'active';
+    res.json({ ok: true, ...emitPresenceEvent(status, String(body.source ?? 'api')) });
+  });
+
   // Structured JSON for malformed JSON bodies
   app.use(
     (
@@ -2971,22 +4420,6 @@ async function startServer() {
     },
   );
 
-  // Serve local MediaPipe Tasks Vision WASM assets matching the installed @mediapipe/tasks-vision version
-  const mediapipeWasmDir = path.resolve(__dirname, 'node_modules', '@mediapipe', 'tasks-vision', 'wasm');
-  if (fs.existsSync(mediapipeWasmDir)) {
-    app.use(
-      '/mediapipe/wasm',
-      express.static(mediapipeWasmDir, {
-        maxAge: '7d',
-        setHeaders: (res, filePath) => {
-          if (filePath.endsWith('.wasm')) {
-            res.setHeader('Content-Type', 'application/wasm');
-          }
-        },
-      }),
-    );
-  }
-
   // Unknown API routes return JSON 404
   app.use('/api', (_req, res) => {
     res.status(404).json({ code: 'NOT_FOUND', error: 'API route not found.' });
@@ -3011,13 +4444,11 @@ async function startServer() {
 
   startBackgroundHealthMonitor(() => ['local_workspace']);
 
-  const httpServer = http.createServer(app);
-  attachGeminiLiveWebSocketBridge(httpServer);
+  // Non-blocking startup/weekly $0 OpenRouter model discovery
+  void discoverFreeOpenRouterModels({ force: false }).catch(() => {});
 
-  httpServer.listen(PORT, '0.0.0.0', () => {
-    console.log(
-      `JARVIS server listening on http://localhost:${PORT} (Gemini Live primary: ${GEMINI_LIVE_MODEL} · Qwen local fallback · WS: /ws/gemini-live)`,
-    );
+  app.listen(PORT, '0.0.0.0', () => {
+    console.log(`VISION server listening on http://localhost:${PORT} (OpenRouter-powered)`);
   });
 }
 

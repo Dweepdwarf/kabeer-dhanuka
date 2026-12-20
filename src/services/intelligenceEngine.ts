@@ -469,7 +469,7 @@ export function runQualityReview(params: {
   intent: IntentAnalysis;
   toolsExecuted: string[];
   errorsDetected?: string[];
-  source: 'openrouter' | 'local' | 'gemini-live' | 'qwen-local';
+  source: 'openrouter' | 'local';
 }): QualityReview {
   const lowerPrompt = params.prompt.toLowerCase();
   const lowerReply = params.replyText.toLowerCase();

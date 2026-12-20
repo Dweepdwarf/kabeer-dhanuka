@@ -141,7 +141,7 @@ export const VoiceInterface: React.FC<VoiceInterfaceProps> = ({
                     : !masterMicEnabled
                       ? 'Microphone disabled · Master privacy switch is OFF'
                       : wakeStandbyActive
-                        ? 'Wake-word standby · Say "Jarvis"'
+                        ? 'Wake-word standby · Say "Vision"'
                         : micPrivacyInfo.label)}
           </span>
           {voiceActive && isSpeaking && onInterruptSpeech && (
@@ -296,7 +296,7 @@ export const VoiceInterface: React.FC<VoiceInterfaceProps> = ({
           )}
         </button>
 
-        {/* A. Independent Wake-Word Standby toggle ("Jarvis") */}
+        {/* A. Independent Wake-Word Standby toggle ("Vision") */}
         <button
           type="button"
           onClick={onToggleWakeStandby}
@@ -305,8 +305,8 @@ export const VoiceInterface: React.FC<VoiceInterfaceProps> = ({
             !masterMicEnabled
               ? 'Master microphone privacy switch is OFF'
               : wakeStandbyActive
-                ? 'Wake-word standby active ("Jarvis") — click to disable'
-                : 'Enable local wake-word standby ("Jarvis")'
+                ? 'Wake-word standby active ("Vision") — click to disable'
+                : 'Enable local wake-word standby ("Vision")'
           }
           aria-label={
             wakeStandbyActive
@@ -332,14 +332,14 @@ export const VoiceInterface: React.FC<VoiceInterfaceProps> = ({
           disabled={isGenerating}
           placeholder={
             isGenerating
-              ? 'JARVIS is thinking…'
+              ? 'VISION is thinking…'
               : conversationActive
-                ? 'Listening… or say "Goodbye Jarvis"'
+                ? 'Listening… or say "Goodbye Vision"'
                 : wakeStandbyActive
-                  ? 'Say "Jarvis" or type a message…'
-                  : 'Message JARVIS or adjust sphere colours…'
+                  ? 'Say "Vision" or type a message…'
+                  : 'Message VISION or adjust sphere colours…'
           }
-          aria-label="Message JARVIS"
+          aria-label="Message VISION"
           className="h-9 min-w-0 flex-1 bg-transparent px-1 text-[14px] text-[#F2F2F5] placeholder-[#5C5C66] outline-none disabled:opacity-60"
         />
 

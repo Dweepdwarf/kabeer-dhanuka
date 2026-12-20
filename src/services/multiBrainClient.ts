@@ -8,7 +8,6 @@ import type {
   MultiBrainTrace,
   NeuralManagerSnapshot,
   OrchestrationStage,
-  PerformanceTelemetrySnapshot,
   SwitchHistoryEntry,
   ToolDefinition,
   VoiceCommandResult,
@@ -191,25 +190,9 @@ export interface AiSystemStatusResponse {
   registry: AiSystemRegistry;
   osBridge: OsBridgeStatus;
   neuralManager?: NeuralManagerSnapshot;
-  telemetry?: PerformanceTelemetrySnapshot;
   switchHistory: SwitchHistoryEntry[];
   reliability: MultiBrainOverviewResponse['reliability'];
   activeTasks: MultiBrainOverviewResponse['activeTasks'];
-}
-
-export async function clearAiTelemetryClient(): Promise<{
-  ok: boolean;
-  telemetry?: PerformanceTelemetrySnapshot;
-}> {
-  const headers = await getHeaders();
-  const res = await fetch('/api/ai-system/telemetry/clear', {
-    method: 'POST',
-    headers,
-  });
-  return (await res.json().catch(() => ({ ok: false }))) as {
-    ok: boolean;
-    telemetry?: PerformanceTelemetrySnapshot;
-  };
 }
 
 export async function fetchAiSystemStatus(): Promise<AiSystemStatusResponse> {

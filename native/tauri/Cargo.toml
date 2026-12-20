@@ -1,0 +1,15 @@
+[package]
+name = "jarvis-desktop"
+version = "0.1.0"
+description = "JARVIS Phase 1 Desktop Host (Tauri + OS Keychain + FastAPI Sidecar)"
+edition = "2021"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+keyring = "3"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+rand = "0.8"

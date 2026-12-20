@@ -168,7 +168,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
             />
             <div className="space-y-1.5">
               <p className="text-[11px] font-medium uppercase tracking-[0.14em] text-[#8B8B96]">
-                JARVIS
+                VISION
               </p>
               <p
                 className="text-[13.5px] leading-[1.68] text-[#F2F2F5]/95 whitespace-pre-wrap"

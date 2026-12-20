@@ -94,8 +94,8 @@ function clamp(v: number, lo: number, hi: number): number {
   return Math.max(lo, Math.min(hi, v));
 }
 
-function resolveEnglishModel(_profileId: string): string {
-  // Single locked voice identity: do not switch between Ryan and Alan automatically
+function resolveEnglishModel(profileId: string): string {
+  if (profileId === 'jarvis_cinema') return 'en_US-ryan-medium';
   return 'en_GB-alan-medium';
 }
 
@@ -332,7 +332,7 @@ class PythonPiperTtsEngine {
       emotionalDeliveryEnabled: params.emotionalDeliveryEnabled ?? true,
     });
 
-    const userSpeed = typeof params.speed === 'number' ? clamp(params.speed, 0.72, 1.8) : 1.2;
+    const userSpeed = typeof params.speed === 'number' ? clamp(params.speed, 0.72, 1.8) : 1.15;
     const expressiveness =
       typeof params.expressiveness === 'number' ? clamp(params.expressiveness, 0, 1) : 0.65;
     const userIntensity =

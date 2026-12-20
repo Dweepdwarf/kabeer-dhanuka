@@ -1,0 +1,296 @@
+"""VISION Phase 4 — Local PC Agent Daemon (Windows-first, cross-platform fallback).
+
+Runs exclusively on 127.0.0.1:8788 with optional bearer token auth
+(`JARVIS_PC_AGENT_TOKEN`). Only executes actions already authorized by the
+central VISION Policy Engine; BLOCKED security actions are permanently refused
+here as defense-in-depth.
+"""
+
+from __future__ import annotations
+
+import hmac
+import os
+import platform
+import subprocess
+import sys
+import time
+from typing import Any, Dict, List, Optional
+
+from fastapi import Depends, FastAPI, Header, HTTPException
+from pydantic import BaseModel, Field
+
+try:
+    import psutil  # type: ignore
+except ImportError:  # pragma: no cover
+    psutil = None  # type: ignore
+
+IS_WINDOWS = sys.platform == "win32"
+
+BLOCKED_ACTIONS = {
+    "security.bypass_lock_screen",
+    "security.bypass_password_2fa",
+    "security.disable_antivirus",
+    "security.read_credential_store",
+    "security.exfiltrate_secrets",
+    "security.wipe_os_root",
+}
+
+APP_MAP_WIN = {
+    "chrome": "chrome.exe",
+    "google chrome": "chrome.exe",
+    "vscode": "code",
+    "vs code": "code",
+    "notepad": "notepad.exe",
+    "calculator": "calc.exe",
+    "calc": "calc.exe",
+    "explorer": "explorer.exe",
+    "file explorer": "explorer.exe",
+    "terminal": "wt.exe",
+    "settings": "ms-settings:",
+}
+
+app = FastAPI(title="VISION PC Agent Daemon", version="4.0.0")
+_AGENT_TOKEN = os.environ.get("JARVIS_PC_AGENT_TOKEN", "").strip()
+_KILL_SWITCH = False
+
+
+def _verify_token(authorization: Optional[str] = Header(default=None)) -> None:
+    if not _AGENT_TOKEN:
+        return
+    expected = f"Bearer {_AGENT_TOKEN}"
+    if not authorization or not hmac.compare_digest(authorization.strip(), expected):
+        raise HTTPException(status_code=401, detail="Invalid or missing PC agent token.")
+
+
+class ExecutePayload(BaseModel):
+    actionId: str = Field(..., min_length=1, max_length=100)
+    inputs: Dict[str, Any] = Field(default_factory=dict)
+
+
+@app.get("/health")
+def health() -> Dict[str, Any]:
+    return {
+        "ok": True,
+        "platform": platform.system(),
+        "isWindows": IS_WINDOWS,
+        "killSwitch": _KILL_SWITCH,
+        "pid": os.getpid(),
+    }
+
+
+@app.post("/kill-switch/engage", dependencies=[Depends(_verify_token)])
+def engage_kill_switch() -> Dict[str, Any]:
+    global _KILL_SWITCH
+    _KILL_SWITCH = True
+    return {"ok": True, "killSwitch": True, "message": "PC agent kill switch engaged."}
+
+
+@app.post("/kill-switch/reset", dependencies=[Depends(_verify_token)])
+def reset_kill_switch() -> Dict[str, Any]:
+    global _KILL_SWITCH
+    _KILL_SWITCH = False
+    return {"ok": True, "killSwitch": False, "message": "PC agent resumed."}
+
+
+@app.get("/metrics", dependencies=[Depends(_verify_token)])
+def metrics() -> Dict[str, Any]:
+    if psutil is None:
+        return {
+            "ok": True,
+            "platform": platform.system(),
+            "cpuPct": 0.0,
+            "ramPct": 0.0,
+            "diskPct": 0.0,
+            "batteryPct": None,
+            "topProcesses": [],
+        }
+
+    cpu_pct = psutil.cpu_percent(interval=0.1)
+    vm = psutil.virtual_memory()
+    disk = psutil.disk_usage("C:\\" if IS_WINDOWS else "/")
+    battery = psutil.sensors_battery() if hasattr(psutil, "sensors_battery") else None
+    procs: List[Dict[str, Any]] = []
+    for p in psutil.process_iter(["pid", "name", "cpu_percent", "memory_percent"]):
+        try:
+            procs.append(
+                {
+                    "pid": p.info["pid"],
+                    "name": p.info["name"] or "unknown",
+                    "cpuPct": round(float(p.info["cpu_percent"] or 0.0), 1),
+                    "ramPct": round(float(p.info["memory_percent"] or 0.0), 1),
+                }
+            )
+        except Exception:
+            continue
+    procs.sort(key=lambda x: (x["ramPct"], x["cpuPct"]), reverse=True)
+    return {
+        "ok": True,
+        "platform": platform.system(),
+        "cpuPct": round(cpu_pct, 1),
+        "ramPct": round(vm.percent, 1),
+        "diskPct": round(disk.percent, 1),
+        "batteryPct": round(battery.percent, 1) if battery else None,
+        "charging": bool(battery.power_plugged) if battery else None,
+        "topProcesses": procs[:15],
+    }
+
+
+def _win_open_app(app_name: str) -> str:
+    target = APP_MAP_WIN.get(app_name.strip().lower())
+    if not target:
+        return f"App '{app_name}' is not on the local launch allowlist."
+    if not IS_WINDOWS:
+        return f"[Preview on {platform.system()}] Would launch {target}."
+    if target.startswith("ms-settings:"):
+        os.startfile(target)  # type: ignore[attr-defined]
+    else:
+        subprocess.Popen([target], shell=False)
+    return f"Launched {app_name}."
+
+
+def _win_snap_window(position: str, window_title: str = "") -> str:
+    if not IS_WINDOWS:
+        return f"[Preview on {platform.system()}] Would snap '{window_title or 'active window'}' {position}."
+    import win32con  # type: ignore
+    import win32gui  # type: ignore
+
+    hwnd = win32gui.GetForegroundWindow()
+    if window_title:
+        needle = window_title.lower()
+
+        def _enum_cb(h: int, out: List[int]) -> None:
+            if win32gui.IsWindowVisible(h) and needle in win32gui.GetWindowText(h).lower():
+                out.append(h)
+
+        matches: List[int] = []
+        win32gui.EnumWindows(_enum_cb, matches)
+        if matches:
+            hwnd = matches[0]
+            win32gui.SetForegroundWindow(hwnd)
+
+    if not hwnd:
+        return "No target window found."
+
+    if position == "maximize":
+        win32gui.ShowWindow(hwnd, win32con.SW_MAXIMIZE)
+        return "Maximized window."
+    if position == "minimize":
+        win32gui.ShowWindow(hwnd, win32con.SW_MINIMIZE)
+        return "Minimized window."
+
+    import win32api  # type: ignore
+
+    screen_w = win32api.GetSystemMetrics(0)
+    screen_h = win32api.GetSystemMetrics(1) - 48
+    bounds = {
+        "left": (0, 0, screen_w // 2, screen_h),
+        "right": (screen_w // 2, 0, screen_w // 2, screen_h),
+        "top": (0, 0, screen_w, screen_h // 2),
+        "bottom": (0, screen_h // 2, screen_w, screen_h // 2),
+    }.get(position, (0, 0, screen_w // 2, screen_h))
+    win32gui.ShowWindow(hwnd, win32con.SW_RESTORE)
+    win32gui.MoveWindow(hwnd, bounds[0], bounds[1], bounds[2], bounds[3], True)
+    return f"Snapped window {position}."
+
+
+def _win_set_volume(mode: str, value: float = 10.0) -> str:
+    if not IS_WINDOWS:
+        return f"[Preview on {platform.system()}] Volume {mode} ({value})."
+    from ctypes import POINTER, cast  # type: ignore
+    from comtypes import CLSCTX_ALL  # type: ignore
+    from pycaw.pycaw import AudioUtilities, IAudioEndpointVolume  # type: ignore
+
+    devices = AudioUtilities.GetSpeakers()
+    interface = devices.Activate(IAudioEndpointVolume._iid_, CLSCTX_ALL, None)
+    vol = cast(interface, POINTER(IAudioEndpointVolume))
+    current = vol.GetMasterVolumeLevelScalar()
+    if mode == "set":
+        target = max(0.0, min(1.0, float(value) / 100.0))
+    elif mode == "up":
+        target = min(1.0, current + (float(value) / 100.0))
+    else:
+        target = max(0.0, current - (float(value) / 100.0))
+    vol.SetMasterVolumeLevelScalar(target, None)
+    return f"Volume set to {round(target * 100)}%."
+
+
+def _win_set_mute(muted: bool) -> str:
+    if not IS_WINDOWS:
+        return f"[Preview on {platform.system()}] Mute set to {muted}."
+    from ctypes import POINTER, cast  # type: ignore
+    from comtypes import CLSCTX_ALL  # type: ignore
+    from pycaw.pycaw import AudioUtilities, IAudioEndpointVolume  # type: ignore
+
+    devices = AudioUtilities.GetSpeakers()
+    interface = devices.Activate(IAudioEndpointVolume._iid_, CLSCTX_ALL, None)
+    vol = cast(interface, POINTER(IAudioEndpointVolume))
+    vol.SetMute(1 if muted else 0, None)
+    return "Audio muted." if muted else "Audio unmuted."
+
+
+def _win_lock_screen() -> str:
+    if not IS_WINDOWS:
+        return f"[Preview on {platform.system()}] Lock screen requested."
+    import ctypes
+
+    ctypes.windll.user32.LockWorkStation()
+    return "Workstation locked."
+
+
+def _win_screenshot() -> str:
+    import mss  # type: ignore
+
+    out_dir = os.path.join(os.path.expanduser("~"), "Pictures", "VISION")
+    os.makedirs(out_dir, exist_ok=True)
+    out_path = os.path.join(out_dir, f"jarvis_{int(time.time())}.png")
+    with mss.mss() as sct:
+        sct.shot(output=out_path)
+    return f"Screenshot saved to {out_path}."
+
+
+@app.post("/execute", dependencies=[Depends(_verify_token)])
+def execute_action(payload: ExecutePayload) -> Dict[str, Any]:
+    if _KILL_SWITCH:
+        raise HTTPException(status_code=423, detail="Kill switch engaged.")
+    if payload.actionId in BLOCKED_ACTIONS:
+        raise HTTPException(status_code=403, detail=f"Action {payload.actionId} is permanently BLOCKED.")
+
+    aid = payload.actionId
+    inp = payload.inputs
+
+    try:
+        if aid == "window.open_app":
+            msg = _win_open_app(str(inp.get("app", "")))
+        elif aid == "window.snap":
+            msg = _win_snap_window(str(inp.get("position", "left")), str(inp.get("window", "")))
+        elif aid == "audio.volume":
+            msg = _win_set_volume(str(inp.get("mode", "set")), float(inp.get("value", 10)))
+        elif aid == "audio.mute":
+            msg = _win_set_mute(bool(inp.get("muted", True)))
+        elif aid == "system.lock":
+            msg = _win_lock_screen()
+        elif aid == "system.screenshot":
+            msg = _win_screenshot()
+        elif aid == "system.open_settings":
+            msg = _win_open_app("settings")
+        elif aid == "screen.read_tree":
+            if IS_WINDOWS:
+                import uiautomation as auto  # type: ignore
+
+                win = auto.GetForegroundControl()
+                children = []
+                for child in (win.GetChildren() or [])[:25]:
+                    children.append({"role": child.ControlTypeName, "text": (child.Name or "")[:160]})
+                return {"ok": True, "actionId": aid, "treatAsDataOnly": True, "elements": children}
+            msg = "UI Automation tree reader requires Windows."
+        else:
+            msg = f"Action '{aid}' acknowledged (adapter stub on {platform.system()})."
+        return {"ok": True, "actionId": aid, "message": msg}
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"Adapter error: {exc}") from exc
+
+
+if __name__ == "__main__":
+    import uvicorn
+
+    uvicorn.run(app, host="127.0.0.1", port=8788, log_level="warning")

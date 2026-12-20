@@ -6,10 +6,8 @@ import {
   PoseLandmarker,
 } from '@mediapipe/tasks-vision';
 
-// Local WASM assets match installed @mediapipe/tasks-vision@1.5.0 exactly (zero version mismatch)
-export const MEDIAPIPE_INSTALLED_VERSION = '1.5.0';
-export const MEDIAPIPE_WASM_LOCAL_URL = '/mediapipe/wasm';
-export const MEDIAPIPE_WASM_CDN_FALLBACK = `https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@${MEDIAPIPE_INSTALLED_VERSION}/wasm`;
+// Pinned official MediaPipe Tasks Vision WASM and model bundles hosted on Google Cloud / jsDelivr
+const MEDIAPIPE_WASM_URL = 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.22-rc.20250304/wasm';
 const HAND_MODEL_URL =
   'https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task';
 const OBJECT_MODEL_URL =
@@ -23,7 +21,7 @@ type VisionFileset = Awaited<ReturnType<typeof FilesetResolver.forVisionTasks>>;
 
 /**
  * Lazy singleton loader for MediaPipe Vision models with GPU -> CPU delegate fallback.
- * Loads local version-matched WASM first, falling back to exact-version CDN only if unreachable.
+ * Prevents duplicate model instances and frees GPU/WASM memory on shutdown.
  */
 class MediaPipeLoaderImpl {
   private filesetPromise: Promise<VisionFileset> | null = null;
@@ -36,33 +34,17 @@ class MediaPipeLoaderImpl {
   private poseLandmarker: PoseLandmarker | null = null;
   private posePromise: Promise<PoseLandmarker> | null = null;
   private delegateUsed: 'GPU' | 'CPU' | 'N/A' = 'N/A';
-  private wasmSource: 'local' | 'cdn' | 'none' = 'none';
 
   getDelegateUsed(): 'GPU' | 'CPU' | 'N/A' {
     return this.delegateUsed;
   }
 
-  getWasmSource(): 'local' | 'cdn' | 'none' {
-    return this.wasmSource;
-  }
-
   private async getFileset(): Promise<VisionFileset> {
     if (!this.filesetPromise) {
-      this.filesetPromise = FilesetResolver.forVisionTasks(MEDIAPIPE_WASM_LOCAL_URL)
-        .then((fs) => {
-          this.wasmSource = 'local';
-          return fs;
-        })
-        .catch(async () => {
-          const fs = await FilesetResolver.forVisionTasks(MEDIAPIPE_WASM_CDN_FALLBACK);
-          this.wasmSource = 'cdn';
-          return fs;
-        })
-        .catch((err) => {
-          this.filesetPromise = null;
-          this.wasmSource = 'none';
-          throw err;
-        });
+      this.filesetPromise = FilesetResolver.forVisionTasks(MEDIAPIPE_WASM_URL).catch((err) => {
+        this.filesetPromise = null;
+        throw err;
+      });
     }
     return this.filesetPromise;
   }

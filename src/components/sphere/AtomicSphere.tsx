@@ -526,8 +526,23 @@ export const AtomicSphere: React.FC<AtomicSphereProps> = ({
       if (livePropsRef.current.interactive) e.preventDefault();
     };
 
+    let targetZoomFactor = 1.0;
+    let currentZoomFactor = 1.0;
+    const onApiZoom = (e: Event) => {
+      const detail = (e as CustomEvent<{ direction?: 'in' | 'out' | 'reset'; amount?: number }>).detail;
+      const step = Math.max(0.05, Math.min(0.6, detail?.amount ?? 0.22));
+      if (detail?.direction === 'in') {
+        targetZoomFactor = THREE.MathUtils.clamp(targetZoomFactor - step, 0.52, 1.85);
+      } else if (detail?.direction === 'out') {
+        targetZoomFactor = THREE.MathUtils.clamp(targetZoomFactor + step, 0.52, 1.85);
+      } else {
+        targetZoomFactor = 1.0;
+      }
+    };
+
     window.addEventListener('pointermove', handleGlobalPointerMove, { passive: true });
     window.addEventListener('pointerleave', handleGlobalPointerLeave);
+    window.addEventListener('jarvis:sphere-zoom', onApiZoom);
     container.addEventListener('pointerdown', onCanvasPointerDown);
     container.addEventListener('pointermove', onCanvasPointerMove);
     container.addEventListener('pointerup', onCanvasPointerUp);
@@ -768,7 +783,8 @@ export const AtomicSphere: React.FC<AtomicSphereProps> = ({
         renderer.domElement.style.opacity = String(nextOpacity);
         lastOpacity = nextOpacity;
       }
-      camera.position.z = baseCameraZ;
+      currentZoomFactor = THREE.MathUtils.damp(currentZoomFactor, targetZoomFactor, 5.2, rawDelta);
+      camera.position.z = baseCameraZ * currentZoomFactor;
 
       if (!dragging) {
         const friction = Math.exp(-3.4 * rawDelta);
@@ -996,6 +1012,7 @@ export const AtomicSphere: React.FC<AtomicSphereProps> = ({
       resizeObserver.disconnect();
       window.removeEventListener('pointermove', handleGlobalPointerMove);
       window.removeEventListener('pointerleave', handleGlobalPointerLeave);
+      window.removeEventListener('jarvis:sphere-zoom', onApiZoom);
       container.removeEventListener('pointerdown', onCanvasPointerDown);
       container.removeEventListener('pointermove', onCanvasPointerMove);
       container.removeEventListener('pointerup', onCanvasPointerUp);
@@ -1049,7 +1066,7 @@ export const AtomicSphere: React.FC<AtomicSphereProps> = ({
         interactive ? (isGrabbing ? 'cursor-grabbing' : 'cursor-grab') : ''
       } ${className}`}
       role="img"
-      aria-label={`JARVIS 3D atomic sphere in ${state} state with ${emotion} expression`}
+      aria-label={`VISION 3D atomic sphere in ${state} state with ${emotion} expression`}
     />
   );
 };

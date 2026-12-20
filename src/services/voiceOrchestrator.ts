@@ -32,17 +32,14 @@ import {
 } from './voiceEngine';
 import {
   beginVoiceTurn,
-  extractSpeakableChunks,
+  extractSpeakableSentences,
   finishVoiceTurn,
   markVoiceAudioDecoded,
   markVoiceModelDone,
   markVoicePlaybackStart,
   markVoiceTtsChunkReady,
   markVoiceTtsRequest,
-  type SpeakableChunk,
 } from './voiceLatencyTracker';
-import { prepareSpeculativeRoute } from './multiBrain/adaptiveThinkingEngine';
-import { CACHED_COMMON_PHRASES, clampSpeechSpeed } from './permanentVoiceConfig';
 
 interface SpeechRecognitionAlternativeLike {
   transcript: string;
@@ -177,28 +174,7 @@ export class BrowserSpeechRecognitionService implements ISpeechRecognitionServic
     this.active = true;
 
     let finalBuffer = '';
-    let latestInterim = '';
     let deliveredFinal = false;
-    let silenceTimer: number | null = null;
-    const clearSilenceTimer = () => {
-      if (silenceTimer !== null) {
-        window.clearTimeout(silenceTimer);
-        silenceTimer = null;
-      }
-    };
-
-    const emitFinal = (text: string) => {
-      const clean = text.trim();
-      if (!clean || deliveredFinal) return;
-      deliveredFinal = true;
-      clearSilenceTimer();
-      try {
-        rec.stop();
-      } catch {
-        // Ignore
-      }
-      callbacks.onFinal(clean);
-    };
 
     rec.onresult = (event) => {
       let interim = '';
@@ -213,35 +189,25 @@ export class BrowserSpeechRecognitionService implements ISpeechRecognitionServic
       }
       const cleanInterim = (finalBuffer + interim).trim();
       if (cleanInterim) {
-        latestInterim = cleanInterim;
         callbacks.onInterim?.(cleanInterim);
-        // Adaptive endpointing: finalize quickly after ~700ms of stable interim speech
-        clearSilenceTimer();
-        if (!finalBuffer.trim()) {
-          silenceTimer = window.setTimeout(() => {
-            if (this.active && !deliveredFinal && latestInterim.length >= 2) {
-              emitFinal(latestInterim);
-            }
-          }, 700);
-        }
       }
       if (finalBuffer.trim() && !deliveredFinal) {
-        emitFinal(finalBuffer.trim());
+        deliveredFinal = true;
+        callbacks.onFinal(finalBuffer.trim());
       }
     };
 
     rec.onerror = (ev) => {
       if (ev.error === 'no-speech' || ev.error === 'aborted') return;
-      clearSilenceTimer();
       callbacks.onError?.(ev.error ?? 'Speech recognition error');
     };
 
     rec.onend = () => {
-      clearSilenceTimer();
       this.active = false;
       this.mode = 'none';
-      if (!deliveredFinal && (finalBuffer.trim() || latestInterim.trim())) {
-        emitFinal(finalBuffer.trim() || latestInterim.trim());
+      if (!deliveredFinal && finalBuffer.trim()) {
+        deliveredFinal = true;
+        callbacks.onFinal(finalBuffer.trim());
       }
       callbacks.onEnd?.();
     };
@@ -249,7 +215,6 @@ export class BrowserSpeechRecognitionService implements ISpeechRecognitionServic
     try {
       rec.start();
     } catch (err) {
-      clearSilenceTimer();
       callbacks.onError?.(err instanceof Error ? err.message : 'Unable to start speech capture.');
     }
   }
@@ -316,7 +281,7 @@ export class BrowserSpeechSynthesisService implements ISpeechSynthesisService {
       }
 
       utterance.lang = chosen?.lang || options?.lang || 'en-GB';
-      utterance.rate = Math.min(1.8, Math.max(0.68, options?.rate ?? 1.2));
+      utterance.rate = Math.min(1.8, Math.max(0.68, options?.rate ?? 1.15));
       utterance.pitch = Math.min(1.3, Math.max(0.7, options?.pitch ?? 0.96));
       utterance.volume = Math.min(1.0, Math.max(0.0, options?.volume ?? 0.9));
       this.activeUtterance = utterance;
@@ -522,164 +487,6 @@ export class NativeJarvisTtsPlayer {
   private generation = 0;
   private activeNodes: AudioNode[] = [];
   private paused = false;
-  private audioCache = new Map<string, { arrayBuffer: ArrayBuffer; meta: NativePlaybackMeta }>();
-  private prefetchMap = new Map<
-    string,
-    { promise: Promise<{ arrayBuffer: ArrayBuffer; meta: NativePlaybackMeta } | null>; controller: AbortController }
-  >();
-  private readonly maxCacheEntries = 24;
-
-  private buildCacheKey(
-    text: string,
-    options: {
-      provider?: 'python-piper' | 'native';
-      profileId?: string;
-      style?: SpeakingStyleId;
-      emotion?: EmotionKey;
-      language?: NativeLanguagePref;
-      speed?: number;
-    },
-  ): string {
-    return [
-      options.provider ?? 'native',
-      options.profileId ?? 'jarvis_core',
-      options.style ?? 'neutral',
-      options.emotion ?? 'neutral',
-      options.language ?? 'auto',
-      clampSpeechSpeed(options.speed ?? 1.2).toFixed(2),
-      text.trim().slice(0, 2400),
-    ].join('|');
-  }
-
-  private rememberAudio(
-    key: string,
-    entry: { arrayBuffer: ArrayBuffer; meta: NativePlaybackMeta },
-  ): void {
-    if (this.audioCache.has(key)) {
-      this.audioCache.delete(key);
-    }
-    this.audioCache.set(key, entry);
-    while (this.audioCache.size > this.maxCacheEntries) {
-      const oldestKey = this.audioCache.keys().next().value;
-      if (oldestKey === undefined) break;
-      this.audioCache.delete(oldestKey);
-    }
-  }
-
-  private async fetchSynthesizedAudio(
-    clean: string,
-    options: {
-      provider?: 'python-piper' | 'native';
-      profileId?: string;
-      style?: SpeakingStyleId;
-      emotion?: EmotionKey;
-      userEmotion?: EmotionKey;
-      emotionalDeliveryEnabled?: boolean;
-      language?: NativeLanguagePref;
-      hinglishSwitching?: boolean;
-      speed?: number;
-      expressiveness?: number;
-      intensity?: number;
-    },
-    signal: AbortSignal,
-  ): Promise<{ ok: true; arrayBuffer: ArrayBuffer; meta: NativePlaybackMeta } | { ok: false; error: string }> {
-    const authHeaders = await safeOptionalHeaders();
-    const response = await fetch('/api/voice/tts', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', ...authHeaders },
-      body: JSON.stringify({
-        text: clean.slice(0, 2400),
-        provider: options.provider ?? 'native',
-        profileId: options.profileId,
-        style: options.style,
-        emotion: options.emotion,
-        userEmotion: options.userEmotion,
-        emotionalDeliveryEnabled: options.emotionalDeliveryEnabled,
-        language: options.language ?? 'auto',
-        hinglishSwitching: options.hinglishSwitching !== false,
-        speed: clampSpeechSpeed(options.speed ?? 1.2),
-        expressiveness: options.expressiveness,
-        intensity: options.intensity,
-      }),
-      signal,
-    });
-
-    if (!response.ok) {
-      const errPayload = (await response.json().catch(() => ({}))) as { error?: string };
-      return {
-        ok: false,
-        error: errPayload.error ?? `Local native TTS returned HTTP ${response.status}.`,
-      };
-    }
-
-    const meta: NativePlaybackMeta = {
-      engine: response.headers.get('X-Jarvis-Engine') ?? 'kokoro-82m-onnx',
-      voiceId: response.headers.get('X-Jarvis-Voice') ?? 'jarvis_core',
-      styleUsed: response.headers.get('X-Jarvis-Style') ?? 'neutral',
-      lang: response.headers.get('X-Jarvis-Lang') ?? 'en-GB',
-      codeSwitched: response.headers.get('X-Jarvis-Code-Switched') === 'true',
-      synthMs: Number(response.headers.get('X-Jarvis-Synth-Ms') ?? 0),
-      initMs: Number(response.headers.get('X-Jarvis-Init-Ms') ?? 0),
-      durationMs: Number(response.headers.get('X-Jarvis-Duration-Ms') ?? 0),
-      rtf: Number(response.headers.get('X-Jarvis-Rtf') ?? 0),
-      phonemeEngine: response.headers.get('X-Jarvis-Phoneme-Engine') ?? 'kokoro-82m-onnx',
-    };
-
-    const arrayBuffer = await response.arrayBuffer();
-    if (arrayBuffer.byteLength === 0) {
-      return { ok: false, error: 'Empty audio response.' };
-    }
-    return { ok: true, arrayBuffer, meta };
-  }
-
-  /** Pre-synthesizes sentence N+1 in the background while sentence N is playing. */
-  prefetch(
-    text: string,
-    options: {
-      provider?: 'python-piper' | 'native';
-      profileId?: string;
-      style?: SpeakingStyleId;
-      emotion?: EmotionKey;
-      userEmotion?: EmotionKey;
-      emotionalDeliveryEnabled?: boolean;
-      language?: NativeLanguagePref;
-      hinglishSwitching?: boolean;
-      speed?: number;
-      expressiveness?: number;
-      intensity?: number;
-    } = {},
-  ): void {
-    const clean = text.trim();
-    if (!clean) return;
-    const key = this.buildCacheKey(clean, options);
-    if (this.audioCache.has(key) || this.prefetchMap.has(key)) return;
-
-    // Limit concurrent background prefetches to 1 to protect CPU/VRAM
-    this.cancelPrefetches();
-
-    const controller = new AbortController();
-    const promise = this.fetchSynthesizedAudio(clean, options, controller.signal)
-      .then((res) => {
-        if (!res.ok) return null;
-        this.rememberAudio(key, { arrayBuffer: res.arrayBuffer, meta: res.meta });
-        return { arrayBuffer: res.arrayBuffer, meta: res.meta };
-      })
-      .catch(() => null)
-      .finally(() => {
-        if (this.prefetchMap.get(key)?.controller === controller) {
-          this.prefetchMap.delete(key);
-        }
-      });
-
-    this.prefetchMap.set(key, { promise, controller });
-  }
-
-  cancelPrefetches(): void {
-    for (const entry of this.prefetchMap.values()) {
-      entry.controller.abort();
-    }
-    this.prefetchMap.clear();
-  }
 
   private ensureContext(): AudioContext | null {
     if (typeof window === 'undefined') return null;
@@ -857,51 +664,61 @@ export class NativeJarvisTtsPlayer {
       onAmplitude?: (level: number) => void;
     } = {},
   ): Promise<{ ok: boolean; error?: string; meta?: NativePlaybackMeta }> {
-    this.cancelActiveOnly();
+    this.cancel();
     const myGen = ++this.generation;
     const clean = text.trim();
     if (!clean) return { ok: false, error: 'Empty text.' };
 
-    const cacheKey = this.buildCacheKey(clean, options);
-    const shouldPersistCache = CACHED_COMMON_PHRASES.has(clean) || clean.length <= 120;
     const controller = new AbortController();
     this.abortController = controller;
 
     try {
-      let arrayBuffer: ArrayBuffer;
-      let meta: NativePlaybackMeta;
+      const authHeaders = await safeOptionalHeaders();
+      const response = await fetch('/api/voice/tts', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...authHeaders },
+        body: JSON.stringify({
+          text: clean.slice(0, 2400),
+          provider: options.provider ?? 'python-piper',
+          profileId: options.profileId,
+          style: options.style,
+          emotion: options.emotion,
+          userEmotion: options.userEmotion,
+          emotionalDeliveryEnabled: options.emotionalDeliveryEnabled,
+          language: options.language ?? 'auto',
+          hinglishSwitching: options.hinglishSwitching !== false,
+          speed: options.speed,
+          expressiveness: options.expressiveness,
+          intensity: options.intensity,
+        }),
+        signal: controller.signal,
+      });
 
-      const cached = this.audioCache.get(cacheKey);
-      if (cached) {
-        arrayBuffer = cached.arrayBuffer;
-        meta = { ...cached.meta, synthMs: 0 };
-      } else {
-        const pendingPrefetch = this.prefetchMap.get(cacheKey);
-        if (pendingPrefetch) {
-          this.prefetchMap.delete(cacheKey);
-          const prefetched = await pendingPrefetch.promise;
-          if (myGen !== this.generation) {
-            return { ok: false, error: 'Cancelled.' };
-          }
-          if (prefetched) {
-            arrayBuffer = prefetched.arrayBuffer;
-            meta = prefetched.meta;
-          } else {
-            const res = await this.fetchSynthesizedAudio(clean, options, controller.signal);
-            if (!res.ok) return { ok: false, error: res.error };
-            arrayBuffer = res.arrayBuffer;
-            meta = res.meta;
-            if (shouldPersistCache) this.rememberAudio(cacheKey, { arrayBuffer, meta });
-          }
-        } else {
-          const res = await this.fetchSynthesizedAudio(clean, options, controller.signal);
-          if (!res.ok) return { ok: false, error: res.error };
-          arrayBuffer = res.arrayBuffer;
-          meta = res.meta;
-          if (shouldPersistCache) this.rememberAudio(cacheKey, { arrayBuffer, meta });
-        }
+      if (!response.ok) {
+        const errPayload = (await response.json().catch(() => ({}))) as { error?: string };
+        return {
+          ok: false,
+          error: errPayload.error ?? `Local native TTS returned HTTP ${response.status}.`,
+        };
+      }
+      if (myGen !== this.generation) {
+        return { ok: false, error: 'Cancelled.' };
       }
 
+      const meta: NativePlaybackMeta = {
+        engine: response.headers.get('X-Jarvis-Engine') ?? 'piper-python-onnx',
+        voiceId: response.headers.get('X-Jarvis-Voice') ?? 'jarvis_core',
+        styleUsed: response.headers.get('X-Jarvis-Style') ?? 'neutral',
+        lang: response.headers.get('X-Jarvis-Lang') ?? 'en-GB',
+        codeSwitched: response.headers.get('X-Jarvis-Code-Switched') === 'true',
+        synthMs: Number(response.headers.get('X-Jarvis-Synth-Ms') ?? 0),
+        initMs: Number(response.headers.get('X-Jarvis-Init-Ms') ?? 0),
+        durationMs: Number(response.headers.get('X-Jarvis-Duration-Ms') ?? 0),
+        rtf: Number(response.headers.get('X-Jarvis-Rtf') ?? 0),
+        phonemeEngine: response.headers.get('X-Jarvis-Phoneme-Engine') ?? 'piper-python-onnx',
+      };
+
+      const arrayBuffer = await response.arrayBuffer();
       if (myGen !== this.generation || arrayBuffer.byteLength === 0) {
         return { ok: false, error: 'Empty or cancelled audio response.' };
       }
@@ -1013,7 +830,7 @@ export class NativeJarvisTtsPlayer {
     return this.paused;
   }
 
-  private cancelActiveOnly(): void {
+  cancel(): void {
     this.generation++;
     if (this.abortController) {
       this.abortController.abort();
@@ -1023,11 +840,6 @@ export class NativeJarvisTtsPlayer {
     if (this.ctx && this.ctx.state === 'suspended') {
       void this.ctx.resume().catch(() => {});
     }
-  }
-
-  cancel(): void {
-    this.cancelPrefetches();
-    this.cancelActiveOnly();
   }
 
   dispose(): void {
@@ -1072,14 +884,12 @@ export class VoiceOrchestrator {
   private turnInFlight = false;
   private lastUtteranceText = '';
   private lastUtteranceAtMs = 0;
-  private speechQueue: SpeakableChunk[] = [];
+  private speechQueue: string[] = [];
   private speechQueueDraining = false;
   private speechBuffer = '';
   private streamingSpeechLang = 'en-GB';
   private streamingSpeechEmotion: EmotionKey = 'neutral';
   private streamGen = 0;
-  private pauseTimer: number | null = null;
-  private pauseResolve: (() => void) | null = null;
 
   get isRunning(): boolean {
     return this.active;
@@ -1121,7 +931,7 @@ export class VoiceOrchestrator {
       } else {
         this.setStatus(
           'standby-wake',
-          'Wake-word standby · Listening locally for "Jarvis"',
+          'Wake-word standby · Listening locally for "Vision"',
         );
       }
     };
@@ -1395,7 +1205,7 @@ export class VoiceOrchestrator {
     const isHidden = typeof document !== 'undefined' && document.hidden;
     const defaultCaption = isHidden
       ? 'Wake-word standby · Tab hidden (browser may pause listening)'
-      : 'Wake-word standby · Listening locally for "Jarvis"';
+      : 'Wake-word standby · Listening locally for "Vision"';
     this.setStatus('standby-wake', customCaption || defaultCaption);
 
     this.stt.startWakeWordListener(
@@ -1467,7 +1277,7 @@ export class VoiceOrchestrator {
         emotionalDeliveryEnabled: config.emotionalVoiceDelivery,
         language: config.preferredLanguage,
         hinglishSwitching: config.hinglishSwitching !== false,
-        speed: clampSpeechSpeed(config.speechPace),
+        speed: config.speechPace,
         pitchSemitones: config.voicePitchSemitones,
         expressiveness: config.voiceExpressiveness,
         intensity: config.voiceIntensity,
@@ -1479,12 +1289,11 @@ export class VoiceOrchestrator {
         return 'native';
       }
       if (!this.active) return 'native';
-      // Strict Permanent Voice Lock: NEVER silently switch to a different browser voice mid-conversation.
-      const errorMsg =
+      this.callbacks?.onError(
         result.error ??
-        'Local JARVIS voice model is not yet installed. Click "Install / Download model" in Settings → Voice Studio, or manually switch output engine to Browser.';
-      this.setStatus('error', errorMsg);
-      this.callbacks?.onError(errorMsg, 'NATIVE_TTS_UNAVAILABLE');
+          'Local VISION voice model is unavailable. Install it in Settings → Voice Studio or switch output to Browser TTS.',
+        'NATIVE_TTS_UNAVAILABLE',
+      );
       return 'skipped';
     }
 
@@ -1505,59 +1314,27 @@ export class VoiceOrchestrator {
   }
 
   /**
-   * Feeds a live streaming LLM delta into the eager clause-level TTS queue so JARVIS
-   * starts speaking as soon as text arrives — never waiting for the full reply to finish.
-   * Uses 1.0s pause after full stops/paragraphs and 0.6s after commas/other breaks.
+   * Feeds a live streaming LLM delta into the sentence-level TTS queue so JARVIS
+   * starts speaking sentence 1 immediately before full completion arrives.
    */
   feedStreamingDelta(delta: string, lang?: string, emotion?: EmotionKey): void {
     if (!this.active || !this.config?.autoResponsePlayback) return;
     if (lang) this.streamingSpeechLang = lang;
     if (emotion) this.streamingSpeechEmotion = emotion;
     this.speechBuffer += delta;
-    const { chunks, remainder } = extractSpeakableChunks(this.speechBuffer, false);
+    const { sentences, remainder } = extractSpeakableSentences(this.speechBuffer, false);
     this.speechBuffer = remainder;
-    if (chunks.length > 0) {
-      this.speechQueue.push(...chunks);
+    if (sentences.length > 0) {
+      this.speechQueue.push(...sentences);
       void this.drainSpeechQueue();
     }
   }
 
-  private clearPauseTimer(): void {
-    if (this.pauseTimer !== null) {
-      window.clearTimeout(this.pauseTimer);
-      this.pauseTimer = null;
-    }
-    if (this.pauseResolve) {
-      const resolve = this.pauseResolve;
-      this.pauseResolve = null;
-      resolve();
-    }
-  }
-
-  private waitPause(ms: number, myGen: number): Promise<void> {
-    if (ms <= 0 || myGen !== this.streamGen || !this.active) {
-      return Promise.resolve();
-    }
-    this.clearPauseTimer();
-    return new Promise((resolve) => {
-      this.pauseResolve = resolve;
-      this.pauseTimer = window.setTimeout(() => {
-        this.pauseTimer = null;
-        if (this.pauseResolve === resolve) {
-          this.pauseResolve = null;
-        }
-        resolve();
-      }, ms);
-    });
-  }
-
   private cancelStreamingSpeech(): void {
     this.streamGen++;
-    this.clearPauseTimer();
     this.speechBuffer = '';
     this.speechQueue = [];
     this.speechQueueDraining = false;
-    this.nativePlayer.cancelPrefetches();
   }
 
   private async drainSpeechQueue(): Promise<void> {
@@ -1570,39 +1347,22 @@ export class VoiceOrchestrator {
       'speaking',
       usingNative
         ? this.nativeTtsReady
-          ? 'Speaking… (JARVIS Native)'
+          ? 'Speaking… (VISION Native)'
           : 'Synthesizing… (Local Kokoro-82M)'
         : 'Speaking… (Browser voice)',
     );
 
     try {
       while (this.speechQueue.length > 0 && myGen === this.streamGen && this.active) {
-        const chunk = this.speechQueue.shift()!;
+        const sentence = this.speechQueue.shift()!;
         const modulation = getEmotionalVoiceModulation({
           userEmotionalContext: 'neutral',
           jarvisResponseIntention: this.streamingSpeechEmotion,
-          baseRate: clampSpeechSpeed(this.config.speechPace),
+          baseRate: this.config.speechPace,
           baseVolume: this.config.voiceVolume,
           enabled: this.config.emotionalVoiceDelivery,
         });
-
-        // Pipeline next chunk synthesis while current chunk plays
-        if (usingNative && this.speechQueue.length > 0 && this.config.voiceEnabled !== false) {
-          this.nativePlayer.prefetch(this.speechQueue[0].text, {
-            provider: this.config.voiceOutputProvider === 'native' ? 'native' : 'python-piper',
-            profileId: this.config.nativeVoiceProfileId,
-            style: this.config.defaultSpeakingStyle,
-            emotion: this.config.emotionalVoiceDelivery ? this.streamingSpeechEmotion : 'neutral',
-            emotionalDeliveryEnabled: this.config.emotionalVoiceDelivery,
-            language: this.config.preferredLanguage,
-            hinglishSwitching: this.config.hinglishSwitching !== false,
-            speed: clampSpeechSpeed(this.config.speechPace),
-            expressiveness: this.config.voiceExpressiveness,
-            intensity: this.config.voiceIntensity,
-          });
-        }
-
-        await this.speakWithPreferredEngine(chunk.text, {
+        await this.speakWithPreferredEngine(sentence, {
           rate: modulation.rateMultiplier,
           pitch: modulation.pitch,
           volume: modulation.volumeMultiplier,
@@ -1610,31 +1370,6 @@ export class VoiceOrchestrator {
           emotion: this.streamingSpeechEmotion,
           onAmplitude: (lvl) => this.callbacks?.onAudioLevel(lvl),
         });
-
-        // Exact punctuation pause (1.0s full stop/paragraph, 0.6s comma/other) ONLY between chunks.
-        // Prefetch the next chunk before waiting so synthesis overlaps cleanly with the pause.
-        if (
-          myGen === this.streamGen &&
-          this.active &&
-          chunk.pauseAfterMs > 0 &&
-          (this.speechQueue.length > 0 || this.speechBuffer.trim().length > 0)
-        ) {
-          if (usingNative && this.speechQueue.length > 0 && this.config.voiceEnabled !== false) {
-            this.nativePlayer.prefetch(this.speechQueue[0].text, {
-              provider: this.config.voiceOutputProvider === 'native' ? 'native' : 'python-piper',
-              profileId: this.config.nativeVoiceProfileId,
-              style: this.config.defaultSpeakingStyle,
-              emotion: this.config.emotionalVoiceDelivery ? this.streamingSpeechEmotion : 'neutral',
-              emotionalDeliveryEnabled: this.config.emotionalVoiceDelivery,
-              language: this.config.preferredLanguage,
-              hinglishSwitching: this.config.hinglishSwitching !== false,
-              speed: clampSpeechSpeed(this.config.speechPace),
-              expressiveness: this.config.voiceExpressiveness,
-              intensity: this.config.voiceIntensity,
-            });
-          }
-          await this.waitPause(chunk.pauseAfterMs, myGen);
-        }
       }
     } finally {
       if (myGen === this.streamGen) {
@@ -1662,17 +1397,7 @@ export class VoiceOrchestrator {
         onInterim: (interim) => {
           if (!this.active || !this.conversationActive) return;
           this.touchActivity();
-          // Safe zero-cloud speculative route preparation while the user speaks
-          const spec = prepareSpeculativeRoute(interim);
-          const hint =
-            spec.likelyLocalTool === 'camera'
-              ? ' · camera ready'
-              : spec.likelyLocalTool === 'memory'
-                ? ' · memory'
-                : spec.likelyThinkingLevel === 0
-                  ? ' · instant'
-                  : '';
-          this.setStatus('listening', `"${interim}"${hint}`);
+          this.setStatus('listening', `"${interim}"`);
         },
         onFinal: (finalText) => {
           if (!this.active || !this.conversationActive) return;
@@ -1740,7 +1465,7 @@ export class VoiceOrchestrator {
 
       if (!this.active) return;
       if (canReturnStandby) {
-        this.returnToWakeStandby('Standby · Say "Jarvis" anytime.');
+        this.returnToWakeStandby('Standby · Say "Vision" anytime.');
       } else {
         this.stop();
       }
@@ -1790,23 +1515,20 @@ export class VoiceOrchestrator {
       if (this.config.autoResponsePlayback) {
         // If caller streamed chunks into the queue already, flush only the remaining tail
         if (this.speechBuffer.trim().length > 0 || this.speechQueueDraining) {
-          const { chunks } = extractSpeakableChunks(this.speechBuffer, true);
+          const { sentences } = extractSpeakableSentences(this.speechBuffer, true);
           this.speechBuffer = '';
-          if (chunks.length > 0) this.speechQueue.push(...chunks);
+          if (sentences.length > 0) this.speechQueue.push(...sentences);
           await this.drainSpeechQueue();
           // Wait briefly if drain was already active
           while (this.speechQueueDraining && this.active) {
             await new Promise((r) => window.setTimeout(r, 40));
           }
         } else {
-          // Eagerly split full reply into clauses/sentences with 1.0s / 0.6s pauses
-          const { chunks } = extractSpeakableChunks(result.reply, true);
-          const ready: SpeakableChunk[] =
-            chunks.length > 0
-              ? chunks
-              : [{ text: result.reply, pauseAfterMs: 0, boundary: 'end' }];
+          // Sentence-split full reply so playback starts on sentence 1 immediately
+          const { sentences } = extractSpeakableSentences(result.reply, true);
+          const chunks = sentences.length > 0 ? sentences : [result.reply];
           this.streamingSpeechEmotion = result.jarvisEmotion;
-          this.speechQueue.push(...ready);
+          this.speechQueue.push(...chunks);
           await this.drainSpeechQueue();
         }
       }

@@ -4,12 +4,7 @@ import type {
   IAssistantModelService,
   MultiBrainResponseMeta,
 } from './contracts';
-import type {
-  AdaptiveThinkingLevel,
-  BrainId,
-  LocalIntentCategory,
-  PipelineTimingMetrics,
-} from '../types/multiBrain';
+import type { BrainId } from '../types/multiBrain';
 import { authFetch, optionalAuthHeaders } from '../lib/firebase';
 import { normalizeEmotion } from './chatHelpers';
 import type {
@@ -103,10 +98,7 @@ function mapPayloadToResponse(payload: Record<string, unknown>): AssistantModelR
   const suggestedEmotion =
     emotionAnalysis?.jarvisEmotion ?? normalizeEmotion(payload.suggestedEmotion, 'neutral');
   const responseSource =
-    payload.source === 'local' ||
-    payload.source === 'simulation' ||
-    payload.source === 'gemini-live' ||
-    payload.source === 'qwen-local'
+    payload.source === 'local' || payload.source === 'simulation'
       ? payload.source
       : 'openrouter';
 
@@ -159,21 +151,6 @@ function mapPayloadToResponse(payload: Record<string, unknown>): AssistantModelR
       typeof payload.failoverNotice === 'string' && payload.failoverNotice.trim()
         ? payload.failoverNotice.trim()
         : null,
-    thinkingLevel:
-      payload.thinkingLevel === 0 ||
-      payload.thinkingLevel === 1 ||
-      payload.thinkingLevel === 2 ||
-      payload.thinkingLevel === 3
-        ? (payload.thinkingLevel as AdaptiveThinkingLevel)
-        : undefined,
-    intentCategory:
-      typeof payload.intentCategory === 'string'
-        ? (payload.intentCategory as LocalIntentCategory)
-        : undefined,
-    timing:
-      payload.timing && typeof payload.timing === 'object'
-        ? (payload.timing as PipelineTimingMetrics)
-        : undefined,
   };
 }
 
@@ -198,8 +175,6 @@ export class OpenRouterAssistantService implements IAssistantModelService {
           history: req.history,
           currentEmotion: req.currentEmotion ?? 'neutral',
           viaVoice: req.viaVoice === true,
-          language: req.language,
-          visualContext: req.visualContext,
           clientState: req.clientState,
         }),
         signal: req.signal,
@@ -246,9 +221,6 @@ export class OpenRouterAssistantService implements IAssistantModelService {
         capabilityGap?: string | null;
         fallbackBlockedReason?: string | null;
         fallbackModels?: string[];
-        fastPath?: boolean;
-        thinkingLevel?: AdaptiveThinkingLevel;
-        intentCategory?: LocalIntentCategory;
       }) => void;
       onFirstToken?: (ttftMs: number, model?: string) => void;
     },
@@ -265,8 +237,6 @@ export class OpenRouterAssistantService implements IAssistantModelService {
           history: req.history,
           currentEmotion: req.currentEmotion ?? 'neutral',
           viaVoice: req.viaVoice === true,
-          language: req.language,
-          visualContext: req.visualContext,
           clientState: req.clientState,
           stream: true,
         }),
@@ -337,18 +307,6 @@ export class OpenRouterAssistantService implements IAssistantModelService {
             fallbackModels: Array.isArray(parsed.fallbackModels)
               ? (parsed.fallbackModels.filter((x): x is string => typeof x === 'string'))
               : undefined,
-            fastPath: parsed.fastPath === true,
-            thinkingLevel:
-              parsed.thinkingLevel === 0 ||
-              parsed.thinkingLevel === 1 ||
-              parsed.thinkingLevel === 2 ||
-              parsed.thinkingLevel === 3
-                ? (parsed.thinkingLevel as AdaptiveThinkingLevel)
-                : undefined,
-            intentCategory:
-              typeof parsed.intentCategory === 'string'
-                ? (parsed.intentCategory as LocalIntentCategory)
-                : undefined,
           });
         } else if (eventName === 'first_token') {
           if (typeof parsed.ttftMs === 'number') {

@@ -6,7 +6,6 @@ import {
   Cpu,
   Download,
   Loader2,
-  Lock,
   Mic,
   MicOff,
   Pause,
@@ -17,7 +16,6 @@ import {
   Sliders,
   Square,
   Trash2,
-  Unlock,
   Upload,
   Volume2,
   XCircle,
@@ -63,13 +61,6 @@ import {
   getNativeVoiceProfile,
   getSpeakingStyle,
 } from '../services/voiceProfiles';
-import {
-  LOCAL_TTS_ENGINE_COMPARISON,
-  PERMANENT_VOICE_DEFAULT_SPEED,
-  PERMANENT_VOICE_MAX_SPEED,
-  PERMANENT_VOICE_MIN_SPEED,
-  clampSpeechSpeed,
-} from '../services/permanentVoiceConfig';
 import type {
   EmotionKey,
   JarvisSettings,
@@ -199,7 +190,6 @@ export const VoiceSettingsSection: React.FC<VoiceSettingsSectionProps> = ({
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   const fx: VoiceEffectsSettings = settings.voiceEffects ?? DEFAULT_VOICE_EFFECTS;
-  const voiceLocked = settings.voiceLocked ?? true;
   const activeProfile = getNativeVoiceProfile(settings.nativeVoiceProfileId);
   const activeStyle = getSpeakingStyle(settings.defaultSpeakingStyle);
 
@@ -762,85 +752,17 @@ export const VoiceSettingsSection: React.FC<VoiceSettingsSectionProps> = ({
             </div>
           </div>
         )}
-        {/* Honest Local TTS Engine Comparison */}
-        <div className="space-y-2.5 border-t border-white/[0.06] pt-4">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="text-[12px] font-medium text-[#F2F2F5]">
-              Local TTS engine evaluation (Ryzen 5 7535HS · 16 GB RAM · RTX 3050 6 GB)
-            </div>
-            <span className="text-[10px] text-[#8B8B96]">
-              No ElevenLabs · No silent browser TTS fallback
-            </span>
-          </div>
-          <div className="grid grid-cols-1 gap-2.5 lg:grid-cols-3">
-            {LOCAL_TTS_ENGINE_COMPARISON.map((eng) => (
-              <div
-                key={eng.id}
-                className={`rounded-xl border p-3.5 text-[11px] space-y-1.5 ${
-                  eng.recommendedForTargetHardware
-                    ? 'border-emerald-500/30 bg-emerald-950/10'
-                    : 'border-white/[0.07] bg-[#08080B]'
-                }`}
-              >
-                <div className="flex items-center justify-between gap-2">
-                  <span className="font-medium text-[#F2F2F5]">{eng.name}</span>
-                  <span
-                    className={`rounded px-1.5 py-0.5 text-[10px] ${
-                      eng.recommendedForTargetHardware
-                        ? 'bg-emerald-500/15 text-emerald-300'
-                        : eng.installedInRepo
-                          ? 'bg-white/[0.08] text-[#C4C4CE]'
-                          : 'bg-white/[0.05] text-[#8B8B96]'
-                    }`}
-                  >
-                    {eng.recommendedForTargetHardware
-                      ? 'Selected'
-                      : eng.installedInRepo
-                        ? 'Available'
-                        : 'Not installed'}
-                  </span>
-                </div>
-                <p className="text-[#A1A1AA] leading-snug">{eng.qualityNote}</p>
-                <p className="text-[#7E7E8A] leading-snug">{eng.hardwareFitNote}</p>
-              </div>
-            ))}
-          </div>
-        </div>
       </section>
 
       {/* 2. Voice Identity, Speech Enable, Test Phrase & Preview */}
       <section className="rounded-2xl border border-white/[0.07] bg-[#0B0B0F] p-6 space-y-5">
-        <div className="divide-y divide-white/[0.06] border-b border-white/[0.06] pb-1">
+        <div className="border-b border-white/[0.06] pb-2">
           <ToggleRow
             title="Enable spoken JARVIS replies"
             description="Master toggle for text-to-speech playback across voice and chat replies."
             checked={settings.voiceEnabled}
             onToggle={() => onUpdateSettings({ voiceEnabled: !settings.voiceEnabled })}
           />
-          <ToggleRow
-            title="Permanent voice lock (single JARVIS identity)"
-            description="Locks the active engine and voice profile across chats, wake-word replies, agents, and notifications. Disables silent switching."
-            checked={voiceLocked}
-            onToggle={() => onUpdateSettings({ voiceLocked: !voiceLocked })}
-          />
-        </div>
-
-        <div className="flex items-center gap-2 rounded-lg border border-white/[0.06] bg-[#08080B] px-3 py-2 text-[11px] text-[#A1A1AA]">
-          {voiceLocked ? (
-            <>
-              <Lock className="h-3.5 w-3.5 shrink-0 text-emerald-300" />
-              <span>
-                Voice identity is <strong className="text-emerald-300">locked</strong> to {activeProfile.name} ({settings.voiceOutputProvider}). Unlock above to change engine or voice.
-              </span>
-            </>
-          ) : (
-            <>
-              <Unlock className="h-3.5 w-3.5 shrink-0 text-amber-300" />
-              <span>
-                Voice identity is unlocked. Lock it after choosing to prevent accidental changes.
-              </span>
-            </>
-          )}
         </div>
 
         <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
@@ -848,16 +770,15 @@ export const VoiceSettingsSection: React.FC<VoiceSettingsSectionProps> = ({
             <span className="text-[12px] text-[#A1A1AA]">Speech output engine</span>
             <select
               aria-label="Speech output engine"
-              disabled={voiceLocked}
               value={settings.voiceOutputProvider}
               onChange={(e) =>
                 onUpdateSettings({ voiceOutputProvider: e.target.value as VoiceOutputProvider })
               }
-              className="mt-1.5 w-full rounded-lg border border-white/[0.1] bg-[#14141B] px-3 py-2 text-[12px] text-[#F2F2F5] outline-none focus:border-[#7C3AED]/60 disabled:opacity-50 disabled:cursor-not-allowed"
+              className="mt-1.5 w-full rounded-lg border border-white/[0.1] bg-[#14141B] px-3 py-2 text-[12px] text-[#F2F2F5] outline-none focus:border-[#7C3AED]/60"
             >
-              <option value="native">JARVIS Kokoro-82M ONNX (Node · Recommended Local)</option>
               <option value="python-piper">JARVIS Fast Python (Piper ONNX · Local)</option>
-              <option value="browser">Browser Speech Synthesis (manual override · no auto fallback)</option>
+              <option value="native">JARVIS Kokoro-82M ONNX (Node · Local)</option>
+              <option value="browser">Browser Speech Synthesis (manual mode)</option>
             </select>
           </label>
 
@@ -865,10 +786,9 @@ export const VoiceSettingsSection: React.FC<VoiceSettingsSectionProps> = ({
             <span className="text-[12px] text-[#A1A1AA]">Original synthetic voice identity</span>
             <select
               aria-label="Original synthetic voice identity"
-              disabled={voiceLocked}
               value={settings.nativeVoiceProfileId}
               onChange={(e) => onUpdateSettings({ nativeVoiceProfileId: e.target.value })}
-              className="mt-1.5 w-full rounded-lg border border-white/[0.1] bg-[#14141B] px-3 py-2 text-[12px] text-[#F2F2F5] outline-none focus:border-[#7C3AED]/60 disabled:opacity-50 disabled:cursor-not-allowed"
+              className="mt-1.5 w-full rounded-lg border border-white/[0.1] bg-[#14141B] px-3 py-2 text-[12px] text-[#F2F2F5] outline-none focus:border-[#7C3AED]/60"
             >
               {NATIVE_VOICE_PROFILES.map((p) => (
                 <option key={p.id} value={p.id}>
@@ -968,22 +888,18 @@ export const VoiceSettingsSection: React.FC<VoiceSettingsSectionProps> = ({
         <div className="grid grid-cols-1 gap-5 sm:grid-cols-2 border-t border-white/[0.06] pt-4">
           <label className="block">
             <div className="flex justify-between text-[12px]">
-              <span className="text-[#A1A1AA]">
-                Speaking speed (default {PERMANENT_VOICE_DEFAULT_SPEED.toFixed(2)}×)
-              </span>
+              <span className="text-[#A1A1AA]">Speaking speed (neural)</span>
               <span className="font-mono text-[#F2F2F5] tabular-nums">
-                {clampSpeechSpeed(settings.speechPace).toFixed(2)}×
+                {settings.speechPace.toFixed(2)}×
               </span>
             </div>
             <input
               type="range"
-              min={PERMANENT_VOICE_MIN_SPEED}
-              max={PERMANENT_VOICE_MAX_SPEED}
+              min={0.75}
+              max={1.65}
               step={0.01}
-              value={clampSpeechSpeed(settings.speechPace)}
-              onChange={(e) =>
-                onUpdateSettings({ speechPace: clampSpeechSpeed(parseFloat(e.target.value)) })
-              }
+              value={settings.speechPace}
+              onChange={(e) => onUpdateSettings({ speechPace: parseFloat(e.target.value) })}
               className="mt-2 w-full"
             />
           </label>

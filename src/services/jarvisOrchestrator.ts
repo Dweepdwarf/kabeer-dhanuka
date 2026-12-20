@@ -68,24 +68,9 @@ import {
   neuralRequestManager,
   PREFERRED_PRIMARY_MODEL,
 } from './multiBrain/neuralRequestManager.ts';
-import {
-  classifyThinkingLevel,
-  optimizeConversationContext,
-  tryInstantLocalResponse,
-} from './multiBrain/adaptiveThinkingEngine.ts';
-import { performanceTelemetry } from './multiBrain/performanceTelemetry.ts';
 import { buildUnifiedPersonalityPrompt } from './multiBrain/personalityLayer.ts';
 import { interpretVoiceControlCommand } from './multiBrain/voiceCommandInterpreter.ts';
 import type { OpenRouterUsageSnapshot } from './openRouterService.ts';
-import {
-  GEMINI_LIVE_MODEL,
-  isGeminiLiveConfigured,
-  runGeminiLiveTurn,
-} from './geminiLiveBrain.ts';
-import {
-  getQwenLocalStatus,
-  runQwenLocalTurn,
-} from './qwenLocalService.ts';
 import { listTasksForScope } from './taskManager.ts';
 import type {
   AgentCollaborationPlan,
@@ -100,12 +85,7 @@ import type {
   QualityReview,
   TransparencyBlock,
 } from '../types/jarvis.ts';
-import type {
-  AdaptiveThinkingLevel,
-  BrainId,
-  LocalIntentCategory,
-  PipelineTimingMetrics,
-} from '../types/multiBrain.ts';
+import type { BrainId } from '../types/multiBrain.ts';
 
 export type SpecialisedAgentName =
   | 'JARVIS Core'
@@ -164,7 +144,7 @@ function buildJarvisSystemInstruction(options: {
 }): string {
   const parts = [
     options.personalityInstruction ||
-      'You are JARVIS, a calm, articulate, intelligent personal AI desktop companion powered by Gemini Live with local Qwen offline fallback.',
+      'You are JARVIS, a calm, articulate, intelligent personal AI desktop companion powered via OpenRouter.',
     'You understand English, Hindi, and Hindi-English code-switching naturally; reply in the user’s language.',
   ];
 
@@ -204,26 +184,6 @@ export function invalidateMemorySnapshotCache(uid?: string): void {
   }
 }
 
-let cachedTtsStatus: { expiresAt: number; offlineReady: boolean; engine: string } | null = null;
-async function getCachedLocalTtsStatus(): Promise<{ offlineReady: boolean; engine: string }> {
-  const now = Date.now();
-  if (cachedTtsStatus && cachedTtsStatus.expiresAt > now) {
-    return { offlineReady: cachedTtsStatus.offlineReady, engine: cachedTtsStatus.engine };
-  }
-  try {
-    const mod = await import('./localTtsService.ts');
-    const st = await mod.localTtsEngine.getStatus();
-    cachedTtsStatus = {
-      expiresAt: now + 30_000,
-      offlineReady: st.offlineReady,
-      engine: st.engine,
-    };
-    return { offlineReady: st.offlineReady, engine: st.engine };
-  } catch {
-    return { offlineReady: false, engine: 'kokoro-onnx' };
-  }
-}
-
 export interface OrchestratorRequest {
   scopeKey: string;
   user?: { uid: string; email?: string } | null;
@@ -233,7 +193,6 @@ export interface OrchestratorRequest {
   currentEmotion: EmotionKey;
   viaVoice?: boolean;
   language?: string;
-  visualContext?: string;
   stream?: boolean;
   clientState?: Partial<ClientSituationalState>;
   signal?: AbortSignal;
@@ -250,9 +209,6 @@ export interface OrchestratorRequest {
     capabilityGap?: string | null;
     fallbackBlockedReason?: string | null;
     fallbackModels?: string[];
-    fastPath?: boolean;
-    thinkingLevel?: AdaptiveThinkingLevel;
-    intentCategory?: LocalIntentCategory;
   }) => void;
 }
 
@@ -272,7 +228,7 @@ export interface OrchestratorResponse {
   conversationId?: string | null;
   suggestedEmotion: EmotionKey;
   emotionAnalysis: EmotionAnalysis;
-  source: 'openrouter' | 'local' | 'gemini-live' | 'qwen-local';
+  source: 'openrouter' | 'local';
   model: string;
   task: TaskCategory;
   agent: SpecialisedAgentName;
@@ -290,9 +246,6 @@ export interface OrchestratorResponse {
   transparency?: TransparencyBlock;
   multiBrain?: MultiBrainTurnMeta;
   failoverNotice?: string | null;
-  thinkingLevel?: AdaptiveThinkingLevel;
-  intentCategory?: LocalIntentCategory;
-  timing?: PipelineTimingMetrics;
 }
 
 export interface OrchestratorError {
@@ -306,9 +259,6 @@ export interface OrchestratorError {
 export async function orchestrateJarvisTurn(
   req: OrchestratorRequest,
 ): Promise<OrchestratorResponse | OrchestratorError> {
-  const turnStartPerf = performance.now();
-  const intentStartPerf = performance.now();
-
   // Step 1: Instant local handling for direct emotion switch commands
   const directCommand = detectEmotionSwitchCommand(req.prompt);
   if (directCommand) {
@@ -325,27 +275,6 @@ export async function orchestrateJarvisTurn(
       directCommand.kind === 'auto'
         ? 'Returned to autonomous emotional intelligence mode. I will adapt expression naturally based on the conversation.'
         : `Switched to ${targetProfile.label}. ${targetProfile.exampleResponses[0]}`;
-    const totalMs = Math.max(0, Math.round((performance.now() - turnStartPerf) * 10) / 10);
-    const timing = performanceTelemetry.record({
-      thinkingLevel: 0,
-      intentCategory: 'command',
-      model: 'emotion-engine',
-      source: 'local',
-      intentRecognitionMs: totalMs,
-      contextPrepMs: 0,
-      modelTtftMs: null,
-      tokensPerSec: null,
-      totalResponseMs: totalMs,
-      toolExecMs: 0,
-      failoverDelayMs: 0,
-      localProcessingMs: totalMs,
-      networkModelMs: 0,
-      cacheHit: false,
-      historyTurnsSent: 0,
-      historyTurnsDropped: req.history.length,
-      historySummarized: false,
-      usedFallback: false,
-    });
 
     if (req.stream && req.onDelta) {
       req.onDelta(replyText);
@@ -367,9 +296,6 @@ export async function orchestrateJarvisTurn(
       memoriesSaved: [],
       pendingSensitiveMemories: [],
       memoryStatus: 'active',
-      thinkingLevel: 0,
-      intentCategory: 'command',
-      timing,
     };
   }
 
@@ -384,7 +310,6 @@ export async function orchestrateJarvisTurn(
       (voiceCmd.category === 'model_switching' && Boolean(voiceCmd.settingsPatch));
 
     if (isDirectLocal) {
-      const toolStartPerf = performance.now();
       let prefs = getUserAiPreferences(req.scopeKey);
       let replyText = voiceCmd.reply || 'Done.';
 
@@ -402,39 +327,17 @@ export async function orchestrateJarvisTurn(
             : 'There are no active background orchestration tasks running right now.';
       } else if (voiceCmd.category === 'model_info') {
         const reg = getAiSystemRegistry(req.scopeKey);
-        const prefs = getUserAiPreferences(req.scopeKey);
-        replyText = `JARVIS primary brain is Gemini Live (${GEMINI_LIVE_MODEL}) for everything, with Qwen Local as the automatic offline and fallback brain.${reg.fastModel ? ` Legacy OpenRouter standby: ${reg.fastModel || prefs.primaryModel}.` : ''}`;
+        const mb = prefs.multiBrain;
+        replyText = `JARVIS 3.0 autonomous routing is active${mb.freeOnly ? ' (Free-Only mode)' : ''}. Fast Primary Brain: ${reg.fastModel || prefs.primaryModel}. Advanced Reasoning Brain: ${reg.reasoningModel || 'auto'}. Coding Brain: ${reg.codingModel || 'auto'}. Vision Brain: ${reg.visionModel || 'auto'}.`;
       } else if (voiceCmd.category === 'system_status') {
         const liveCount = BRAIN_LIST.filter((b) => b.status === 'live').length;
         const partialCount = BRAIN_LIST.filter((b) => b.status === 'partial').length;
         const reqConfigCount = BRAIN_LIST.filter((b) => b.status === 'requires-config').length;
         const activeCount = getActiveOrchestrationTasks().length;
-        const geminiReady = isGeminiLiveConfigured();
-        const qwenStatus = await getQwenLocalStatus(600);
-        replyText = `Primary Brain: Gemini Live (${GEMINI_LIVE_MODEL}) is ${geminiReady ? 'configured and active' : 'awaiting GEMINI_API_KEY in Secrets'}. Offline & Fallback Brain: Qwen Local (${qwenStatus.activeModel}) is ${qwenStatus.online ? `online via ${qwenStatus.provider}` : 'not currently reachable on this machine'}. ${liveCount} of ${BRAIN_LIST.length} specialist capabilities are live, ${partialCount} partial, ${reqConfigCount} need external hosts. Active background tasks: ${activeCount}.`;
+        const hasKey = Boolean(credentialVault.getSecret(req.scopeKey, 'openrouter'));
+        const reg = getAiSystemRegistry(req.scopeKey);
+        replyText = `JARVIS Core is ${hasKey ? 'connected to OpenRouter' : 'waiting for an OpenRouter API key'}${reg.freeOnlyEnforced ? ' (Free-Only mode active)' : ''}. ${liveCount} of ${BRAIN_LIST.length} specialist brains are fully live (including Creative Director & Audio), ${partialCount} work in partial mode (Research & Coding), and ${reqConfigCount} need external hosts or authorization (Windows control & Communication). Active background tasks: ${activeCount}.`;
       }
-      const toolExecMs = Math.max(0, Math.round((performance.now() - toolStartPerf) * 10) / 10);
-      const totalMs = Math.max(0, Math.round((performance.now() - turnStartPerf) * 10) / 10);
-      const timing = performanceTelemetry.record({
-        thinkingLevel: 0,
-        intentCategory: 'command',
-        model: 'multi-brain-core',
-        source: 'local',
-        intentRecognitionMs: Math.max(0, Math.round((toolStartPerf - intentStartPerf) * 10) / 10),
-        contextPrepMs: 0,
-        modelTtftMs: null,
-        tokensPerSec: null,
-        totalResponseMs: totalMs,
-        toolExecMs,
-        failoverDelayMs: 0,
-        localProcessingMs: totalMs,
-        networkModelMs: 0,
-        cacheHit: false,
-        historyTurnsSent: 0,
-        historyTurnsDropped: req.history.length,
-        historySummarized: false,
-        usedFallback: false,
-      });
 
       if (req.stream && req.onDelta) {
         req.onDelta(replyText);
@@ -465,9 +368,6 @@ export async function orchestrateJarvisTurn(
         memoriesSaved: [],
         pendingSensitiveMemories: [],
         memoryStatus: 'active',
-        thinkingLevel: 0,
-        intentCategory: 'command',
-        timing,
         multiBrain: {
           primaryBrain: voiceCmd.brainOverride ?? 'planning',
           primaryBrainName: getBrainDefinition(voiceCmd.brainOverride ?? 'planning').name,
@@ -481,112 +381,22 @@ export async function orchestrateJarvisTurn(
     }
   }
 
-  // Step 1C: Adaptive Thinking Level 0 — Instant deterministic replies (greetings, time/date, safe math, identity)
-  const hasInlineImage = /\bdata:image\/[a-z+]+;base64,/i.test(req.prompt);
-  const hasVisualContext = Boolean(req.visualContext && req.visualContext.trim().length > 0);
-  if (!hasInlineImage && !hasVisualContext) {
-    const instant = tryInstantLocalResponse(req.prompt);
-    if (instant) {
-      const totalMs = Math.max(0, Math.round((performance.now() - turnStartPerf) * 10) / 10);
-      const timing = performanceTelemetry.record({
-        thinkingLevel: 0,
-        intentCategory: instant.category,
-        model: instant.label,
-        source: 'local',
-        intentRecognitionMs: totalMs,
-        contextPrepMs: 0,
-        modelTtftMs: null,
-        tokensPerSec: null,
-        totalResponseMs: totalMs,
-        toolExecMs: 0,
-        failoverDelayMs: 0,
-        localProcessingMs: totalMs,
-        networkModelMs: 0,
-        cacheHit: false,
-        historyTurnsSent: 0,
-        historyTurnsDropped: req.history.length,
-        historySummarized: false,
-        usedFallback: false,
-      });
-      req.onMeta?.({
-        task: 'quick',
-        agent: 'JARVIS Core',
-        model: instant.label,
-        primaryBrain: 'fast',
-        primaryBrainName: 'Fast Primary Brain',
-        involvedBrains: ['fast'],
-        routingReason: 'Level 0 INSTANT local execution (zero cloud latency).',
-        capabilityGap: null,
-        fallbackBlockedReason: null,
-        fallbackModels: [],
-        fastPath: true,
-        thinkingLevel: 0,
-        intentCategory: instant.category,
-      });
-      if (req.stream && req.onDelta) {
-        req.onDelta(instant.reply);
-      }
-      return {
-        ok: true,
-        text: instant.reply,
-        conversationId: req.conversationId ?? null,
-        suggestedEmotion: req.currentEmotion,
-        emotionAnalysis: resolveEmotionTransition({
-          currentEmotion: req.currentEmotion,
-          candidateJarvisEmotion: req.currentEmotion,
-          userEmotion: 'neutral',
-          userSecondaryEmotions: [],
-          confidence: 0.95,
-          reason: 'Handled instantaneously by Adaptive Thinking Level 0 local engine.',
-          commandMatch: null,
-        }),
-        source: 'local',
-        model: instant.label,
-        task: 'quick',
-        agent: 'JARVIS Core',
-        usedFallback: false,
-        usage: null,
-        memoriesUsed: [],
-        memoriesSaved: [],
-        pendingSensitiveMemories: [],
-        memoryStatus: 'active',
-        thinkingLevel: 0,
-        intentCategory: instant.category,
-        timing,
-        multiBrain: {
-          primaryBrain: 'fast',
-          primaryBrainName: 'Fast Primary Brain',
-          involvedBrains: ['fast'],
-          routingReason: 'Level 0 INSTANT local execution',
-          capabilityGap: null,
-          fallbackBlockedReason: null,
-          selectedIsFree: true,
-        },
-      };
-    }
+  // Step 2: Retrieve credentials & preferences for this user scope
+  const apiKey = credentialVault.getSecret(req.scopeKey, 'openrouter');
+  if (!apiKey) {
+    return {
+      ok: false,
+      status: 503,
+      code: 'MISSING_API_KEY',
+      error:
+        'No OpenRouter API key is configured yet. Open Settings → API & Integrations (or launch the Setup Wizard) to add your personal API key.',
+    };
   }
-
-  // Step 2: Adaptive Thinking classification (Level 1 Quick / Level 2 Deep / Level 3 Expert)
-  const isStreaming = Boolean(req.stream && req.onDelta);
-  const thinking = classifyThinkingLevel(req.prompt, {
-    hasImage: hasInlineImage,
-    hasVisualContext,
-    viaVoice: req.viaVoice,
-    isStreaming,
-    historyLength: req.history.length,
-    explicitBrain: voiceCmd.brainOverride,
-  });
-  const intentRecognitionMs = Math.max(0, Math.round((performance.now() - intentStartPerf) * 10) / 10);
-
-  // Retrieve credentials & preferences for this user scope.
-  // Primary brain is Gemini Live (`gemini-4-live`), offline/fallback is Qwen Local,
-  // and OpenRouter is an optional tertiary fallback only if configured.
-  const apiKey = credentialVault.getSecret(req.scopeKey, 'openrouter') || '';
-  const geminiReady = isGeminiLiveConfigured();
 
   const prefs = getUserAiPreferences(req.scopeKey);
   const task = classifyPromptTask(req.prompt, req.viaVoice);
   const legacyRouting = buildModelRoutingPlan(task, prefs, req.scopeKey);
+  const hasInlineImage = /\bdata:image\/[a-z+]+;base64,/i.test(req.prompt);
 
   // Fast classification first so cached autonomous assignments can answer voice turns immediately
   const preClass = classifyBrainsForPrompt(req.prompt, {
@@ -599,11 +409,9 @@ export async function orchestrateJarvisTurn(
     freeOnly: prefs.multiBrain.freeOnly !== false,
   });
   const canSkipCatalogFetch =
-    geminiReady ||
-    !apiKey ||
     Boolean(registry.modelIntelligenceActive && assignedChain.primary && (!hasInlineImage || assignedChain.assignment.supportsVision));
 
-  // Only block on OpenRouter catalog refresh when Gemini Live isn't ready and an OpenRouter key exists
+  // Only block on OpenRouter catalog refresh when we don't have a valid cached autonomous assignment
   const catalogResult = canSkipCatalogFetch
     ? null
     : await fetchOpenRouterModels(false, { apiKey, scopeKey: req.scopeKey }).catch(() => null);
@@ -719,24 +527,10 @@ export async function orchestrateJarvisTurn(
 
   const agent = selectAgentForTask(task);
   const intent = analyzeUserIntent(req.prompt);
-  const isFastConversationTurn = Boolean(!hasInlineImage && thinking.level <= 1);
-  const wantsMemoryLookup = thinking.intent.wantsMemoryLookup;
-  const contextPrepStartPerf = performance.now();
-
-  const collaboration = isFastConversationTurn || !thinking.allowMultiAgent
-    ? {
-        multiAgent: false,
-        leadAgent: agent.name,
-        coordinationReason: thinking.level === 1 ? 'Adaptive L1 fast direct path' : 'Single focused brain path',
-        collaborators: [],
-        conflictGuard: '',
-      }
-    : buildAgentCollaborationPlan(req.prompt, task, agent.name);
-  const goalPlan = isFastConversationTurn || thinking.level < 2
-    ? undefined
-    : buildGoalPlan(req.prompt, collaboration, intent);
-  const scopeTasks = isFastConversationTurn ? [] : listTasksForScope(req.scopeKey);
-  const localTtsStatus = await getCachedLocalTtsStatus();
+  const collaboration = buildAgentCollaborationPlan(req.prompt, task, agent.name);
+  const goalPlan = buildGoalPlan(req.prompt, collaboration, intent);
+  const scopeTasks = listTasksForScope(req.scopeKey);
+  const localTtsStatus = await (await import('./localTtsService.ts')).localTtsEngine.getStatus();
   const selfSnapshot = buildSelfAwarenessSnapshot({
     openRouterConfigured: true,
     connectedModel: routing.primary,
@@ -754,30 +548,17 @@ export async function orchestrateJarvisTurn(
     primaryBrain: multiBrainMeta.primaryBrain,
     primaryBrainName: multiBrainMeta.primaryBrainName,
     involvedBrains: multiBrainMeta.involvedBrains,
-    routingReason: `${thinking.label}: ${multiBrainMeta.routingReason}`,
+    routingReason: multiBrainMeta.routingReason,
     capabilityGap: multiBrainMeta.capabilityGap,
     fallbackBlockedReason: multiBrainMeta.fallbackBlockedReason,
     fallbackModels: routing.fallbacks,
-    fastPath: isFastConversationTurn,
-    thinkingLevel: thinking.level,
-    intentCategory: thinking.intent.category,
   });
 
-  // Step 3: Intelligent Context Optimization (dedup + anchored summary + level-tuned budget)
-  const optimizedCtx = optimizeConversationContext(req.history, {
-    maxChars: thinking.maxHistoryChars,
-    maxTurns: thinking.maxHistoryTurns,
-    isFollowUp: thinking.intent.isFollowUp,
-  });
-
-  // Step 3B: Intelligent Multi-System Retrieval (on-demand for L1, active for L2/L3)
+  // Step 3: Intelligent Multi-System Retrieval (Local SQLite / Neon PostgreSQL)
   let userRecord: Awaited<ReturnType<typeof getOrCreateUser>> | null = null;
   let memoryStatus: 'active' | 'disabled' | 'unauthenticated' | 'error' = 'unauthenticated';
   const memoriesUsed: Array<{ id: string; title: string; category: MemoryCategory }> = [];
   const contextBlocks: string[] = [];
-  if (optimizedCtx.summaryBlock) {
-    contextBlocks.push(optimizedCtx.summaryBlock);
-  }
   let projectResumed: { id: string; name: string; versionNumber: number } | null = null;
   let snapshotForExtraction: Awaited<ReturnType<typeof getMemoryCentreSnapshot>> | null = null;
   const retrievalLogItems: Array<{
@@ -787,15 +568,13 @@ export async function orchestrateJarvisTurn(
     retrievalReason: string;
   }> = [];
 
-  const retrievalQuery = [req.prompt, ...optimizedCtx.history.slice(-2).map((h) => h.content)].join(' ');
+  const retrievalQuery = [req.prompt, ...req.history.slice(-2).map((h) => h.content)].join(' ');
 
   const memoryOwner = req.user
     ? { uid: req.user.uid, email: req.user.email ?? '' }
     : { uid: 'local_workspace', email: 'local@device' };
 
-  const skipBlockingMemoryFetch =
-    !thinking.allowMemoryRetrieval && !wantsMemoryLookup && !memorySnapshotCache.has(memoryOwner.uid);
-  if (!skipBlockingMemoryFetch) {
+  {
     try {
       const cached = memorySnapshotCache.get(memoryOwner.uid);
       let snapshot: Awaited<ReturnType<typeof getMemoryCentreSnapshot>>;
@@ -971,8 +750,8 @@ export async function orchestrateJarvisTurn(
   }
 
   // Step 4: Build prompt with adaptive personality, live self-awareness, collaboration, goal plan & emotion
-  const contextPrepMs = Math.max(0, Math.round((performance.now() - contextPrepStartPerf) * 10) / 10);
   const emotionInstruction = buildEmotionSystemInstruction(req.currentEmotion, null);
+  const isStreaming = Boolean(req.stream && req.onDelta);
   const personalityInstruction = buildAdaptivePersonalityInstruction({
     viaVoice: req.viaVoice,
     isBroadGoal: intent.isBroadGoal,
@@ -996,238 +775,141 @@ export async function orchestrateJarvisTurn(
       }`
     : '';
 
-  const visualContextBlock = hasVisualContext
-    ? `Live camera vision observation (verified by JARVIS's Vision capability just now — use this directly and answer as JARVIS in one continuous conversation, never mentioning a separate assistant):\n${req.visualContext!.trim().slice(0, 2200)}`
-    : '';
-  if (visualContextBlock) {
-    contextBlocks.unshift(visualContextBlock);
-  }
-
   const unifiedPersonalityPrompt = buildUnifiedPersonalityPrompt({
     primaryBrain: dynamicRoute.primaryBrain,
-    collaboratingBrains: isFastConversationTurn ? [] : dynamicRoute.collaboratingBrains,
+    collaboratingBrains: dynamicRoute.collaboratingBrains,
     language: req.language,
     viaVoice: req.viaVoice,
   });
-  const capabilityGapInstruction =
-    dynamicRoute.capabilityGap && !hasVisualContext
-      ? `Capability limitation to communicate honestly in your reply: ${dynamicRoute.capabilityGap}`
-      : '';
+  const capabilityGapInstruction = dynamicRoute.capabilityGap
+    ? `Capability limitation to communicate honestly in your reply: ${dynamicRoute.capabilityGap}`
+    : '';
 
-  const systemInstruction = isFastConversationTurn
-    ? buildJarvisSystemInstruction({
-        agentInstruction: capabilityGapInstruction,
-        emotionInstruction: req.viaVoice
-          ? `Tone intention: ${getEmotionProfile(req.currentEmotion).label}. Keep responses concise (1-3 natural sentences unless asked for detail), warm, intelligent, and ready to speak aloud.`
-          : emotionInstruction,
-        memoryContextBlock: contextBlocks.join('\n\n'),
-        personalityInstruction: unifiedPersonalityPrompt,
-        jsonOutput: !isStreaming,
-        viaVoice: req.viaVoice,
-      })
-    : buildJarvisSystemInstruction({
-        agentInstruction: [primaryBrainDef.systemPrompt, capabilityGapInstruction]
-          .filter(Boolean)
-          .join('\n\n'),
-        emotionInstruction,
-        memoryContextBlock: contextBlocks.join('\n\n'),
-        selfAwarenessInstruction,
-        collaborationInstruction,
-        goalInstruction,
-        personalityInstruction: [unifiedPersonalityPrompt, personalityInstruction]
-          .filter(Boolean)
-          .join('\n\n'),
-        jsonOutput: !isStreaming,
-        viaVoice: req.viaVoice,
-      });
+  const systemInstruction = buildJarvisSystemInstruction({
+    agentInstruction: [primaryBrainDef.systemPrompt, capabilityGapInstruction]
+      .filter(Boolean)
+      .join('\n\n'),
+    emotionInstruction,
+    memoryContextBlock: contextBlocks.join('\n\n'),
+    selfAwarenessInstruction,
+    collaborationInstruction,
+    goalInstruction,
+    personalityInstruction: [unifiedPersonalityPrompt, personalityInstruction]
+      .filter(Boolean)
+      .join('\n\n'),
+    jsonOutput: !isStreaming,
+    viaVoice: req.viaVoice,
+  });
 
-  // Level-tuned generation budgets keep simple answers snappy without starving deep reasoning
-  const completionMaxTokens = thinking.maxTokens;
-  const reasoningEffort = thinking.reasoningEffort;
+  // Generous token headroom prevents free reasoning models from burning all tokens
+  // inside internal reasoning blocks and returning empty visible content.
+  const completionMaxTokens = req.viaVoice ? (isStreaming ? 650 : 1024) : 2048;
+  const reasoningEffort = req.viaVoice ? 'low' : undefined;
 
-  // Step 5: Execute request — Gemini Live (`gemini-4-live`) PRIMARY for everything,
-  // automatic Qwen Local offline/fallback, and optional OpenRouter tertiary fallback.
+  // Step 5: Execute request through the Central Neural Request Manager
   const llmStartMs = Date.now();
-  let activeSource: 'gemini-live' | 'qwen-local' | 'openrouter' = 'gemini-live';
-  let activeModel = GEMINI_LIVE_MODEL;
-  let activeText = '';
-  let activeUsage: OpenRouterUsageSnapshot | null = null;
-  let activeUsedFallback = false;
-  let activeFailoverNotice: string | null = null;
-  let activeTtftMs: number | null = null;
-  let activeTokensPerSec: number | null = null;
-  let activeCacheHit = false;
-  let activeFailoverDelayMs = 0;
-
-  let geminiFailureReason: string | null = null;
-
-  // 5A. Primary Brain: Gemini Live (`gemini-4-live`)
-  if (geminiReady) {
-    const liveResult = await runGeminiLiveTurn({
-      prompt: req.prompt,
-      history: optimizedCtx.history,
-      systemInstruction,
-      adaptiveLevel: thinking.level,
-      signal: req.signal,
-      onFirstToken: req.onFirstToken,
-      onDelta: req.onDelta,
-    });
-
-    if (liveResult.ok) {
-      activeSource = 'gemini-live';
-      activeModel = liveResult.model;
-      activeText = liveResult.text;
-      activeTtftMs = liveResult.ttftMs;
-      activeTokensPerSec = liveResult.tokensPerSec;
-    } else if (liveResult.code === 'ABORTED') {
-      return {
-        ok: false,
-        status: liveResult.status,
-        code: liveResult.code,
-        error: liveResult.error,
-      };
-    } else {
-      geminiFailureReason = liveResult.error;
-    }
-  } else {
-    geminiFailureReason = 'GEMINI_API_KEY is not configured in Settings → Secrets.';
-  }
-
-  // 5B. Offline & Automatic Fallback Brain: Qwen Local (Ollama / OpenAI-compatible)
-  if (!activeText) {
-    const qwenStart = Date.now();
-    const qwenResult = await runQwenLocalTurn({
-      prompt: req.prompt,
-      history: optimizedCtx.history,
-      systemInstruction,
-      maxTokens: completionMaxTokens,
-      stream: isStreaming,
-      signal: req.signal,
-      onFirstToken: req.onFirstToken,
-      onDelta: req.onDelta,
-    });
-    activeFailoverDelayMs = Date.now() - qwenStart;
-
-    if (qwenResult.ok) {
-      activeSource = 'qwen-local';
-      activeModel = qwenResult.model;
-      activeText = qwenResult.text;
-      activeTtftMs = qwenResult.ttftMs;
-      activeTokensPerSec = qwenResult.tokensPerSec;
-      activeUsedFallback = true;
-      activeFailoverNotice = `Switched to Qwen Local (${qwenResult.model}) — Gemini Live unavailable: ${geminiFailureReason}`;
-    } else if (apiKey) {
-      // 5C. Optional tertiary fallback: OpenRouter (only if user already configured a key)
-      const freeOnly =
-        prefs.multiBrain.freeOnly !== false && !prefs.multiBrain.allowPaidFallback;
-      const candidateModels = Array.from(
-        new Set(
-          [
-            ...(thinking.preferIntellect4 ? [PREFERRED_PRIMARY_MODEL] : []),
-            routing.primary,
-            ...(routing.fallbacks ?? []),
-            ...(routing.fallback ? [routing.fallback] : []),
-            ...(dynamicRoute.primaryBrain === 'reasoning' || dynamicRoute.primaryBrain === 'planning'
-              ? [PREFERRED_PRIMARY_MODEL]
-              : []),
-          ].filter((id): id is string => Boolean(id && id.trim())),
-        ),
-      );
-      const completion = await neuralRequestManager.execute({
-        mode: isStreaming ? 'stream' : 'chat',
-        scopeKey: req.scopeKey,
-        brainId: dynamicRoute.primaryBrain,
-        apiKey,
-        candidateModels,
-        catalog,
-        freeOnly,
-        allowPaidFallback: Boolean(prefs.multiBrain.allowPaidFallback) && !freeOnly,
-        requireVision: Boolean(dynamicRoute.requiresVisionModel),
-        complexityLevel: dynamicRoute.complexityLevel ?? preClass.complexityLevel,
-        systemInstruction,
-        prompt: req.prompt,
-        history: optimizedCtx.history,
-        maxHistoryChars: thinking.maxHistoryChars,
-        jsonMode: isStreaming ? false : routing.supportsStructuredOutput,
-        maxTokens: completionMaxTokens,
-        reasoningEffort,
-        cacheable: thinking.level <= 1 && !hasInlineImage && !hasVisualContext && !isStreaming,
-        appName: prefs.openRouterAppName,
-        siteUrl: prefs.openRouterSiteUrl,
-        signal: req.signal,
-        onFirstToken: req.onFirstToken,
-        onDelta: req.onDelta,
-        purpose: `jarvis_turn_L${thinking.level}`,
-      });
-
-      if (!completion.ok) {
-        return {
-          ok: false,
-          status: completion.error.status,
-          code: completion.error.code,
-          error: `Gemini Live unavailable (${geminiFailureReason}); Qwen Local offline (${qwenResult.error}); OpenRouter fallback failed (${completion.error.message}).`,
-          failoverNotice: completion.failoverNotice,
-        };
-      }
-      activeSource = 'openrouter';
-      activeModel = completion.model;
-      activeText = completion.text;
-      activeUsage = completion.usage;
-      activeUsedFallback = true;
-      activeTtftMs = completion.ttftMs ?? null;
-      activeTokensPerSec = completion.tokensPerSec ?? null;
-      activeCacheHit = Boolean(completion.cacheHit);
-      activeFailoverDelayMs += completion.failoverDelayMs ?? 0;
-      activeFailoverNotice = `Fallback to OpenRouter (${completion.model}) — Gemini Live unavailable and Qwen Local offline.`;
-      credentialVault.recordVerification(req.scopeKey, 'openrouter', true);
-    } else {
-      return {
-        ok: false,
-        status: 503,
-        code: geminiReady ? 'ALL_BRAINS_UNAVAILABLE' : 'GEMINI_AND_QWEN_OFFLINE',
-        error: `Gemini Live is unavailable (${geminiFailureReason}) and Qwen Local fallback is offline (${qwenResult.error}). Add GEMINI_API_KEY in Settings → Secrets or run Ollama with Qwen locally.`,
-      };
-    }
-  }
-
+  const freeOnly =
+    prefs.multiBrain.freeOnly !== false && !prefs.multiBrain.allowPaidFallback;
+  const candidateModels = Array.from(
+    new Set(
+      [
+        routing.primary,
+        ...(routing.fallbacks ?? []),
+        ...(routing.fallback ? [routing.fallback] : []),
+        ...(dynamicRoute.primaryBrain === 'reasoning' || dynamicRoute.primaryBrain === 'planning'
+          ? [PREFERRED_PRIMARY_MODEL]
+          : []),
+      ].filter((id): id is string => Boolean(id && id.trim())),
+    ),
+  );
+  const completion = await neuralRequestManager.execute({
+    mode: isStreaming ? 'stream' : 'chat',
+    scopeKey: req.scopeKey,
+    brainId: dynamicRoute.primaryBrain,
+    apiKey,
+    candidateModels,
+    catalog,
+    freeOnly,
+    allowPaidFallback: Boolean(prefs.multiBrain.allowPaidFallback) && !freeOnly,
+    requireVision: Boolean(dynamicRoute.requiresVisionModel),
+    complexityLevel: dynamicRoute.complexityLevel ?? preClass.complexityLevel,
+    systemInstruction,
+    prompt: req.prompt,
+    history: req.history,
+    maxHistoryChars: req.viaVoice ? 4_500 : 9_500,
+    jsonMode: isStreaming ? false : routing.supportsStructuredOutput,
+    maxTokens: completionMaxTokens,
+    reasoningEffort,
+    appName: prefs.openRouterAppName,
+    siteUrl: prefs.openRouterSiteUrl,
+    signal: req.signal,
+    onFirstToken: req.onFirstToken,
+    onDelta: req.onDelta,
+    purpose: 'jarvis_turn',
+  });
   const llmElapsedMs = Date.now() - llmStartMs;
 
-  if (activeSource === 'openrouter') {
-    const usedModelInfo = catalog.find((m) => m.id === activeModel);
+  if (!completion.ok) {
     recordModelOutcome({
       brainId: dynamicRoute.primaryBrain,
-      model: activeModel,
-      previousModel: activeUsedFallback ? routing.primary : null,
+      model: routing.primary,
       reason: dynamicRoute.routingReason,
-      ok: true,
+      ok: false,
       elapsedMs: llmElapsedMs,
-      usedFallback: activeUsedFallback,
-      promptTokens: activeUsage?.promptTokens,
-      completionTokens: activeUsage?.completionTokens,
-      promptPricePerMillion: usedModelInfo?.promptPricePerMillion,
-      completionPricePerMillion: usedModelInfo?.completionPricePerMillion,
+      errorCode: completion.error.code,
       complexityLevel: dynamicRoute.complexityLevel ?? preClass.complexityLevel,
     });
+    credentialVault.recordVerification(
+      req.scopeKey,
+      'openrouter',
+      completion.error.code !== 'INVALID_API_KEY',
+      completion.error.message,
+    );
+    return {
+      ok: false,
+      status: completion.error.status,
+      code: completion.error.code,
+      error: completion.error.message,
+      failoverNotice: completion.failoverNotice,
+    };
   }
+
+  const usedModelInfo = catalog.find((m) => m.id === completion.model);
+  recordModelOutcome({
+    brainId: dynamicRoute.primaryBrain,
+    model: completion.model,
+    previousModel: completion.usedFallback ? routing.primary : null,
+    reason: dynamicRoute.routingReason,
+    ok: true,
+    elapsedMs: llmElapsedMs,
+    usedFallback: completion.usedFallback,
+    promptTokens: completion.usage?.promptTokens,
+    completionTokens: completion.usage?.completionTokens,
+    promptPricePerMillion: usedModelInfo?.promptPricePerMillion,
+    completionPricePerMillion: usedModelInfo?.completionPricePerMillion,
+    complexityLevel: dynamicRoute.complexityLevel ?? preClass.complexityLevel,
+  });
+
+  credentialVault.recordVerification(req.scopeKey, 'openrouter', true);
 
   // Step 6: Parse reply & resolve 3-signal emotion transition
   const parsed = isStreaming
     ? {
-        text: activeText,
+        text: completion.text,
         suggestedEmotion: req.currentEmotion,
         userEmotion: 'neutral' as EmotionKey,
         userSecondaryEmotions: [] as EmotionKey[],
         confidence: 0.45,
         reason: 'Live streaming response (tone follows active baseline until analyzed).',
       }
-    : parseStructuredModelOutput(activeText);
+    : parseStructuredModelOutput(completion.text);
 
   if (!parsed.text) {
     return {
       ok: false,
       status: 502,
       code: 'EMPTY_RESPONSE',
-      error: `${activeModel} returned an empty response. Please try again.`,
+      error: 'OpenRouter returned an empty response. Please try again.',
     };
   }
 
@@ -1256,7 +938,7 @@ export async function orchestrateJarvisTurn(
         userEmotion: emotionAnalysis.userEmotion,
         jarvisEmotion: emotionAnalysis.jarvisEmotion,
         sphereExpression: emotionAnalysis.jarvisEmotion,
-        modelLabel: activeModel,
+        modelLabel: completion.model,
         agent: agent.name,
         task,
         viaVoice: req.viaVoice,
@@ -1284,7 +966,7 @@ export async function orchestrateJarvisTurn(
   let conflictsDetected = 0;
 
   const runExtraction = async () => {
-    if (!apiKey || !userRecord || !userRecord.autoMemoryExtraction || !snapshotForExtraction) return;
+    if (!userRecord || !userRecord.autoMemoryExtraction || !snapshotForExtraction) return;
 
     const emotionModel = prefs.taskModels.emotion || prefs.primaryModel;
     const emotionalMemoryEnabled = snapshotForExtraction.settings.emotionalMemoryEnabled;
@@ -1531,50 +1213,23 @@ export async function orchestrateJarvisTurn(
     replyText: parsed.text,
     intent,
     toolsExecuted: [
-      activeSource === 'gemini-live'
-        ? 'gemini_live'
-        : activeSource === 'qwen-local'
-          ? 'qwen_local_fallback'
-          : 'openrouter_chat',
+      'openrouter_chat',
       ...(memoriesUsed.length > 0 ? ['memory_retrieval'] : []),
       ...(collaboration.multiAgent ? ['multi_agent_coordination'] : []),
       'quality_reviewer',
     ],
-    source: activeSource,
+    source: 'openrouter',
   });
   const transparency = buildTransparencyBlock({
     snapshot: selfSnapshot,
     intent,
     collaboration,
-    model: activeModel,
-    usedFallback: activeUsedFallback,
+    model: completion.model,
+    usedFallback: completion.usedFallback,
     memoriesUsedCount: memoriesUsed.length,
     qualityReview,
     viaVoice: req.viaVoice,
     fallbackBlockedReason: routing.fallbackBlockedReason,
-  });
-
-  const totalResponseMs = Math.max(0, Math.round((performance.now() - turnStartPerf) * 10) / 10);
-  const localProcessingMs = Math.round((intentRecognitionMs + contextPrepMs) * 10) / 10;
-  const timing = performanceTelemetry.record({
-    thinkingLevel: thinking.level,
-    intentCategory: thinking.intent.category,
-    model: activeModel,
-    source: activeSource,
-    intentRecognitionMs,
-    contextPrepMs,
-    modelTtftMs: activeTtftMs,
-    tokensPerSec: activeTokensPerSec,
-    totalResponseMs,
-    toolExecMs: 0,
-    failoverDelayMs: activeFailoverDelayMs,
-    localProcessingMs,
-    networkModelMs: llmElapsedMs,
-    cacheHit: activeCacheHit,
-    historyTurnsSent: optimizedCtx.keptTurns,
-    historyTurnsDropped: optimizedCtx.droppedTurns,
-    historySummarized: optimizedCtx.summarized,
-    usedFallback: activeUsedFallback,
   });
 
   return {
@@ -1583,12 +1238,12 @@ export async function orchestrateJarvisTurn(
     conversationId: savedConversationId,
     suggestedEmotion: emotionAnalysis.jarvisEmotion,
     emotionAnalysis,
-    source: activeSource,
-    model: activeModel,
+    source: 'openrouter',
+    model: completion.model,
     task,
     agent: agent.name,
-    usedFallback: activeUsedFallback,
-    usage: activeUsage,
+    usedFallback: completion.usedFallback,
+    usage: completion.usage,
     memoriesUsed,
     memoriesSaved,
     pendingSensitiveMemories,
@@ -1600,9 +1255,6 @@ export async function orchestrateJarvisTurn(
     qualityReview,
     transparency,
     multiBrain: multiBrainMeta,
-    failoverNotice: activeFailoverNotice,
-    thinkingLevel: thinking.level,
-    intentCategory: thinking.intent.category,
-    timing,
+    failoverNotice: completion.failoverNotice,
   };
 }

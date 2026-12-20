@@ -77,10 +77,6 @@ function saveSettings(settings: VisionSettings): void {
 function createEmptyTelemetry(): VisionRuntimeTelemetry {
   return {
     fps: 0,
-    handFps: 0,
-    avgLuminance: 0,
-    lightingWarning: null,
-    wasmSource: 'none',
     lastFrameProcessMs: 0,
     delegateUsed: 'N/A',
     resolutionActual: '—',
@@ -100,7 +96,6 @@ function createEmptySnapshot(): VisionFrameSnapshot {
     disappearedObjects: [],
     hands: [],
     latestGesture: null,
-    spatialManipulation: null,
     faces: [],
     poses: [],
     codes: [],
@@ -161,10 +156,6 @@ class VisionOrchestratorImpl {
   private lastProcessTimeMs = 0;
   private lastFpsWindowStart = 0;
   private framesInWindow = 0;
-  private handFramesInWindow = 0;
-  private handFps = 0;
-  private avgLuminance = 0;
-  private lightingWarning: string | null = null;
   private frameCounter = 0;
   private lastMediaPipeTs = 0;
 
@@ -246,10 +237,6 @@ class VisionOrchestratorImpl {
           loadingModules: Array.from(this.loadingModules),
           moduleErrors: { ...this.moduleErrors },
           delegateUsed: mediaPipeLoader.getDelegateUsed(),
-          wasmSource: mediaPipeLoader.getWasmSource(),
-          handFps: this.handFps,
-          avgLuminance: this.avgLuminance,
-          lightingWarning: this.lightingWarning,
           resolutionActual: this.cameraManager.getActualResolutionLabel(),
           cloudAnalysisActive: this.cloudAnalyzing,
           lastCloudAnalysisAtIso: this.lastCloudAtIso,
@@ -443,12 +430,7 @@ class VisionOrchestratorImpl {
       }
       if (key === 'handTracking' || key === 'gestureRecognition') {
         this.handService.reset();
-        this.snapshot = {
-          ...this.snapshot,
-          hands: [],
-          latestGesture: null,
-          spatialManipulation: null,
-        };
+        this.snapshot = { ...this.snapshot, hands: [], latestGesture: null };
         this.sphereSignal = { ...this.sphereSignal, handCount: 0, handCenter: null };
       }
       if (key === 'faceDetection' || key === 'facialExpression') {
@@ -698,16 +680,10 @@ class VisionOrchestratorImpl {
     this.lastMediaPipeTs = ts;
     this.frameCounter++;
 
-    const effectiveQuality =
-      this.settings.performanceMode === 'performance'
-        ? 'eco'
-        : this.settings.performanceMode === 'balanced'
-          ? 'balanced'
-          : this.settings.processingQuality;
     const sampleWidth =
-      effectiveQuality === 'eco'
+      this.settings.processingQuality === 'eco'
         ? 240
-        : effectiveQuality === 'high'
+        : this.settings.processingQuality === 'high'
           ? 400
           : 320;
     const imgData = this.frameCapture.captureImageData(video, sampleWidth, mirror);
@@ -716,7 +692,6 @@ class VisionOrchestratorImpl {
     let disappearedObjects = this.snapshot.disappearedObjects;
     let hands = this.snapshot.hands;
     let latestGesture = this.snapshot.latestGesture;
-    let spatialManipulation = this.snapshot.spatialManipulation;
     let faces = this.snapshot.faces;
     let poses = this.snapshot.poses;
     let codes = this.snapshot.codes;
@@ -725,25 +700,7 @@ class VisionOrchestratorImpl {
 
     const frameEvents: VisualChangeEvent[] = [];
 
-    // 1) Lightweight pixel scene-change delta + lighting quality check
-    if (imgData) {
-      let lumSum = 0;
-      const px = imgData.data;
-      const stride = 16;
-      let samples = 0;
-      for (let i = 0; i < px.length; i += 4 * stride) {
-        lumSum += px[i] * 0.299 + px[i + 1] * 0.587 + px[i + 2] * 0.114;
-        samples++;
-      }
-      this.avgLuminance = samples > 0 ? Math.round(lumSum / samples) : 0;
-      this.lightingWarning =
-        this.avgLuminance < 38
-          ? 'Low light detected — hand tracking accuracy may drop. Increase lighting.'
-          : this.avgLuminance > 235
-            ? 'Scene is overexposed — reduce glare behind your hands.'
-            : null;
-    }
-
+    // 1) Lightweight pixel scene-change delta
     if (modules.changeDetection && imgData) {
       changeScore = this.frameCapture.computeSceneChangeScore(imgData);
       if (changeScore > 0.36 && this.frameCounter % 4 === 0) {
@@ -757,84 +714,8 @@ class VisionOrchestratorImpl {
       }
     }
 
-    // 2) Hand tracking & 24-gesture classifier runs FIRST so object model download never blocks hands
-    if (modules.handTracking) {
-      try {
-        this.loadingModules.add('handTracking');
-        const landmarker = await mediaPipeLoader.getHandLandmarker();
-        this.loadingModules.delete('handTracking');
-        delete this.moduleErrors.handTracking;
-        const result = landmarker.detectForVideo(video, ts);
-        this.handFramesInWindow++;
-        const rawHands = (result.landmarks ?? []).map((landmarks, idx) => {
-          const cat = result.handednesses?.[idx]?.[0];
-          const rawLabel = cat?.categoryName === 'Left' || cat?.categoryName === 'Right'
-            ? cat.categoryName
-            : 'Unknown';
-          return {
-            landmarks: landmarks.map((p) => ({ x: p.x, y: p.y, z: p.z })),
-            handedness: rawLabel as 'Left' | 'Right' | 'Unknown',
-            confidence: Number((cat?.score ?? 0.5).toFixed(2)),
-          };
-        });
-
-        const processed = this.handService.processHands(
-          rawHands,
-          nowMs,
-          mirror,
-          modules.gestureRecognition,
-          {
-            sensitivity: this.settings.gestureSensitivity,
-            cooldownMs: this.settings.gestureCooldownMs,
-            confidenceMin: this.settings.gestureConfidenceMin,
-            calibrationScale: this.settings.gestureCalibrationScale,
-            disabledGestures: this.settings.disabledGestures,
-          },
-        );
-        hands = processed.hands;
-        spatialManipulation = processed.spatialManipulation;
-        if (processed.entered) {
-          frameEvents.push({
-            id: `chg-hi-${ts}`,
-            kind: 'hand_entered',
-            summary: 'Hand entered frame',
-            severity: 0.35,
-            timestampIso: new Date().toISOString(),
-          });
-        }
-        if (processed.exited) {
-          frameEvents.push({
-            id: `chg-ho-${ts}`,
-            kind: 'hand_left',
-            summary: 'Hand left frame',
-            severity: 0.25,
-            timestampIso: new Date().toISOString(),
-          });
-        }
-        if (processed.gestureEvent) {
-          latestGesture = processed.gestureEvent;
-          this.lastGestureName = processed.gestureEvent.gesture;
-          this.gesturePulse = 1;
-          for (const cb of this.gestureListeners) {
-            cb(processed.gestureEvent);
-          }
-        }
-        this.sphereSignal = {
-          ...this.sphereSignal,
-          handCount: hands.length,
-          handCenter: hands[0]?.center ?? null,
-          gesturePulse: this.gesturePulse,
-          lastGesture: this.lastGestureName,
-        };
-      } catch (err) {
-        this.loadingModules.delete('handTracking');
-        this.moduleErrors.handTracking =
-          err instanceof Error ? err.message : 'Hand tracking failed to load.';
-      }
-    }
-
-    // 3) Object detection + persistent temporary-ID tracking (isolated so failure never affects hand tracking)
-    const objStride = effectiveQuality === 'eco' ? 3 : effectiveQuality === 'high' ? 1 : 2;
+    // 2) Object detection + persistent temporary-ID tracking (every frame or every 2nd in eco)
+    const objStride = this.settings.processingQuality === 'eco' ? 3 : this.settings.processingQuality === 'high' ? 1 : 2;
     if (modules.objectDetection && this.frameCounter % objStride === 0) {
       try {
         this.loadingModules.add('objectDetection');
@@ -877,6 +758,73 @@ class VisionOrchestratorImpl {
         this.loadingModules.delete('objectDetection');
         this.moduleErrors.objectDetection =
           err instanceof Error ? err.message : 'Object detection failed to load.';
+      }
+    }
+
+    // 3) Hand tracking & 16-gesture classifier
+    if (modules.handTracking) {
+      try {
+        this.loadingModules.add('handTracking');
+        const landmarker = await mediaPipeLoader.getHandLandmarker();
+        this.loadingModules.delete('handTracking');
+        delete this.moduleErrors.handTracking;
+        const result = landmarker.detectForVideo(video, ts);
+        const rawHands = (result.landmarks ?? []).map((landmarks, idx) => {
+          const cat = result.handednesses?.[idx]?.[0];
+          const rawLabel = cat?.categoryName === 'Left' || cat?.categoryName === 'Right'
+            ? cat.categoryName
+            : 'Unknown';
+          return {
+            landmarks: landmarks.map((p) => ({ x: p.x, y: p.y, z: p.z })),
+            handedness: rawLabel as 'Left' | 'Right' | 'Unknown',
+            confidence: Number((cat?.score ?? 0.5).toFixed(2)),
+          };
+        });
+
+        const processed = this.handService.processHands(
+          rawHands,
+          nowMs,
+          mirror,
+          modules.gestureRecognition,
+        );
+        hands = processed.hands;
+        if (processed.entered) {
+          frameEvents.push({
+            id: `chg-hi-${ts}`,
+            kind: 'hand_entered',
+            summary: 'Hand entered frame',
+            severity: 0.35,
+            timestampIso: new Date().toISOString(),
+          });
+        }
+        if (processed.exited) {
+          frameEvents.push({
+            id: `chg-ho-${ts}`,
+            kind: 'hand_left',
+            summary: 'Hand left frame',
+            severity: 0.25,
+            timestampIso: new Date().toISOString(),
+          });
+        }
+        if (processed.gestureEvent) {
+          latestGesture = processed.gestureEvent;
+          this.lastGestureName = processed.gestureEvent.gesture;
+          this.gesturePulse = 1;
+          for (const cb of this.gestureListeners) {
+            cb(processed.gestureEvent);
+          }
+        }
+        this.sphereSignal = {
+          ...this.sphereSignal,
+          handCount: hands.length,
+          handCenter: hands[0]?.center ?? null,
+          gesturePulse: this.gesturePulse,
+          lastGesture: this.lastGestureName,
+        };
+      } catch (err) {
+        this.loadingModules.delete('handTracking');
+        this.moduleErrors.handTracking =
+          err instanceof Error ? err.message : 'Hand tracking failed to load.';
       }
     }
 
@@ -963,9 +911,7 @@ class VisionOrchestratorImpl {
     let fps = this.snapshot.telemetry.fps;
     if (windowElapsed >= 1000) {
       fps = Math.round((this.framesInWindow * 1000) / windowElapsed);
-      this.handFps = Math.round((this.handFramesInWindow * 1000) / windowElapsed);
       this.framesInWindow = 0;
-      this.handFramesInWindow = 0;
       this.lastFpsWindowStart = nowMs;
     }
 
@@ -975,7 +921,6 @@ class VisionOrchestratorImpl {
       disappearedObjects,
       hands,
       latestGesture,
-      spatialManipulation,
       faces,
       poses,
       codes,
@@ -985,10 +930,6 @@ class VisionOrchestratorImpl {
       recentChanges: this.recentChanges,
       telemetry: {
         fps,
-        handFps: this.handFps,
-        avgLuminance: this.avgLuminance,
-        lightingWarning: this.lightingWarning,
-        wasmSource: mediaPipeLoader.getWasmSource(),
         lastFrameProcessMs: elapsedMs,
         delegateUsed: mediaPipeLoader.getDelegateUsed(),
         resolutionActual: this.cameraManager.getActualResolutionLabel(),

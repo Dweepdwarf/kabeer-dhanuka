@@ -292,7 +292,7 @@ export function getEmotionalVoiceModulation(params: {
   baseVolume: number;
   enabled: boolean;
 }): EmotionalVoiceModulation {
-  const safeRate = Math.min(1.7, Math.max(0.7, params.baseRate || 1.2));
+  const safeRate = Math.min(1.7, Math.max(0.7, params.baseRate || 1.15));
   const safeVolume = Math.min(1.0, Math.max(0.0, params.baseVolume ?? 0.9));
   const sphereExpression = params.sphereExpression ?? params.jarvisResponseIntention;
   const preset = EMOTIONAL_VOICE_PRESETS[params.jarvisResponseIntention] ?? EMOTIONAL_VOICE_PRESETS.neutral;
@@ -340,9 +340,9 @@ export function detectWakeWord(transcript: string, wakeWord = 'jarvis'): WakeWor
   const normalizedWake = wakeWord.trim().toLowerCase() || 'jarvis';
   const escaped = normalizedWake.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
-  // Match English greetings + wake word (allow minor STT variations like "jarviss", "jarves")
+  // Match English greetings + wake word (supports both Vision and Jarvis)
   const englishPattern = new RegExp(
-    `(?:^|\\b)(?:hey|ok|okay|hi|hello|yo)?\\s*(?:${escaped}|jarves|jarviss|jarvish)[,!?.:;\\s-]*([\\s\\S]*)$`,
+    `(?:^|\\b)(?:hey|ok|okay|hi|hello|yo)?\\s*(?:${escaped}|vision|jarves|jarviss|jarvish)[,!?.:;\\s-]*([\\s\\S]*)$`,
     'i',
   );
 
@@ -371,6 +371,9 @@ export function detectWakeWord(transcript: string, wakeWord = 'jarvis'): WakeWor
 }
 
 export const DEFAULT_SLEEP_COMMANDS = [
+  'goodbye vision',
+  'bye vision',
+  'sleep vision',
   'goodbye jarvis',
   'go to sleep',
   'bye jarvis',
@@ -431,7 +434,7 @@ export function detectSleepCommand(
 
   // Handle concise standalone greetings/sleep words (avoids matching "explain sleep cycles")
   if (
-    /^(?:goodbye|bye|good night|sleep|sleep now|sleep mode|jarvis sleep|return to standby|back to standby|so jao|chup ho jao)(?:\s+(?:jarvis|now|please|for now))?$/i.test(
+    /^(?:goodbye|bye|good night|sleep|sleep now|sleep mode|vision sleep|jarvis sleep|return to standby|back to standby|so jao|chup ho jao)(?:\s+(?:vision|jarvis|now|please|for now))?$/i.test(
       clean,
     )
   ) {
@@ -512,7 +515,7 @@ export function resolveMicPrivacyState(params: {
     return {
       state: 'conversation-active',
       label: 'Conversation active',
-      detail: 'Full voice interaction is open. Say "Goodbye Jarvis" or "Go to sleep" to return to standby.',
+      detail: 'Full voice interaction is open. Say "Goodbye Vision" or "Go to sleep" to return to standby.',
       tone: 'emerald',
     };
   }
@@ -521,7 +524,7 @@ export function resolveMicPrivacyState(params: {
     return {
       state: 'wake-standby',
       label: 'Wake-word standby',
-      detail: 'Listening locally in this open tab only for "Jarvis". Standby audio is never sent to OpenRouter or saved.',
+      detail: 'Listening locally in this open tab only for "Vision". Standby audio is never sent to OpenRouter or saved.',
       tone: 'violet',
     };
   }
@@ -865,7 +868,7 @@ export function buildVoiceSystemGuidance(params: {
   return [
     'Voice Identity & Delivery: You have one consistent deep, mature, composed male voice identity with a subtle British-influenced English cadence and clear Indian English / natural Hindi pronunciation.',
     'Do not claim to have human feelings or switch personas. Keep spoken answers natural, concise, and conversational—avoid markdown bullets, symbols, or robotic confirmations.',
-    'When woken solely by the name "Jarvis", reply briefly with "Yes?" and wait for the user’s request.',
+    'When woken solely by the name "Vision", reply briefly with "Yes?" and wait for the user’s request.',
     langLine,
     `Current vocal delivery nuance: ${params.voiceDeliveryStyle}`,
   ].join(' ');

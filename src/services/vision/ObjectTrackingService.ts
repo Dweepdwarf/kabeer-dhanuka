@@ -235,28 +235,15 @@ export function answerLocalObjectQuestion(
     return `I detect ${hits.length} ${hits.length === 1 ? rawTarget : `${rawTarget}s`} locally (lowest confidence ${minConf}%).`;
   }
 
-  // "Where is my X" / "Where did I put my X" / "Find my X"
-  const whereMatch = q.match(/(?:where (?:is|are|did i put)|find|locate)\s+(?:my |the |a )?([a-z ]+?)(?:\?|$)/);
+  // "Where is my X"
+  const whereMatch = q.match(/where (?:is|are) (?:my |the |a )?([a-z ]+?)(?:\?|$)/);
   if (whereMatch) {
     const target = whereMatch[1].trim().replace(/s$/, '');
-    const alias = target === 'phone' ? 'cell phone' : target === 'mug' ? 'cup' : target;
-    const found = objects.find((o) => {
-      const label = o.label.toLowerCase();
-      return label.includes(target) || label.includes(alias);
-    });
+    const found = objects.find((o) => o.label.toLowerCase().includes(target));
     if (!found) {
       return `I cannot locate a "${target}" right now from local detection. Try showing it clearly or running a cloud frame snapshot.`;
     }
     return `A ${found.label} appears in the ${found.positionLabel} area (${Math.round(found.confidence * 100)}% confidence, ${found.movementState ?? 'detected'}).`;
-  }
-
-  // "Identify this" / "What am I holding"
-  if (/\b(identify this|what is this|what am i holding)\b/.test(q)) {
-    const foreground = [...objects].sort((a, b) => b.relativeSize - a.relativeSize);
-    const primary = foreground.find((o) => o.label.toLowerCase() !== 'person') ?? foreground[0];
-    if (primary) {
-      return `The most prominent visible object is a ${primary.label} at ${primary.positionLabel} (${Math.round(primary.confidence * 100)}% confidence). For finer detail or exact brand/text, I can analyse a snapshot with Vision Brain.`;
-    }
   }
 
   // "Which object is moving"

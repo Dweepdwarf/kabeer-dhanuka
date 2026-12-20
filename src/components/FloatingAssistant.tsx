@@ -83,7 +83,7 @@ export const FloatingAssistant: React.FC<FloatingAssistantProps> = ({
               ? 'cursor-grabbing'
               : 'cursor-grab'
         }`}
-        aria-label="Draggable compact JARVIS sphere"
+        aria-label="Draggable compact VISION sphere"
       >
         <AtomicSphere
           emotion={emotion}

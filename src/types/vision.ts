@@ -98,57 +98,20 @@ export type HandGestureName =
   | 'None'
   | 'Open palm'
   | 'Closed fist'
-  | 'Pointing'
-  | 'Raised index finger'
   | 'Thumbs up'
   | 'Thumbs down'
-  | 'Pinch'
-  | 'Release pinch'
-  | 'Double pinch'
-  | 'Point and pinch'
+  | 'Pointing'
   | 'Peace sign'
   | 'Three-finger gesture'
   | 'Four-finger gesture'
+  | 'Pinch'
+  | 'Raised index finger'
+  | 'Raised little finger'
   | 'OK sign'
   | 'Stop gesture'
   | 'Hand waving'
-  | 'Swipe left'
-  | 'Swipe right'
-  | 'Swipe up'
-  | 'Swipe down'
-  | 'Two-finger swipe left'
-  | 'Two-finger swipe right'
   | 'Two-hand open palms'
-  | 'Two-hand spread'
-  | 'Two-hand close'
-  | 'Two-hand pinch scale'
-  | 'Two-hand rotation'
-  | 'Hand rotation'
-  | 'Hand raise'
-  | 'Circular hand movement'
-  | 'Raised little finger';
-
-export interface SpatialManipulationState {
-  handCount: number;
-  pointerX: number; // smoothed normalized 0..1 (index tip or palm center)
-  pointerY: number;
-  palmCenterX: number;
-  palmCenterY: number;
-  isPinching: boolean;
-  isDoublePinch: boolean;
-  pinchReleased: boolean;
-  isDrawingPose: boolean; // raised index / pointing
-  isOpenPalm: boolean;
-  isClosedFist: boolean;
-  isTwoFinger: boolean;
-  twoHandDistance: number | null;
-  twoHandScaleDelta: number; // multiplier around 1.0
-  twoHandRotationDeltaDeg: number; // angle delta between two wrists/palms
-  rotationDeltaDeg: number;
-  dragDeltaX: number;
-  dragDeltaY: number;
-  handedness: 'Left' | 'Right' | 'Both' | 'Unknown';
-}
+  | 'Two-hand spread';
 
 export interface TrackedHand {
   index: number;
@@ -157,9 +120,6 @@ export interface TrackedHand {
   landmarks: NormalizedPoint[]; // 21 landmarks
   bbox: BoundingBox;
   center: { x: number; y: number };
-  indexTip?: { x: number; y: number };
-  thumbTip?: { x: number; y: number };
-  isPinching?: boolean;
   palmOrientation: 'facing-camera' | 'away' | 'sideways' | 'unknown';
   palmRotationDeg: number;
   pinchDistance: number; // normalized 0..1
@@ -177,9 +137,6 @@ export interface GestureEvent {
   handedness: 'Left' | 'Right' | 'Both' | 'Unknown';
   confidence: number;
   durationMs: number;
-  swipeDirection?: 'left' | 'right' | 'up' | 'down';
-  scaleDelta?: number;
-  rotationDeltaDeg?: number;
   timestampIso: string;
 }
 
@@ -323,24 +280,10 @@ export interface VisionSettings {
   periodicCloudIntervalSec: number; // 5..60
   sphereReactionsEnabled: boolean;
   gestureActionsEnabled: boolean;
-  gestureSensitivity: number; // 0.5..1.5
-  gestureCooldownMs: number; // 200..1500
-  gestureConfidenceMin: number; // 0.5..0.95
-  gestureCalibrationScale: number; // 0.7..1.4 hand-size calibration multiplier
-  disabledGestures: HandGestureName[];
-  airDrawingEnabled: boolean;
-  hologramControlsEnabled: boolean;
-  youtubeGesturesEnabled: boolean;
-  globalGestureControlEnabled: boolean;
-  performanceMode: 'auto' | 'balanced' | 'performance';
 }
 
 export interface VisionRuntimeTelemetry {
   fps: number;
-  handFps: number;
-  avgLuminance: number; // 0..255
-  lightingWarning: string | null;
-  wasmSource: 'local' | 'cdn' | 'none';
   lastFrameProcessMs: number;
   delegateUsed: 'GPU' | 'CPU' | 'N/A';
   resolutionActual: string;
@@ -358,7 +301,6 @@ export interface VisionFrameSnapshot {
   disappearedObjects: DetectedObject[];
   hands: TrackedHand[];
   latestGesture: GestureEvent | null;
-  spatialManipulation: SpatialManipulationState | null;
   faces: TrackedFace[];
   poses: TrackedPose[];
   codes: DecodedCode[];
@@ -424,14 +366,4 @@ export const DEFAULT_VISION_SETTINGS: VisionSettings = {
   periodicCloudIntervalSec: 15,
   sphereReactionsEnabled: true,
   gestureActionsEnabled: false,
-  gestureSensitivity: 1.0,
-  gestureCooldownMs: 420,
-  gestureConfidenceMin: 0.7,
-  gestureCalibrationScale: 1.0,
-  disabledGestures: [],
-  airDrawingEnabled: false,
-  hologramControlsEnabled: true,
-  youtubeGesturesEnabled: false,
-  globalGestureControlEnabled: false,
-  performanceMode: 'auto',
 };

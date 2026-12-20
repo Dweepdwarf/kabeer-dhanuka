@@ -7,7 +7,6 @@ import {
   Cpu,
   Eye,
   Home,
-  LayoutGrid,
   LogIn,
   LogOut,
   Menu,
@@ -29,33 +28,7 @@ import { IntelligencePanel } from './components/IntelligencePanel';
 import { MemoryPanel } from './components/MemoryPanel';
 import { SettingsPanel, type SettingsTab } from './components/SettingsPanel';
 import { SetupWizard } from './components/SetupWizard';
-import { WorkspaceHubPanel } from './components/WorkspaceHubPanel';
 import { LiveVisionPanel } from './components/vision/LiveVisionPanel';
-import {
-  HologramViewport,
-  type HologramControlState,
-} from './components/spatial/HologramViewport';
-import { AirDrawingCanvas } from './components/spatial/AirDrawingCanvas';
-import {
-  HOLOGRAM_PRESETS,
-  matchHologramPreset,
-  type HologramPresetId,
-} from './services/spatial/hologramModels';
-import {
-  connectLastTwoShapes,
-  convertAllFreehandToDigital,
-  createFlowchartTemplate,
-  createGraphTemplate,
-  createMindMapTemplate,
-  createScientificDiagramTemplate,
-  createShapeElement,
-  exportDiagramToSvg,
-  type DiagramElement,
-} from './services/spatial/diagramEngine';
-import {
-  executeLocalMediaAction,
-  resolveGestureAction,
-} from './services/spatial/gestureActionController';
 import { visionOrchestrator, type VisionState } from './services/vision/VisionOrchestrator';
 import { getEmotionProfile } from './controllers/EmotionController';
 import {
@@ -72,6 +45,7 @@ import {
   executeMultiBrainCollaboration,
 } from './services/multiBrainClient';
 import { interpretVoiceControlCommand } from './services/multiBrain/voiceCommandInterpreter';
+import { saveLastBrainInfo, streamChatV2 } from './services/phase1Client';
 import {
   markVoiceBackendRouted,
   markVoiceFirstToken,
@@ -124,14 +98,6 @@ const NAV_ITEMS: Array<{
   icon: React.ComponentType<{ className?: string }>;
 }> = [
   { key: 'home', label: 'Home', icon: Home },
-  { key: 'vision', label: 'Vision', icon: Eye },
-  { key: 'creative', label: 'Creative Studio', icon: Clapperboard },
-  { key: 'workspace', label: 'Workspace', icon: LayoutGrid },
-  { key: 'conversations', label: 'Conversations', icon: MessageSquare },
-  { key: 'memory', label: 'Memory', icon: Brain },
-  { key: 'agents', label: 'Agents', icon: Bot },
-  { key: 'intelligence', label: 'Intelligence', icon: Cpu },
-  { key: 'activity', label: 'Activity', icon: Activity },
   { key: 'settings', label: 'Settings', icon: Settings },
 ];
 
@@ -193,6 +159,11 @@ export default function App() {
   const [isOnline, setIsOnline] = useState<boolean>(() =>
     typeof navigator !== 'undefined' ? navigator.onLine : true,
   );
+  const [egressStatus, setEgressStatus] = useState<{
+    leavingDevice: boolean;
+    privacyLevel: string;
+    offline: boolean;
+  }>({ leavingDevice: false, privacyLevel: 'public', offline: false });
   const [isGenerating, setIsGenerating] = useState(false);
   const [chatError, setChatError] = useState<string | null>(null);
 
@@ -219,51 +190,7 @@ export default function App() {
     'reasoning' | 'research' | 'creative' | 'vision' | 'collaboration' | null
   >(null);
 
-  const [hologramOpen, setHologramOpen] = useState(false);
-  const [hologramControl, setHologramControl] = useState<HologramControlState>({
-    preset: 'atom',
-    selectedPart: null,
-    hiddenParts: [],
-    interactionMode: 'rotate',
-    exploded: false,
-    zoom: 1,
-    rotYOffset: 0,
-    rotXOffset: 0,
-    paused: false,
-  });
-  const [airDrawingOpen, setAirDrawingOpen] = useState(false);
-  const [diagramElements, setDiagramElements] = useState<DiagramElement[]>([]);
-
-  const pipVideoRef = useRef<HTMLVideoElement | null>(null);
   useEffect(() => visionOrchestrator.subscribe(setVisionState), []);
-  useEffect(() => {
-    const el = pipVideoRef.current;
-    if (section === 'vision' || !el) return;
-    if (visionState.primaryStream) {
-      el.muted = true;
-      el.playsInline = true;
-      if (el.srcObject !== visionState.primaryStream) {
-        el.srcObject = visionState.primaryStream;
-      }
-      visionOrchestrator.attachVideoElement(el);
-      void el.play().catch(() => {});
-    } else {
-      el.srcObject = null;
-      visionOrchestrator.detachVideoElement(el);
-    }
-    return () => {
-      el.srcObject = null;
-      visionOrchestrator.detachVideoElement(el);
-    };
-  }, [section, visionState.primaryStream, visionState.status]);
-  useEffect(() => {
-    return visionOrchestrator.onGesture((evt) => {
-      const st = visionOrchestrator.getState();
-      const dispatch = resolveGestureAction(evt, st.settings);
-      if (!dispatch.handled || !dispatch.action) return;
-      executeLocalMediaAction(dispatch.action);
-    });
-  }, []);
 
   const threadsRef = useRef<ConversationThread[]>(threads);
   const activeThreadIdRef = useRef<string>(activeThreadId);
@@ -331,15 +258,42 @@ export default function App() {
     return () => unsubscribe();
   }, [loadMemories]);
 
-  // Track network online/offline status for minimal Home HUD
+  // Track network online/offline status & auto-switch backend offline mode
   useEffect(() => {
-    const onOnline = () => setIsOnline(true);
-    const onOffline = () => setIsOnline(false);
+    const syncNetwork = (online: boolean) => {
+      setIsOnline(online);
+      void fetch('/api/v2/offline/mode', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ networkOnline: online, source: 'auto_network' }),
+      }).catch(() => {});
+    };
+    const onOnline = () => syncNetwork(true);
+    const onOffline = () => syncNetwork(false);
     window.addEventListener('online', onOnline);
     window.addEventListener('offline', onOffline);
+
+    const pollPrivacy = () => {
+      void fetch('/api/v2/privacy/status')
+        .then((r) => (r.ok ? r.json() : null))
+        .then((d) => {
+          if (d?.ok) {
+            setEgressStatus({
+              leavingDevice: Boolean(d.egress?.leavingDevice),
+              privacyLevel: String(d.egress?.privacyLevel ?? 'public'),
+              offline: Boolean(d.offline?.effectiveOffline),
+            });
+          }
+        })
+        .catch(() => {});
+    };
+    pollPrivacy();
+    const timer = window.setInterval(pollPrivacy, 6000);
+
     return () => {
       window.removeEventListener('online', onOnline);
       window.removeEventListener('offline', onOffline);
+      window.clearInterval(timer);
     };
   }, []);
 
@@ -389,9 +343,18 @@ export default function App() {
     };
   }, [refreshOpenRouterStatus]);
 
-  // Escape exits compact floating mode
+  // Escape exits compact floating mode; Ctrl+Shift+Escape triggers global kill switch
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      if (e.ctrlKey && e.shiftKey && e.key === 'Escape') {
+        e.preventDefault();
+        void fetch('/api/v2/pc/kill-switch/engage', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ source: 'hotkey', reason: 'Ctrl+Shift+Escape pressed' }),
+        }).catch(() => {});
+        return;
+      }
       if (e.key === 'Escape' && floatingMode) {
         setFloatingMode(false);
       }
@@ -708,7 +671,7 @@ export default function App() {
   const sendMessageCore = useCallback(
     async (
       rawText: string,
-      options?: { viaVoice?: boolean; language?: string; keepVoiceActive?: boolean; visualContext?: string },
+      options?: { viaVoice?: boolean; language?: string; keepVoiceActive?: boolean },
     ): Promise<{ reply: string; userEmotion: EmotionKey; jarvisEmotion: EmotionKey } | null> => {
       const text = rawText.trim();
       if (!text || isGeneratingRef.current) return null;
@@ -726,11 +689,11 @@ export default function App() {
         setSphereState('sleeping');
         setVoiceCaption(
           canStandby
-            ? 'Sleeping · Listening locally for "Jarvis".'
+            ? 'Sleeping · Listening locally for "Vision".'
             : 'Sleeping · Say wake word or tap mic to resume.',
         );
         const sleepReply = canStandby
-          ? 'Going to sleep. Say "Jarvis" whenever you need me.'
+          ? 'Going to sleep. Say "Vision" whenever you need me.'
           : 'Going to sleep.';
         const nowTime = formatTimeShort();
         const targetId = activeThreadIdRef.current;
@@ -797,213 +760,17 @@ export default function App() {
           setActiveBrainCue(null);
           void cancelMultiBrainTask();
         } else if (action.type === 'navigate') {
-          setSection(action.section);
+          setSection(action.section === 'settings' ? 'settings' : 'home');
         } else if (action.type === 'open_settings_tab') {
           setSettingsInitialTab(action.tab as SettingsTab);
           setSection('settings');
         } else if (action.type === 'stop_speaking') {
           voiceOrchestrator.stopSpeaking();
           setSphereState('idle');
-        } else if (action.type === 'take_screenshot') {
-          if (visionOrchestrator.getState().status !== 'active') {
-            voiceUiCmd.reply = 'The camera is not active yet. Say "turn on the camera" first.';
-          } else {
-            setSection('vision');
-          }
-        } else if (action.type === 'open_vision') {
-          setSection('vision');
-        } else if (action.type === 'start_camera') {
-          const started = await visionOrchestrator.startCamera();
-          const st = visionOrchestrator.getState();
-          voiceUiCmd.reply = started
-            ? 'Camera is live. Ask me what I can see or to read text anytime.'
-            : st.error ||
-              'I could not access your camera. Please check browser camera permission or ensure no other app is using it.';
+        } else if (action.type === 'take_screenshot' || action.type === 'open_vision' || action.type === 'analyze_camera' || action.type === 'start_camera') {
+          setSection('home');
         } else if (action.type === 'stop_camera') {
           visionOrchestrator.stopAll();
-        } else if (action.type === 'analyze_camera') {
-          const st = visionOrchestrator.getState();
-          if (st.status !== 'active') {
-            voiceUiCmd.reply =
-              'Your camera is currently off. Say "turn on the camera" and I will inspect the scene for you.';
-          } else {
-            const wantsOcr = /\bread\b.*\btext\b|\bocr\b/i.test(text);
-            let verifiedVisualContext = '';
-            try {
-              setLiveTaskStatus({ stage: 'Understanding', brainName: 'Vision Brain' });
-              if (wantsOcr) {
-                const ocr = await visionOrchestrator.runOcrSnapshot();
-                if (ocr?.text?.trim()) {
-                  verifiedVisualContext += `Detected OCR text: "${ocr.text.trim().slice(0, 1200)}"\n`;
-                }
-              }
-              const analysis = await visionOrchestrator.analyzeCurrentFrameWithCloud(action.prompt);
-              if (analysis?.ok && analysis.text) {
-                verifiedVisualContext += `Live camera frame analysis (${analysis.model || 'vision model'}): ${analysis.text.trim()}`;
-              } else if (!analysis && !verifiedVisualContext) {
-                voiceUiCmd.reply =
-                  visionOrchestrator.getState().cloudError ||
-                  'Unable to analyze the current camera frame right now.';
-              }
-            } catch (err) {
-              if (!verifiedVisualContext) {
-                voiceUiCmd.reply =
-                  err instanceof Error
-                    ? err.message
-                    : 'Unable to analyze the current camera frame right now.';
-              }
-            }
-            if (verifiedVisualContext.trim()) {
-              // Hand verified visual observation directly to the unified primary JARVIS brain
-              return await sendMessageCore(text, {
-                ...options,
-                visualContext: verifiedVisualContext.trim().slice(0, 2200),
-              });
-            }
-            // Fall through to honest local reply if vision couldn't capture or analyze
-          }
-        } else if (action.type === 'open_hologram') {
-          if (action.askWhatToVisualize) {
-            setHologramOpen(true);
-            voiceUiCmd.reply =
-              'Hologram workspace is open. What would you like me to visualise — an atom, solar system, human skeleton, heart, brain, neural network, or 3D diagram?';
-          } else {
-            const matchedPreset =
-              matchHologramPreset(action.preset ?? text) ?? hologramControl.preset ?? 'atom';
-            setHologramControl((prev) => ({
-              ...prev,
-              preset: matchedPreset,
-              selectedPart: null,
-              hiddenParts: [],
-              exploded: false,
-              paused: false,
-            }));
-            setHologramOpen(true);
-            const meta = HOLOGRAM_PRESETS.find((p) => p.id === matchedPreset);
-            voiceUiCmd.reply = `Opened the interactive ${meta?.label ?? '3D'} hologram on screen. Drag or pinch to rotate, toggle Move to grab, or say "explode it".`;
-          }
-        } else if (action.type === 'control_hologram') {
-          if (action.op === 'explode') {
-            setHologramOpen(true);
-            setHologramControl((prev) => ({ ...prev, exploded: true }));
-          } else if (action.op === 'reassemble') {
-            setHologramControl((prev) => ({ ...prev, exploded: false }));
-          } else if (action.op === 'zoom_in') {
-            setHologramControl((prev) => ({ ...prev, zoom: Number(Math.min(2.2, prev.zoom + 0.25).toFixed(2)) }));
-          } else if (action.op === 'zoom_out') {
-            setHologramControl((prev) => ({ ...prev, zoom: Number(Math.max(0.5, prev.zoom - 0.25).toFixed(2)) }));
-          } else if (action.op === 'rotate_left') {
-            setHologramControl((prev) => ({ ...prev, rotYOffset: -0.7 }));
-          } else if (action.op === 'rotate_right') {
-            setHologramControl((prev) => ({ ...prev, rotYOffset: 0.7 }));
-          } else if (action.op === 'reset') {
-            setHologramControl((prev) => ({
-              ...prev,
-              zoom: 1,
-              exploded: false,
-              selectedPart: null,
-              hiddenParts: [],
-              paused: false,
-            }));
-          } else if (action.op === 'show_all_parts') {
-            setHologramControl((prev) => ({ ...prev, hiddenParts: [] }));
-          } else if (action.op === 'hide_part' && action.part) {
-            const targetPart =
-              action.part === '__selected__' ? hologramControl.selectedPart : action.part;
-            if (targetPart) {
-              setHologramControl((prev) => ({
-                ...prev,
-                hiddenParts: prev.hiddenParts.includes(targetPart)
-                  ? prev.hiddenParts
-                  : [...prev.hiddenParts, targetPart],
-              }));
-            } else {
-              voiceUiCmd.reply = 'Select a hologram part first or say the part name (for example, "hide ribcage").';
-            }
-          } else if (action.op === 'highlight' && action.part) {
-            const [impliedPreset, partId] = action.part.split(':');
-            setHologramOpen(true);
-            setHologramControl((prev) => ({
-              ...prev,
-              preset: (impliedPreset as HologramPresetId) || prev.preset,
-              selectedPart: partId || null,
-            }));
-          }
-        } else if (action.type === 'close_hologram') {
-          setHologramOpen(false);
-        } else if (action.type === 'start_air_drawing') {
-          setAirDrawingOpen(true);
-          visionOrchestrator.updateSettings({ airDrawingEnabled: true });
-        } else if (action.type === 'stop_air_drawing') {
-          setAirDrawingOpen(false);
-        } else if (action.type === 'diagram_action') {
-          setAirDrawingOpen(true);
-          if (action.op === 'add_circle') {
-            setDiagramElements((prev) => [...prev, createShapeElement('circle')]);
-          } else if (action.op === 'add_rectangle') {
-            setDiagramElements((prev) => [...prev, createShapeElement('rectangle', { text: 'Block' })]);
-          } else if (action.op === 'add_arrow') {
-            setDiagramElements((prev) => [...prev, createShapeElement('arrow')]);
-          } else if (action.op === 'create_flowchart') {
-            setDiagramElements(createFlowchartTemplate());
-          } else if (action.op === 'create_mindmap') {
-            setDiagramElements(createMindMapTemplate());
-          } else if (action.op === 'create_graph') {
-            setDiagramElements(createGraphTemplate());
-          } else if (action.op === 'create_scientific') {
-            setDiagramElements(createScientificDiagramTemplate());
-          } else if (action.op === 'connect_last_two') {
-            const conn = connectLastTwoShapes(diagramElements);
-            if (conn.connected) {
-              setDiagramElements(conn.elements);
-            } else {
-              voiceUiCmd.reply = 'Add at least two shapes to the board before connecting them.';
-            }
-          } else if (action.op === 'undo') {
-            setDiagramElements((prev) => prev.slice(0, -1));
-          } else if (action.op === 'clear') {
-            setDiagramElements([]);
-          } else if (action.op === 'convert') {
-            const { elements: converted, convertedCount } = convertAllFreehandToDigital(diagramElements);
-            setDiagramElements(converted);
-            voiceUiCmd.reply =
-              convertedCount > 0
-                ? `Converted ${convertedCount} freehand stroke${convertedCount === 1 ? '' : 's'} into clean digital shapes.`
-                : 'No freehand strokes matched a clean line, circle, or rectangle yet.';
-          } else if (action.op === 'save') {
-            const svg = exportDiagramToSvg(diagramElements);
-            const blob = new Blob([svg], { type: 'image/svg+xml' });
-            const url = URL.createObjectURL(blob);
-            const a = document.createElement('a');
-            a.href = url;
-            a.download = 'jarvis-diagram.svg';
-            a.click();
-            URL.revokeObjectURL(url);
-          }
-        } else if (action.type === 'find_object') {
-          const st = visionOrchestrator.getState();
-          if (st.status !== 'active') {
-            voiceUiCmd.reply =
-              'Your camera is currently off. Say "turn on the camera" first so I can look for objects locally.';
-          } else {
-            const answer = visionOrchestrator.answerLocalQuestion(action.query);
-            voiceUiCmd.reply =
-              answer ||
-              'I do not see that object in the current local detections. Hold it clearly in frame or ask me to analyze a snapshot.';
-          }
-        } else if (action.type === 'media_control') {
-          const mapped =
-            action.op === 'toggle_play'
-              ? { type: 'media_toggle_play' as const, label: 'Toggle play / pause' }
-              : action.op === 'seek_forward'
-                ? { type: 'media_seek' as const, seconds: 10, label: 'Seek forward 10s' }
-                : action.op === 'seek_back'
-                  ? { type: 'media_seek' as const, seconds: -10, label: 'Seek back 10s' }
-                  : action.op === 'volume_up'
-                    ? { type: 'media_volume' as const, deltaPercent: 10, label: 'Volume +10%' }
-                    : { type: 'media_volume' as const, deltaPercent: -10, label: 'Volume -10%' };
-          const res = executeLocalMediaAction(mapped);
-          voiceUiCmd.reply = res.message;
         } else if (action.type === 'open_settings_models') {
           setSettingsInitialTab('models');
           setSection('settings');
@@ -1092,7 +859,7 @@ export default function App() {
       setChatError(null);
       setIsGenerating(true);
       isGeneratingRef.current = true;
-      setLiveTaskStatus({ stage: 'Understanding' });
+      setLiveTaskStatus({ stage: 'Understanding request' });
       setActiveBrainCue('reasoning');
 
       const requestId = ++requestIdRef.current;
@@ -1142,10 +909,9 @@ export default function App() {
       }
 
       setSphereState('thinking');
-      setVoiceCaption(options?.viaVoice ? 'Thinking…' : 'Thinking · Streaming response…');
+      setVoiceCaption('Thinking · Generating response via OpenRouter…');
 
-      // ALWAYS stream (including voice turns!) so first sentence plays immediately
-      const draftAssistantId = createId('msg');
+      const draftAssistantId = !options?.viaVoice ? createId('msg') : null;
       let streamedText = '';
 
       try {
@@ -1169,6 +935,125 @@ export default function App() {
           emotion: emotionRef.current,
         };
 
+        // Phase 1 V2 fast-path + multi-brain SSE stream for Home text queries
+        if (!options?.viaVoice && draftAssistantId) {
+          let v2RouteBrain = 'fast_chat';
+          let v2RouteTask = 'chat';
+          let v2RouteMs = 0;
+
+          const v2Res = await streamChatV2(
+            {
+              message: text,
+              history: history.slice(-8),
+              signal: controller.signal,
+            },
+            {
+              onRoute: (meta) => {
+                if (requestId !== requestIdRef.current) return;
+                v2RouteBrain = meta.brain;
+                v2RouteTask = meta.task;
+                v2RouteMs = meta.routeMs;
+                // Keep brain name strictly out of the Home UI (shown in Settings only)
+                setLiveTaskStatus({ stage: meta.fastPath ? 'Fast path' : 'Responding' });
+                setActiveBrainCue(null);
+
+                if (meta.action) {
+                  if (meta.action.type === 'sphere_color' && meta.action.colors?.length) {
+                    applySphereCommand(
+                      meta.action.isGradient
+                        ? `gradient ${meta.action.colors.join(' ')}`
+                        : `color ${meta.action.colors[0]}`,
+                    );
+                  } else if (meta.action.type === 'sphere_reset') {
+                    applySphereCommand('reset to original obsidian violet');
+                  } else if (meta.action.type === 'sphere_state' && meta.action.state) {
+                    if (meta.action.state === 'offline') setSphereState('sleeping');
+                    else if (meta.action.state === 'idle') setSphereState('idle');
+                    else if (meta.action.state === 'error') setSphereState('error');
+                  } else if (meta.action.type === 'sphere_zoom') {
+                    window.dispatchEvent(
+                      new CustomEvent('jarvis:sphere-zoom', {
+                        detail: { direction: meta.action.direction, amount: meta.action.amount ?? 0.22 },
+                      }),
+                    );
+                  }
+                }
+              },
+              onToken: (delta) => {
+                if (requestId !== requestIdRef.current) return;
+                streamedText += delta;
+                setLastAssistantReply(streamedText);
+                setThreads((prev) =>
+                  prev.map((t) => {
+                    if (t.id !== targetThreadId) return t;
+                    const exists = t.messages.some((m) => m.id === draftAssistantId);
+                    if (!exists) {
+                      return {
+                        ...t,
+                        updatedAt: 'Just now',
+                        preview: streamedText,
+                        messages: [
+                          ...t.messages,
+                          {
+                            id: draftAssistantId,
+                            role: 'assistant' as const,
+                            content: streamedText,
+                            timestamp: formatTimeShort(),
+                            emotion: emotionRef.current,
+                            state: 'thinking' as const,
+                            source: 'openrouter' as const,
+                          },
+                        ],
+                      };
+                    }
+                    return {
+                      ...t,
+                      updatedAt: 'Just now',
+                      preview: streamedText,
+                      messages: t.messages.map((m) =>
+                        m.id === draftAssistantId ? { ...m, content: streamedText } : m,
+                      ),
+                    };
+                  }),
+                );
+              },
+              onDone: (meta) => {
+                saveLastBrainInfo({
+                  brain: meta.brain || v2RouteBrain,
+                  brainName: meta.brainName,
+                  model: meta.model,
+                  task: meta.task || v2RouteTask,
+                  routeMs: meta.routeMs ?? v2RouteMs,
+                  firstTokenMs: meta.firstTokenMs,
+                  totalMs: meta.totalMs,
+                  fastPath: meta.fastPath,
+                  cacheHit: meta.cacheHit,
+                  timestamp: new Date().toISOString(),
+                });
+              },
+            },
+          );
+
+          if (requestId !== requestIdRef.current) return null;
+          setLastAssistantReply(v2Res.text || streamedText);
+          if (!options?.keepVoiceActive) {
+            if (v2Res.doneMeta?.action?.type === 'sphere_state' && v2Res.doneMeta.action.state === 'offline') {
+              setSphereState('sleeping');
+            } else {
+              setSphereState('idle');
+            }
+            setVoiceCaption('');
+          }
+          if (settings.chimeEnabled) {
+            playSubtleChime('reply');
+          }
+          return {
+            reply: v2Res.text || streamedText,
+            userEmotion: 'neutral',
+            jarvisEmotion: emotionRef.current,
+          };
+        }
+
         const requestPayload = {
           prompt: text,
           conversationId: targetThreadId,
@@ -1176,7 +1061,6 @@ export default function App() {
           currentEmotion: emotionRef.current,
           viaVoice: options?.viaVoice === true,
           language: options?.language,
-          visualContext: options?.visualContext,
           clientState,
           signal: controller.signal,
         };
@@ -1186,7 +1070,7 @@ export default function App() {
               onMeta: (meta) => {
                 if (requestId !== requestIdRef.current) return;
                 if (options?.viaVoice) {
-                  markVoiceBackendRouted(meta.model, meta.fastPath);
+                  markVoiceBackendRouted(meta.model);
                 }
                 const involved = meta.involvedBrains?.length ?? 1;
                 const cue =
@@ -1202,29 +1086,24 @@ export default function App() {
                 setActiveBrainCue(cue);
                 setLiveTaskStatus({
                   stage:
-                    meta.thinkingLevel === 0
-                      ? 'Executing'
+                    involved > 1
+                      ? 'Coordinating brains'
                       : meta.primaryBrain === 'research'
-                        ? 'Searching'
-                        : involved > 1
-                          ? 'Thinking'
-                          : meta.fastPath
-                            ? 'Responding'
-                            : 'Thinking',
+                        ? 'Researching'
+                        : meta.primaryBrain === 'writing' || meta.primaryBrain === 'communication'
+                          ? 'Creating'
+                          : 'Analysing',
                   brainName: meta.primaryBrainName || meta.agent,
                   model: meta.model,
                 });
-                if (meta.thinkingLevel === 0) {
-                  setVoiceCaption('Instant reply…');
-                } else if (meta.primaryBrainName) {
-                  setVoiceCaption(`Thinking · ${meta.primaryBrainName}…`);
+                if (meta.primaryBrainName) {
+                  setVoiceCaption(`Thinking · ${meta.primaryBrainName} via OpenRouter…`);
                 } else if (meta.agent && meta.agent !== 'JARVIS Core') {
-                  setVoiceCaption(`Thinking · ${meta.agent}…`);
+                  setVoiceCaption(`Thinking · ${meta.agent} via OpenRouter…`);
                 }
               },
               onFirstToken: (ttftMs, model) => {
                 if (requestId !== requestIdRef.current) return;
-                setLiveTaskStatus((prev) => (prev ? { ...prev, stage: 'Responding' } : { stage: 'Responding' }));
                 if (options?.viaVoice) {
                   markVoiceFirstToken(ttftMs, model);
                 }
@@ -1530,11 +1409,7 @@ export default function App() {
         setWakeStandbyActive(active);
       },
       onInterrupted: () => {
-        abortControllerRef.current?.abort();
-        isGeneratingRef.current = false;
-        setIsGenerating(false);
-        setLiveTaskStatus(null);
-        pushActivity('voice', 'Speech interrupted', 'Cancelled output and returned immediately to listening.');
+        pushActivity('voice', 'Speech interrupted', 'Returned immediately to listening.');
       },
       onSessionStopped: () => {
         setVoiceActive(false);
@@ -1642,7 +1517,7 @@ export default function App() {
     if (cur.wakeWordEnabled && (wakeStandbyActive || voiceOrchestrator.isWakeStandbyActive)) {
       handleUpdateSettings({ wakeWordEnabled: false });
       stopVoiceSession();
-      pushActivity('voice', 'Wake-word standby disabled', 'Stopped listening for "Jarvis".');
+      pushActivity('voice', 'Wake-word standby disabled', 'Stopped listening for "Vision".');
       return;
     }
 
@@ -1656,7 +1531,7 @@ export default function App() {
     handleUpdateSettings({ wakeWordEnabled: true, listeningMode: 'wake-word' });
 
     if (conversationActive) {
-      pushActivity('voice', 'Wake-word standby armed', 'Will listen for "Jarvis" when this conversation ends.');
+      pushActivity('voice', 'Wake-word standby armed', 'Will listen for "Vision" when this conversation ends.');
       return;
     }
 
@@ -1664,7 +1539,7 @@ export default function App() {
     const cfg = await buildVoiceConfig();
     cfg.wakeWordEnabled = true;
     cfg.listeningMode = 'wake-word';
-    pushActivity('voice', 'Wake-word standby started', 'Listening locally in this tab for "Jarvis".');
+    pushActivity('voice', 'Wake-word standby started', 'Listening locally in this tab for "Vision".');
     await voiceOrchestrator.startWakeStandby(cfg, buildVoiceCallbacks());
   }, [
     buildVoiceCallbacks,
@@ -1690,7 +1565,7 @@ export default function App() {
         'voice',
         'Conversation mic turned off',
         cur.wakeWordEnabled
-          ? 'Returned to local wake-word standby ("Jarvis").'
+          ? 'Returned to local wake-word standby ("Vision").'
           : 'Microphone released.',
       );
       return;
@@ -1778,7 +1653,7 @@ export default function App() {
           id: createId('msg'),
           role: 'assistant',
           content:
-            "Started a new conversation with JARVIS via OpenRouter. Send a message and I'll keep track of context within this thread.",
+            "Started a new conversation with VISION via OpenRouter. Send a message and I'll keep track of context within this thread.",
           timestamp: formatTimeShort(),
           emotion: settings.defaultEmotion,
           simulatedNote: 'Thread prompt',
@@ -1983,7 +1858,7 @@ export default function App() {
           {!settings.sidebarCollapsed && (
             <div className="min-w-0">
               <div className="text-[15px] font-medium tracking-[0.22em] text-[#F2F2F5]">
-                JARVIS
+                VISION
               </div>
               <div className="mt-0.5 text-[10.5px] text-[#5C5C66]">
                 Autonomous Sphere 2.0
@@ -2034,18 +1909,48 @@ export default function App() {
                 {!settings.sidebarCollapsed && (
                   <span className="flex-1 text-left">{item.label}</span>
                 )}
-                {item.key === 'vision' && visionState.status === 'active' && (
-                  <span
-                    aria-label="Camera active"
-                    className="h-2 w-2 shrink-0 rounded-full bg-emerald-400 animate-pulse"
-                  />
-                )}
               </button>
             );
           })}
         </nav>
 
         <div className="border-t border-white/[0.06] p-2.5 space-y-1">
+          <button
+            type="button"
+            onClick={() => {
+              setSettingsInitialTab('database');
+              setSection('settings');
+            }}
+            title={
+              egressStatus.offline
+                ? 'Offline local mode active'
+                : egressStatus.leavingDevice
+                  ? `Leaving device (${egressStatus.privacyLevel})`
+                  : 'Kept on device'
+            }
+            className={`flex w-full items-center rounded-xl py-1.5 text-[11px] transition-colors hover:bg-white/[0.03] ${
+              settings.sidebarCollapsed ? 'justify-center px-0' : 'gap-2.5 px-3.5'
+            }`}
+          >
+            <span
+              className={`h-2 w-2 shrink-0 rounded-full ${
+                egressStatus.offline
+                  ? 'bg-rose-400'
+                  : egressStatus.leavingDevice
+                    ? 'bg-amber-400'
+                    : 'bg-emerald-400'
+              }`}
+            />
+            {!settings.sidebarCollapsed && (
+              <span className="truncate text-[#8B8B96]">
+                {egressStatus.offline
+                  ? 'Offline · local only'
+                  : egressStatus.leavingDevice
+                    ? `Cloud · ${egressStatus.privacyLevel}`
+                    : 'On-device private'}
+              </span>
+            )}
+          </button>
           {authUser ? (
             <div
               className={`flex items-center rounded-xl py-2 text-[12px] text-[#A1A1AA] ${
@@ -2100,7 +2005,7 @@ export default function App() {
       {/* Mobile Top Bar & Slide Drawer */}
       <div className="md:hidden fixed top-0 left-0 right-0 z-40 flex items-center justify-between border-b border-white/[0.06] bg-[#07070A] px-4 py-3">
         <span className="text-[14px] font-medium tracking-[0.2em] text-[#F2F2F5]">
-          JARVIS
+          VISION
         </span>
         <button
           type="button"
@@ -2181,9 +2086,9 @@ export default function App() {
         </div>
       )}
 
-      {/* Main Content Stage */}
+      {/* Main Content Stage — Home & Settings only */}
       <main className="flex-1 min-w-0 h-full pt-[53px] md:pt-0">
-        {section === 'home' && (
+        {section !== 'settings' && (
           <Dashboard
             emotion={emotion}
             sphereState={sphereState}
@@ -2202,11 +2107,9 @@ export default function App() {
             voiceCaption={voiceCaption}
             openRouterConfigured={openRouterConfigured}
             isOnline={isOnline}
-            visionSignal={
-              visionState.settings.sphereReactionsEnabled ? visionState.sphereSignal : undefined
-            }
-            brainCue={activeBrainCue}
-            liveTaskStatus={liveTaskStatus}
+            visionSignal={undefined}
+            brainCue={null}
+            liveTaskStatus={liveTaskStatus ? { stage: liveTaskStatus.stage } : null}
             onCancelTask={handleCancelActiveTask}
             onSendMessage={handleSendMessage}
             onToggleConversationMic={() => void handleToggleConversationMic()}
@@ -2214,89 +2117,6 @@ export default function App() {
             onToggleMasterMic={handleToggleMasterMic}
             onInterruptSpeech={handleInterruptSpeech}
             onEnterFloatingMode={handleEnterFloatingMode}
-          />
-        )}
-
-        {section === 'vision' && (
-          <LiveVisionPanel
-            onOpenVisionSettings={() => {
-              setSettingsInitialTab('vision');
-              setSection('settings');
-            }}
-            onSaveSummaryToMemory={(summary) => {
-              void handleAddMemory({
-                title: 'Visual observation',
-                content: summary,
-                category: 'reference',
-                sourceLabel: 'Live Vision (user saved)',
-                sourceType: 'explicit',
-              });
-            }}
-          />
-        )}
-
-        {section === 'creative' && <CreativeStudioPanel />}
-
-        {section === 'workspace' && <WorkspaceHubPanel />}
-
-        {section === 'conversations' && (
-          <ChatInterface
-            threads={threads}
-            activeThreadId={activeThreadId}
-            isGenerating={isGenerating}
-            pendingSensitive={pendingSensitive}
-            onApprovePending={handleApprovePending}
-            onDismissPending={handleDismissPending}
-            onSelectThread={(id) => {
-              setChatError(null);
-              setActiveThreadId(id);
-            }}
-            onCreateThread={handleCreateThread}
-            onDeleteThread={handleDeleteThread}
-            onSendMessage={handleSendMessage}
-          />
-        )}
-
-        {section === 'memory' && (
-          <MemoryPanel
-            items={memoryItems}
-            isAuthenticated={Boolean(authUser)}
-            authLoading={authLoading}
-            userEmail={authUser?.email ?? null}
-            loading={memoryLoading}
-            error={memoryError}
-            autoExtraction={autoMemoryExtraction}
-            pendingSensitive={pendingSensitive}
-            onSignIn={handleSignIn}
-            onAddItem={handleAddMemory}
-            onUpdateItem={handleUpdateMemory}
-            onRemoveItem={handleRemoveMemory}
-            onClearAll={handleClearAllMemories}
-            onToggleAutoExtraction={handleToggleAutoExtraction}
-            onApprovePending={handleApprovePending}
-            onDismissPending={handleDismissPending}
-            onRefresh={loadMemories}
-          />
-        )}
-
-        {section === 'agents' && (
-          <AgentPanel
-            agents={INITIAL_AGENTS}
-            onOpenModelSettings={() => {
-              setSettingsInitialTab('models');
-              setSection('settings');
-            }}
-          />
-        )}
-
-        {section === 'intelligence' && (
-          <IntelligencePanel clientState={clientSituationalState} />
-        )}
-
-        {section === 'activity' && (
-          <ActivityPanel
-            events={activity}
-            onClearEvents={() => setActivity([])}
           />
         )}
 
@@ -2325,78 +2145,6 @@ export default function App() {
           />
         )}
       </main>
-
-      {/* Unified Live Camera PiP Preview (keeps camera active inside Chat/Home without forced tab switch) */}
-      {section !== 'vision' && (visionState.status === 'active' || visionState.status === 'requesting' || visionState.status === 'error') && (
-        <div className="fixed right-5 bottom-5 z-40 w-60 overflow-hidden rounded-2xl border border-white/[0.12] bg-[#0B0B0F]/95 shadow-2xl backdrop-blur-xl">
-          <div className="flex items-center justify-between border-b border-white/[0.06] px-3 py-1.5 text-[11px]">
-            <span className="inline-flex items-center gap-1.5 text-[#F2F2F5]">
-              <span
-                className={`h-1.5 w-1.5 rounded-full ${
-                  visionState.status === 'active'
-                    ? 'bg-emerald-400'
-                    : visionState.status === 'error'
-                      ? 'bg-rose-400'
-                      : 'bg-amber-400'
-                }`}
-              />
-              {visionState.status === 'active'
-                ? 'Live Vision'
-                : visionState.status === 'requesting'
-                  ? 'Requesting camera…'
-                  : 'Camera unavailable'}
-            </span>
-            <button
-              type="button"
-              onClick={() => visionOrchestrator.stopAll()}
-              className="text-[10.5px] text-[#8B8B96] hover:text-[#F2F2F5]"
-            >
-              Close
-            </button>
-          </div>
-          <div className="relative aspect-video w-full bg-black">
-            <video
-              ref={pipVideoRef}
-              autoPlay
-              playsInline
-              muted
-              className="h-full w-full object-cover"
-            />
-            {visionState.status === 'error' && (
-              <div className="absolute inset-0 flex items-center justify-center p-3 text-center text-[11px] text-rose-200">
-                {visionState.error || 'Camera access blocked or not found.'}
-              </div>
-            )}
-          </div>
-        </div>
-      )}
-
-      {/* Interactive 3D Hologram Overlay */}
-      {hologramOpen && (
-        <HologramViewport
-          control={hologramControl}
-          spatialManipulation={visionState.snapshot.spatialManipulation}
-          handControlsEnabled={visionState.settings.hologramControlsEnabled}
-          onUpdateControl={(patch) =>
-            setHologramControl((prev) => ({ ...prev, ...patch }))
-          }
-          onClose={() => setHologramOpen(false)}
-        />
-      )}
-
-      {/* Interactive Air Drawing & Diagram Board Overlay */}
-      {airDrawingOpen && (
-        <AirDrawingCanvas
-          elements={diagramElements}
-          spatialManipulation={visionState.snapshot.spatialManipulation}
-          handDrawingEnabled={
-            visionState.status === 'active' && visionState.settings.airDrawingEnabled
-          }
-          onChangeElements={setDiagramElements}
-          onCreateFlowchart={() => setDiagramElements(createFlowchartTemplate())}
-          onClose={() => setAirDrawingOpen(false)}
-        />
-      )}
 
       {/* Compact Floating Assistant Simulation Overlay */}
       {floatingMode && (

@@ -757,7 +757,7 @@ class LocalJarvisTtsEngine {
       emotionalDeliveryEnabled: params.emotionalDeliveryEnabled ?? true,
     });
 
-    const userSpeed = typeof params.speed === 'number' ? clamp(params.speed, 0.85, 1.5) : 1.2;
+    const userSpeed = typeof params.speed === 'number' ? clamp(params.speed, 0.72, 1.65) : 1.15;
     const expressiveness =
       typeof params.expressiveness === 'number' ? clamp(params.expressiveness, 0, 1) : 0.65;
     const userIntensity =
