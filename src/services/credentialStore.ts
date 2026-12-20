@@ -32,8 +32,8 @@ export interface UserAiPreferences {
   openRouterAppName: string;
   openRouterSiteUrl: string;
   taskModels: Partial<Record<TaskCategory, string>>;
-  elevenLabsVoiceId: string;
-  elevenLabsModelId: string;
+  nativeVoiceProfileId: string;
+  defaultSpeakingStyle: string;
   multiBrain: MultiBrainPreferences;
   updatedAt: string;
 }
@@ -67,11 +67,11 @@ const PREFS_FILE = path.join(DATA_DIR, 'ai-preferences.json');
 
 export const DEFAULT_OPENROUTER_MODEL = 'openrouter/free';
 export const DEFAULT_OPENROUTER_FALLBACK_MODEL = 'openrouter/free';
-export const DEFAULT_ELEVENLABS_VOICE_ID = 'onwK4e9ZLuTAKqWW03F9'; // Daniel
-export const DEFAULT_ELEVENLABS_MODEL_ID = 'eleven_flash_v2_5';
+export const DEFAULT_NATIVE_VOICE_PROFILE = 'jarvis_core';
+export const DEFAULT_SPEAKING_STYLE = 'neutral';
 
 const MODEL_ID_PATTERN = /^[a-zA-Z0-9._:/-]{2,160}$/;
-const ELEVENLABS_VOICE_ID_PATTERN = /^[a-zA-Z0-9]{10,48}$/;
+const SAFE_VOICE_ID_PATTERN = /^[a-z0-9_]{2,48}$/;
 
 function ensureDataDir(): void {
   if (!fs.existsSync(DATA_DIR)) {
@@ -192,13 +192,6 @@ export function getEnvFallbackSecret(provider: CredentialProviderId): string | n
   if (provider === 'openrouter') {
     const val = (process.env.OPENROUTER_API_KEY ?? '').trim();
     if (!val || val === 'MY_OPENROUTER_API_KEY' || val.toLowerCase().startsWith('your_')) {
-      return null;
-    }
-    return val;
-  }
-  if (provider === 'elevenlabs') {
-    const val = (process.env.ELEVENLABS_API_KEY ?? '').trim();
-    if (!val || val === 'MY_ELEVENLABS_API_KEY' || val.toLowerCase().startsWith('your_')) {
       return null;
     }
     return val;
@@ -383,18 +376,6 @@ function getEnvDefaultPrimaryModel(): string {
   return sanitizeModelId(process.env.OPENROUTER_MODEL) ?? DEFAULT_OPENROUTER_MODEL;
 }
 
-function getEnvDefaultVoiceId(): string {
-  const raw = (process.env.ELEVENLABS_VOICE_ID ?? '').trim();
-  return ELEVENLABS_VOICE_ID_PATTERN.test(raw) ? raw : DEFAULT_ELEVENLABS_VOICE_ID;
-}
-
-function getEnvDefaultElevenLabsModel(): string {
-  const raw = (process.env.ELEVENLABS_MODEL_ID ?? '').trim();
-  return raw && raw.length <= 80 && /^[a-zA-Z0-9._-]+$/.test(raw)
-    ? raw
-    : DEFAULT_ELEVENLABS_MODEL_ID;
-}
-
 function sanitizeAppName(raw: unknown): string {
   if (typeof raw !== 'string') return '';
   return raw.trim().slice(0, 64);
@@ -532,8 +513,8 @@ function defaultPreferences(): UserAiPreferences {
     openRouterAppName: sanitizeAppName(process.env.OPENROUTER_APP_NAME) || 'JARVIS',
     openRouterSiteUrl: sanitizeHttpSiteUrl(process.env.OPENROUTER_SITE_URL),
     taskModels: {},
-    elevenLabsVoiceId: getEnvDefaultVoiceId(),
-    elevenLabsModelId: getEnvDefaultElevenLabsModel(),
+    nativeVoiceProfileId: DEFAULT_NATIVE_VOICE_PROFILE,
+    defaultSpeakingStyle: DEFAULT_SPEAKING_STYLE,
     multiBrain: { ...DEFAULT_MULTI_BRAIN_PREFERENCES, brainModels: {}, preferredProviders: [] },
     updatedAt: new Date().toISOString(),
   };
@@ -574,16 +555,16 @@ export function getUserAiPreferences(scopeKey: string): UserAiPreferences {
         ? sanitizeHttpSiteUrl(saved.openRouterSiteUrl)
         : sanitizeHttpSiteUrl(process.env.OPENROUTER_SITE_URL),
     taskModels: saved.taskModels && typeof saved.taskModels === 'object' ? saved.taskModels : {},
-    elevenLabsVoiceId:
-      typeof saved.elevenLabsVoiceId === 'string' &&
-      ELEVENLABS_VOICE_ID_PATTERN.test(saved.elevenLabsVoiceId.trim())
-        ? saved.elevenLabsVoiceId.trim()
-        : getEnvDefaultVoiceId(),
-    elevenLabsModelId:
-      typeof saved.elevenLabsModelId === 'string' &&
-      /^[a-zA-Z0-9._-]{2,80}$/.test(saved.elevenLabsModelId.trim())
-        ? saved.elevenLabsModelId.trim()
-        : getEnvDefaultElevenLabsModel(),
+    nativeVoiceProfileId:
+      typeof saved.nativeVoiceProfileId === 'string' &&
+      SAFE_VOICE_ID_PATTERN.test(saved.nativeVoiceProfileId.trim())
+        ? saved.nativeVoiceProfileId.trim()
+        : DEFAULT_NATIVE_VOICE_PROFILE,
+    defaultSpeakingStyle:
+      typeof saved.defaultSpeakingStyle === 'string' &&
+      SAFE_VOICE_ID_PATTERN.test(saved.defaultSpeakingStyle.trim())
+        ? saved.defaultSpeakingStyle.trim()
+        : DEFAULT_SPEAKING_STYLE,
     multiBrain,
     updatedAt: saved.updatedAt ?? new Date().toISOString(),
   };
@@ -609,8 +590,8 @@ export function updateUserAiPreferences(
     openRouterAppName: string;
     openRouterSiteUrl: string;
     taskModels: Partial<Record<TaskCategory, string>>;
-    elevenLabsVoiceId: string;
-    elevenLabsModelId: string;
+    nativeVoiceProfileId: string;
+    defaultSpeakingStyle: string;
     multiBrain: Partial<MultiBrainPreferences>;
   }>,
 ): UserAiPreferences {
@@ -650,23 +631,19 @@ export function updateUserAiPreferences(
     }
   }
 
-  let nextVoiceId = current.elevenLabsVoiceId;
-  if (patch.elevenLabsVoiceId !== undefined) {
-    const trimmed = patch.elevenLabsVoiceId.trim();
-    if (!trimmed) {
-      nextVoiceId = getEnvDefaultVoiceId();
-    } else if (ELEVENLABS_VOICE_ID_PATTERN.test(trimmed)) {
-      nextVoiceId = trimmed;
-    } else {
-      throw new Error('Invalid ElevenLabs Voice ID format.');
+  let nextVoiceProfile = current.nativeVoiceProfileId;
+  if (patch.nativeVoiceProfileId !== undefined) {
+    const trimmed = patch.nativeVoiceProfileId.trim();
+    if (SAFE_VOICE_ID_PATTERN.test(trimmed)) {
+      nextVoiceProfile = trimmed;
     }
   }
 
-  let nextElevenModel = current.elevenLabsModelId;
-  if (patch.elevenLabsModelId !== undefined) {
-    const trimmed = patch.elevenLabsModelId.trim();
-    if (/^[a-zA-Z0-9._-]{2,80}$/.test(trimmed)) {
-      nextElevenModel = trimmed;
+  let nextSpeakingStyle = current.defaultSpeakingStyle;
+  if (patch.defaultSpeakingStyle !== undefined) {
+    const trimmed = patch.defaultSpeakingStyle.trim();
+    if (SAFE_VOICE_ID_PATTERN.test(trimmed)) {
+      nextSpeakingStyle = trimmed;
     }
   }
 
@@ -710,8 +687,8 @@ export function updateUserAiPreferences(
     openRouterAppName: nextAppName,
     openRouterSiteUrl: nextSiteUrl,
     taskModels: nextTaskModels,
-    elevenLabsVoiceId: nextVoiceId,
-    elevenLabsModelId: nextElevenModel,
+    nativeVoiceProfileId: nextVoiceProfile,
+    defaultSpeakingStyle: nextSpeakingStyle,
     multiBrain: nextMultiBrain,
     updatedAt: new Date().toISOString(),
   };
@@ -749,7 +726,6 @@ export function exportNonSecretConfig(scopeKey: string): {
   storage: ReturnType<typeof getStorageModeInfo>;
 } {
   const orStatus = credentialVault.getStatus(scopeKey, 'openrouter');
-  const elStatus = credentialVault.getStatus(scopeKey, 'elevenlabs');
   const neonStatus = credentialVault.getStatus(scopeKey, 'neon');
   return {
     format: 'jarvis-config-export',
@@ -760,11 +736,6 @@ export function exportNonSecretConfig(scopeKey: string): {
         configured: orStatus.configured,
         source: orStatus.source,
         lastVerificationOk: orStatus.lastVerificationOk,
-      },
-      elevenlabs: {
-        configured: elStatus.configured,
-        source: elStatus.source,
-        lastVerificationOk: elStatus.lastVerificationOk,
       },
       neon: {
         configured: neonStatus.configured,

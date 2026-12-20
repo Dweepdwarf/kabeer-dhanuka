@@ -1,11 +1,18 @@
 import type {
   EmotionKey,
   ListeningMode,
+  SpeakingStyleId,
+  VoiceEffectsSettings,
   VoiceLanguage,
   VoiceOutputProvider,
   VoiceSessionStatus,
   VoiceTransportMode,
 } from '../types/jarvis';
+import {
+  DEFAULT_VOICE_EFFECTS,
+  resolveSpeakingStyleFromEmotion,
+  type NativeLanguagePref,
+} from './voiceProfiles';
 import type {
   ISpeechRecognitionService,
   ISpeechSynthesisService,
@@ -274,7 +281,7 @@ export class BrowserSpeechSynthesisService implements ISpeechSynthesisService {
       }
 
       utterance.lang = chosen?.lang || options?.lang || 'en-GB';
-      utterance.rate = Math.min(1.5, Math.max(0.68, options?.rate ?? 1.0));
+      utterance.rate = Math.min(1.8, Math.max(0.68, options?.rate ?? 1.15));
       utterance.pitch = Math.min(1.3, Math.max(0.7, options?.pitch ?? 0.96));
       utterance.volume = Math.min(1.0, Math.max(0.0, options?.volume ?? 0.9));
       this.activeUtterance = utterance;
@@ -349,8 +356,15 @@ export interface VoiceOrchestratorConfig {
   voiceVolume: number;
   selectedMicId: string;
   selectedVoiceUri: string;
+  voiceEnabled?: boolean;
   voiceOutputProvider: VoiceOutputProvider;
-  elevenLabsVoiceId: string;
+  nativeVoiceProfileId?: string;
+  defaultSpeakingStyle?: SpeakingStyleId;
+  voicePitchSemitones?: number;
+  voiceExpressiveness?: number;
+  voiceIntensity?: number;
+  hinglishSwitching?: boolean;
+  voiceEffects?: VoiceEffectsSettings;
   currentEmotion: EmotionKey;
   history: Array<{ role: 'user' | 'assistant'; content: string }>;
   authToken?: string | null;
@@ -378,10 +392,16 @@ export interface VoiceStatusResponse {
   ok: boolean;
   openRouterConfigured?: boolean;
   openRouterSource?: 'vault' | 'env' | 'none';
-  elevenLabsConfigured?: boolean;
-  elevenLabsSource?: 'vault' | 'env' | 'none';
-  elevenLabsModel?: string;
-  elevenLabsDefaultVoiceId?: string;
+  pythonTtsReady?: boolean;
+  pythonTtsLoaded?: boolean;
+  pythonTtsEngine?: string;
+  pythonTtsModels?: string[];
+  nativeTtsReady?: boolean;
+  nativeTtsLoaded?: boolean;
+  nativeTtsInstalled?: boolean;
+  nativeTtsEngine?: string;
+  nativeVoiceProfileId?: string;
+  defaultSpeakingStyle?: string;
   chatConfigured?: boolean;
   chatProvider?: 'openrouter' | null;
   chatModel: string;
@@ -390,12 +410,17 @@ export interface VoiceStatusResponse {
   notes: string;
 }
 
-export interface ElevenLabsVoiceOption {
+export interface NativePlaybackMeta {
+  engine?: string;
   voiceId: string;
-  name: string;
-  category?: string;
-  accent?: string;
-  description?: string;
+  styleUsed: string;
+  lang: string;
+  codeSwitched: boolean;
+  synthMs: number;
+  initMs: number;
+  durationMs: number;
+  rtf: number;
+  phonemeEngine: string;
 }
 
 async function safeOptionalHeaders(): Promise<Record<string, string>> {
@@ -417,41 +442,51 @@ export async function fetchVoiceStatus(): Promise<VoiceStatusResponse | null> {
   }
 }
 
-export async function fetchElevenLabsVoices(): Promise<{
-  voices: ElevenLabsVoiceOption[];
-  defaultVoiceId: string;
-} | null> {
-  try {
-    const headers = await safeOptionalHeaders();
-    const res = await fetch('/api/voice/elevenlabs/voices', { headers });
-    if (!res.ok) return null;
-    const data = (await res.json()) as {
-      voices?: ElevenLabsVoiceOption[];
-      defaultVoiceId?: string;
-    };
-    if (!Array.isArray(data.voices)) return null;
-    return {
-      voices: data.voices,
-      defaultVoiceId: typeof data.defaultVoiceId === 'string' ? data.defaultVoiceId : '',
-    };
-  } catch {
-    return null;
+/**
+ * Generates a compact synthetic impulse response (short metallic studio early
+ * reflections — NOT cavern reverb) for subtle spatial texture.
+ */
+function createSubtleReflectionImpulse(ctx: AudioContext, durationSec = 0.085): AudioBuffer {
+  const length = Math.max(1, Math.floor(ctx.sampleRate * durationSec));
+  const buffer = ctx.createBuffer(2, length, ctx.sampleRate);
+  const taps = [0.008, 0.017, 0.029, 0.043, 0.061, 0.074];
+  for (let ch = 0; ch < 2; ch++) {
+    const data = buffer.getChannelData(ch);
+    for (let i = 0; i < taps.length; i++) {
+      const idx = Math.floor((taps[i] + ch * 0.0018) * ctx.sampleRate);
+      if (idx < length) {
+        data[idx] = (i % 2 === 0 ? 1 : -1) * Math.pow(0.62, i + 1) * 0.45;
+      }
+    }
+    for (let i = 0; i < length; i++) {
+      const decay = Math.exp(-i / (ctx.sampleRate * 0.026));
+      data[i] += (Math.random() * 2 - 1) * decay * 0.018;
+    }
   }
+  return buffer;
 }
 
 /**
- * Plays synthesized MP3 audio returned by /api/voice/tts via Web Audio API,
- * exposing real waveform RMS amplitude for the 3D sphere and instant barge-in stop.
+ * Plays synthesized WAV audio returned by the local Kokoro-82M ONNX engine
+ * (/api/voice/tts) through an optional toggleable Web Audio API DSP chain:
+ *   low-shelf -> lower-mid body -> presence -> de-esser -> gentle metallic
+ *   allpass/delay sheen -> dynamics compressor -> subtle early-reflection mix
+ *   -> makeup/master gain -> analyser (3D sphere RMS).
+ *
+ * When rawBypass is true or effects.enabled is false, routes raw neural output
+ * directly to gain + analyser.
  */
-export class ElevenLabsTtsPlayer {
+export class NativeJarvisTtsPlayer {
   private ctx: AudioContext | null = null;
   private source: AudioBufferSourceNode | null = null;
   private gainNode: GainNode | null = null;
   private analyser: AnalyserNode | null = null;
   private rafId: number | null = null;
   private abortController: AbortController | null = null;
-  private currentResolve: ((ok: boolean) => void) | null = null;
+  private currentResolve: ((result: { ok: boolean; error?: string; meta?: NativePlaybackMeta }) => void) | null = null;
   private generation = 0;
+  private activeNodes: AudioNode[] = [];
+  private paused = false;
 
   private ensureContext(): AudioContext | null {
     if (typeof window === 'undefined') return null;
@@ -470,15 +505,30 @@ export class ElevenLabsTtsPlayer {
     return this.ctx;
   }
 
-  private stopMeter() {
+  private clearActiveNodes(): void {
+    for (const node of this.activeNodes) {
+      try {
+        node.disconnect();
+      } catch {
+        // Ignore already-disconnected nodes
+      }
+    }
+    this.activeNodes = [];
+  }
+
+  private stopMeter(): void {
     if (this.rafId !== null) {
       cancelAnimationFrame(this.rafId);
       this.rafId = null;
     }
   }
 
-  private finish(ok: boolean, onAmplitude?: (level: number) => void) {
+  private finish(
+    result: { ok: boolean; error?: string; meta?: NativePlaybackMeta },
+    onAmplitude?: (level: number) => void,
+  ): void {
     this.stopMeter();
+    this.paused = false;
     onAmplitude?.(0);
     if (this.source) {
       try {
@@ -490,28 +540,134 @@ export class ElevenLabsTtsPlayer {
       }
       this.source = null;
     }
+    this.clearActiveNodes();
     const resolve = this.currentResolve;
     this.currentResolve = null;
-    resolve?.(ok);
+    resolve?.(result);
+  }
+
+  private buildDspChain(
+    ctx: AudioContext,
+    input: AudioNode,
+    output: AudioNode,
+    fx: VoiceEffectsSettings,
+    presenceTrimDb: number,
+    metallicTrim: number,
+  ): void {
+    if (!fx.enabled || fx.rawBypass) {
+      input.connect(output);
+      return;
+    }
+
+    // 1. Gentle low-shelf warmth (avoid boom)
+    const lowShelf = ctx.createBiquadFilter();
+    lowShelf.type = 'lowshelf';
+    lowShelf.frequency.value = 105;
+    lowShelf.gain.value = Math.max(-4, Math.min(4.5, fx.lowShelfDb));
+
+    // 2. Rich lower-mid presence
+    const lowMid = ctx.createBiquadFilter();
+    lowMid.type = 'peaking';
+    lowMid.frequency.value = 250;
+    lowMid.Q.value = 1.1;
+    lowMid.gain.value = Math.max(-3, Math.min(4.5, fx.lowMidDb));
+
+    // 3. Controlled clarity/presence (modulated subtly by speaking style)
+    const presence = ctx.createBiquadFilter();
+    presence.type = 'peaking';
+    presence.frequency.value = 2400;
+    presence.Q.value = 0.9;
+    presence.gain.value = Math.max(-4, Math.min(4.5, fx.presenceDb + presenceTrimDb));
+
+    // 4. De-esser (controlled upper sibilance cut)
+    const deEss = ctx.createBiquadFilter();
+    deEss.type = 'highshelf';
+    deEss.frequency.value = 6200;
+    deEss.gain.value = -Math.max(0, Math.min(1, fx.deEssAmount)) * 5.5;
+
+    // 5. Dynamics compressor for steady cinematic intelligibility
+    const comp = ctx.createDynamicsCompressor();
+    const compAmt = Math.max(0, Math.min(1, fx.compressionAmount));
+    comp.threshold.value = -12 - compAmt * 16;
+    comp.knee.value = 14;
+    comp.ratio.value = 1.5 + compAmt * 3.0;
+    comp.attack.value = 0.008;
+    comp.release.value = 0.14;
+
+    input.connect(lowShelf);
+    lowShelf.connect(lowMid);
+    lowMid.connect(presence);
+    presence.connect(deEss);
+    deEss.connect(comp);
+    this.activeNodes.push(lowShelf, lowMid, presence, deEss, comp);
+
+    // 6. Subtle metallic texture via short parallel comb delays (kept delicate to avoid roboticism)
+    const metalAmt = Math.max(0, Math.min(0.45, fx.metallicTexture + metallicTrim));
+    const dryGain = ctx.createGain();
+    dryGain.gain.value = 1.0 - metalAmt * 0.18;
+    comp.connect(dryGain);
+    dryGain.connect(output);
+    this.activeNodes.push(dryGain);
+
+    if (metalAmt > 0.01) {
+      const combA = ctx.createDelay(0.05);
+      combA.delayTime.value = 0.0072; // ~139 Hz harmonic shimmer
+      const combB = ctx.createDelay(0.05);
+      combB.delayTime.value = 0.0114;
+      const metalFilter = ctx.createBiquadFilter();
+      metalFilter.type = 'bandpass';
+      metalFilter.frequency.value = 1850;
+      metalFilter.Q.value = 1.25;
+      const metalGain = ctx.createGain();
+      metalGain.gain.value = metalAmt * 0.34;
+      comp.connect(combA);
+      comp.connect(combB);
+      combA.connect(metalFilter);
+      combB.connect(metalFilter);
+      metalFilter.connect(metalGain);
+      metalGain.connect(output);
+      this.activeNodes.push(combA, combB, metalFilter, metalGain);
+    }
+
+    // 7. Very subtle early-reflection spatial character
+    const spatialAmt = Math.max(0, Math.min(0.32, fx.spatialMix));
+    if (spatialAmt > 0.01) {
+      const convolver = ctx.createConvolver();
+      convolver.buffer = createSubtleReflectionImpulse(ctx, 0.082);
+      const wetGain = ctx.createGain();
+      wetGain.gain.value = spatialAmt * 0.38;
+      comp.connect(convolver);
+      convolver.connect(wetGain);
+      wetGain.connect(output);
+      this.activeNodes.push(convolver, wetGain);
+    }
   }
 
   async speak(
     text: string,
     options: {
-      voiceId?: string;
-      speed?: number;
-      volume?: number;
-      stability?: number;
-      style?: number;
+      provider?: 'python-piper' | 'native';
+      profileId?: string;
+      style?: SpeakingStyleId;
       emotion?: EmotionKey;
-      onStart?: () => void;
+      userEmotion?: EmotionKey;
+      emotionalDeliveryEnabled?: boolean;
+      language?: NativeLanguagePref;
+      hinglishSwitching?: boolean;
+      speed?: number;
+      pitchSemitones?: number;
+      expressiveness?: number;
+      intensity?: number;
+      volume?: number;
+      effects?: VoiceEffectsSettings;
+      onStart?: (meta: NativePlaybackMeta) => void;
       onAmplitude?: (level: number) => void;
     } = {},
-  ): Promise<boolean> {
+  ): Promise<{ ok: boolean; error?: string; meta?: NativePlaybackMeta }> {
     this.cancel();
     const myGen = ++this.generation;
     const clean = text.trim();
-    if (!clean) return false;
+    if (!clean) return { ok: false, error: 'Empty text.' };
 
     const controller = new AbortController();
     this.abortController = controller;
@@ -522,44 +678,95 @@ export class ElevenLabsTtsPlayer {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', ...authHeaders },
         body: JSON.stringify({
-          text: clean.slice(0, 2000),
-          voiceId: options.voiceId || undefined,
-          emotion: options.emotion,
-          speed: options.speed,
-          stability: options.stability,
+          text: clean.slice(0, 2400),
+          provider: options.provider ?? 'python-piper',
+          profileId: options.profileId,
           style: options.style,
+          emotion: options.emotion,
+          userEmotion: options.userEmotion,
+          emotionalDeliveryEnabled: options.emotionalDeliveryEnabled,
+          language: options.language ?? 'auto',
+          hinglishSwitching: options.hinglishSwitching !== false,
+          speed: options.speed,
+          expressiveness: options.expressiveness,
+          intensity: options.intensity,
         }),
         signal: controller.signal,
       });
 
-      if (!response.ok || myGen !== this.generation) {
-        return false;
+      if (!response.ok) {
+        const errPayload = (await response.json().catch(() => ({}))) as { error?: string };
+        return {
+          ok: false,
+          error: errPayload.error ?? `Local native TTS returned HTTP ${response.status}.`,
+        };
       }
+      if (myGen !== this.generation) {
+        return { ok: false, error: 'Cancelled.' };
+      }
+
+      const meta: NativePlaybackMeta = {
+        engine: response.headers.get('X-Jarvis-Engine') ?? 'piper-python-onnx',
+        voiceId: response.headers.get('X-Jarvis-Voice') ?? 'jarvis_core',
+        styleUsed: response.headers.get('X-Jarvis-Style') ?? 'neutral',
+        lang: response.headers.get('X-Jarvis-Lang') ?? 'en-GB',
+        codeSwitched: response.headers.get('X-Jarvis-Code-Switched') === 'true',
+        synthMs: Number(response.headers.get('X-Jarvis-Synth-Ms') ?? 0),
+        initMs: Number(response.headers.get('X-Jarvis-Init-Ms') ?? 0),
+        durationMs: Number(response.headers.get('X-Jarvis-Duration-Ms') ?? 0),
+        rtf: Number(response.headers.get('X-Jarvis-Rtf') ?? 0),
+        phonemeEngine: response.headers.get('X-Jarvis-Phoneme-Engine') ?? 'piper-python-onnx',
+      };
 
       const arrayBuffer = await response.arrayBuffer();
       if (myGen !== this.generation || arrayBuffer.byteLength === 0) {
-        return false;
+        return { ok: false, error: 'Empty or cancelled audio response.' };
       }
       markVoiceTtsChunkReady();
 
       const ctx = this.ensureContext();
       if (!ctx || !this.gainNode || !this.analyser) {
-        return false;
+        return { ok: false, error: 'Web Audio API unavailable in this browser.' };
       }
-
       if (ctx.state === 'suspended') {
         await ctx.resume().catch(() => {});
       }
 
       const audioBuffer = await ctx.decodeAudioData(arrayBuffer.slice(0));
-      if (myGen !== this.generation) return false;
+      if (myGen !== this.generation) return { ok: false, error: 'Cancelled.' };
       markVoiceAudioDecoded();
 
-      this.gainNode.gain.value = Math.max(0, Math.min(1, options.volume ?? 0.9));
+      const fx = options.effects ?? DEFAULT_VOICE_EFFECTS;
+      const styleDef = resolveSpeakingStyleFromEmotion({
+        jarvisResponseIntention: options.emotion ?? 'neutral',
+        userEmotionalContext: options.userEmotion,
+        explicitStyle: options.style,
+        emotionalDeliveryEnabled: options.emotionalDeliveryEnabled ?? true,
+      });
+
+      const masterVol = Math.max(0, Math.min(1.2, options.volume ?? 0.9));
+      const makeup = fx.enabled && !fx.rawBypass && fx.normalizeLoudness ? 1.12 : 1.0;
+      this.gainNode.gain.value = Math.min(1.2, masterVol * makeup);
 
       const source = ctx.createBufferSource();
       source.buffer = audioBuffer;
-      source.connect(this.gainNode);
+
+      // Apply subtle pitch shift (user pitch + style pitch scaled by expressiveness)
+      const expr = typeof options.expressiveness === 'number' ? options.expressiveness : 0.65;
+      const basePitch = typeof options.pitchSemitones === 'number' ? options.pitchSemitones : -0.65;
+      const totalSemitones = Math.max(-4, Math.min(3.5, basePitch + styleDef.pitchSemitones * expr));
+      if (Math.abs(totalSemitones) > 0.01) {
+        source.detune.value = totalSemitones * 100;
+      }
+
+      this.buildDspChain(
+        ctx,
+        source,
+        this.gainNode,
+        fx,
+        styleDef.presenceTrimDb * expr,
+        styleDef.metallicTrim * expr,
+      );
       this.source = source;
 
       const dataArray = new Uint8Array(this.analyser.frequencyBinCount);
@@ -576,22 +783,28 @@ export class ElevenLabsTtsPlayer {
         this.rafId = requestAnimationFrame(tick);
       };
 
-      return await new Promise<boolean>((resolve) => {
+      return await new Promise((resolve) => {
         this.currentResolve = resolve;
         source.onended = () => {
           if (myGen === this.generation) {
-            this.finish(true, options.onAmplitude);
+            this.finish({ ok: true, meta }, options.onAmplitude);
           } else {
-            resolve(false);
+            resolve({ ok: false, error: 'Superseded.' });
           }
         };
         markVoicePlaybackStart();
-        options.onStart?.();
+        options.onStart?.(meta);
         this.rafId = requestAnimationFrame(tick);
         source.start(0);
       });
-    } catch {
-      return false;
+    } catch (err) {
+      if (err instanceof Error && err.name === 'AbortError') {
+        return { ok: false, error: 'Cancelled.' };
+      }
+      return {
+        ok: false,
+        error: err instanceof Error ? err.message : 'Native voice playback failed.',
+      };
     } finally {
       if (this.abortController === controller) {
         this.abortController = null;
@@ -599,16 +812,37 @@ export class ElevenLabsTtsPlayer {
     }
   }
 
-  cancel() {
+  pause(): void {
+    if (this.ctx && this.ctx.state === 'running' && this.source) {
+      this.paused = true;
+      void this.ctx.suspend().catch(() => {});
+    }
+  }
+
+  resume(): void {
+    if (this.ctx && this.ctx.state === 'suspended' && this.paused) {
+      this.paused = false;
+      void this.ctx.resume().catch(() => {});
+    }
+  }
+
+  isPaused(): boolean {
+    return this.paused;
+  }
+
+  cancel(): void {
     this.generation++;
     if (this.abortController) {
       this.abortController.abort();
       this.abortController = null;
     }
-    this.finish(false);
+    this.finish({ ok: false, error: 'Cancelled.' });
+    if (this.ctx && this.ctx.state === 'suspended') {
+      void this.ctx.resume().catch(() => {});
+    }
   }
 
-  dispose() {
+  dispose(): void {
     this.cancel();
     if (this.ctx) {
       void this.ctx.close().catch(() => {});
@@ -620,9 +854,10 @@ export class ElevenLabsTtsPlayer {
 }
 
 /**
- * Coordinates provider-independent real two-way voice conversation:
+ * Coordinates local-first real two-way voice conversation:
  *   User speech -> Local browser STT -> OpenRouter orchestrator (/api/chat)
- *   -> ElevenLabs TTS (optional BYOK) or local browser Speech Synthesis.
+ *   -> Local Native JARVIS Kokoro-82M ONNX TTS (+ optional Web Audio DSP)
+ *      or explicit Browser Speech Synthesis mode.
  *
  * Wake-word privacy: While in standby waiting for "Jarvis", audio stays strictly
  * local in the browser speech recognizer and is never sent to any AI API.
@@ -630,8 +865,8 @@ export class ElevenLabsTtsPlayer {
 export class VoiceOrchestrator {
   private stt = new BrowserSpeechRecognitionService();
   private tts = new BrowserSpeechSynthesisService();
-  private elevenLabsPlayer = new ElevenLabsTtsPlayer();
-  private elevenLabsAvailable = false;
+  private nativePlayer = new NativeJarvisTtsPlayer();
+  private nativeTtsReady = false;
   private vad = new VadDetector();
   private config: VoiceOrchestratorConfig | null = null;
   private callbacks: VoiceOrchestratorCallbacks | null = null;
@@ -827,7 +1062,7 @@ export class VoiceOrchestrator {
    */
   endConversation(standbyNote?: string): void {
     this.tts.cancel();
-    this.elevenLabsPlayer.cancel();
+    this.nativePlayer.cancel();
     this.speakingGuard = false;
     this.wakeAwaitingCommand = false;
     this.setConversationActive(false);
@@ -884,7 +1119,9 @@ export class VoiceOrchestrator {
 
     const statusInfo = await fetchVoiceStatus();
     if (!this.active) return;
-    this.elevenLabsAvailable = Boolean(statusInfo?.elevenLabsConfigured);
+    this.nativeTtsReady = Boolean(
+      statusInfo?.pythonTtsReady || statusInfo?.nativeTtsReady || statusInfo?.nativeTtsInstalled,
+    );
 
     await this.startBrowserVoicePipeline(enterWakeStandby);
   }
@@ -962,7 +1199,7 @@ export class VoiceOrchestrator {
     this.setConversationActive(false);
     this.setWakeStandbyActive(true);
     this.tts.cancel();
-    this.elevenLabsPlayer.cancel();
+    this.nativePlayer.cancel();
 
     const lang = this.config.preferredLanguage === 'auto' ? 'en-IN' : this.config.preferredLanguage;
     const isHidden = typeof document !== 'undefined' && document.hidden;
@@ -1023,25 +1260,41 @@ export class VoiceOrchestrator {
       emotion?: EmotionKey;
       onAmplitude?: (level: number) => void;
     },
-  ): Promise<'elevenlabs' | 'browser'> {
+  ): Promise<'native' | 'browser' | 'skipped'> {
     const config = this.config;
-    const shouldTryElevenLabs =
-      Boolean(config) &&
-      this.elevenLabsAvailable &&
-      config!.voiceOutputProvider !== 'browser';
+    if (config && config.voiceEnabled === false) {
+      return 'skipped';
+    }
 
-    if (shouldTryElevenLabs && config) {
-      markVoiceTtsRequest('elevenlabs');
-      const ok = await this.elevenLabsPlayer.speak(text, {
-        voiceId: config.elevenLabsVoiceId || undefined,
+    const useNative = Boolean(config) && config!.voiceOutputProvider !== 'browser';
+    if (useNative && config) {
+      markVoiceTtsRequest('native');
+      const result = await this.nativePlayer.speak(text, {
+        provider: config.voiceOutputProvider === 'native' ? 'native' : 'python-piper',
+        profileId: config.nativeVoiceProfileId,
+        style: config.defaultSpeakingStyle,
         emotion: config.emotionalVoiceDelivery ? options.emotion : 'neutral',
-        speed: Math.max(0.7, Math.min(1.2, options.rate)),
+        emotionalDeliveryEnabled: config.emotionalVoiceDelivery,
+        language: config.preferredLanguage,
+        hinglishSwitching: config.hinglishSwitching !== false,
+        speed: config.speechPace,
+        pitchSemitones: config.voicePitchSemitones,
+        expressiveness: config.voiceExpressiveness,
+        intensity: config.voiceIntensity,
         volume: options.volume,
+        effects: config.voiceEffects,
         onAmplitude: options.onAmplitude,
       });
-      if (ok || !this.active) {
-        return 'elevenlabs';
+      if (result.ok) {
+        return 'native';
       }
+      if (!this.active) return 'native';
+      this.callbacks?.onError(
+        result.error ??
+          'Local JARVIS voice model is unavailable. Install it in Settings → Voice Studio or switch output to Browser TTS.',
+        'NATIVE_TTS_UNAVAILABLE',
+      );
+      return 'skipped';
     }
 
     if (!this.active) return 'browser';
@@ -1089,11 +1342,14 @@ export class VoiceOrchestrator {
     this.speechQueueDraining = true;
     const myGen = this.streamGen;
     this.speakingGuard = true;
-    const usingElevenLabs =
-      this.elevenLabsAvailable && this.config.voiceOutputProvider !== 'browser';
+    const usingNative = this.config.voiceOutputProvider !== 'browser';
     this.setStatus(
       'speaking',
-      usingElevenLabs ? 'Speaking… (ElevenLabs)' : 'Speaking… (Browser voice)',
+      usingNative
+        ? this.nativeTtsReady
+          ? 'Speaking… (JARVIS Native)'
+          : 'Synthesizing… (Local Kokoro-82M)'
+        : 'Speaking… (Browser voice)',
     );
 
     try {
@@ -1297,7 +1553,7 @@ export class VoiceOrchestrator {
     this.speakingGuard = false;
     this.cancelStreamingSpeech();
     this.tts.cancel();
-    this.elevenLabsPlayer.cancel();
+    this.nativePlayer.cancel();
     this.callbacks?.onAudioLevel(0);
     this.callbacks?.onInterrupted();
     this.setStatus('interrupted', 'Interrupted · Listening…');
@@ -1310,6 +1566,18 @@ export class VoiceOrchestrator {
         this.captureBrowserCommand();
       }
     }, 140);
+  }
+
+  /** Immediately stops any outgoing speech playback without requiring an active mic session. */
+  stopSpeaking(): void {
+    this.speakingGuard = false;
+    this.cancelStreamingSpeech();
+    this.tts.cancel();
+    this.nativePlayer.cancel();
+    this.callbacks?.onAudioLevel(0);
+    if (this.active) {
+      this.callbacks?.onInterrupted();
+    }
   }
 
   /** Hard kill switch: stops microphone, recognition, TTS, wake-word standby, and timers immediately. */
@@ -1326,7 +1594,7 @@ export class VoiceOrchestrator {
     this.stopInactivityMonitor();
     this.stt.stop();
     this.tts.cancel();
-    this.elevenLabsPlayer.cancel();
+    this.nativePlayer.cancel();
     microphoneService.stop();
     this.setTransport('idle');
     this.setStatus('inactive', '');
@@ -1337,10 +1605,10 @@ export class VoiceOrchestrator {
 
   dispose(): void {
     this.stop();
-    this.elevenLabsPlayer.dispose();
+    this.nativePlayer.dispose();
   }
 }
 
 export const voiceOrchestrator = new VoiceOrchestrator();
 export const browserTtsPreviewService = new BrowserSpeechSynthesisService();
-export const elevenLabsPreviewPlayer = new ElevenLabsTtsPlayer();
+export const nativeVoicePreviewPlayer = new NativeJarvisTtsPlayer();

@@ -20,6 +20,21 @@ import {
   VadDetector,
   VOICE_LANGUAGE_CATALOG,
 } from './voiceEngine';
+import {
+  EMOTION_TO_SPEAKING_STYLE,
+  getNativeVoiceProfile,
+  NATIVE_VOICE_PROFILES,
+  prepareTextForSpeech,
+  resolveSpeakingStyleFromEmotion,
+  resolveStyleBlend,
+  SPEAKING_STYLES,
+} from './voiceProfiles';
+import {
+  devanagariToIpa,
+  devanagariWordToIpa,
+  sanitizeKokoroPhonemes,
+  splitCodeSwitchedSegments,
+} from './hindiG2p';
 
 test('detectWakeWord handles standalone English, greeting prefix, trailing command, and Hindi', () => {
   assert.deepEqual(detectWakeWord('Jarvis.'), {
@@ -286,3 +301,115 @@ test('resolveMicPrivacyState resolves all 5 explicit visible microphone states w
   assert.equal(standby.state, 'wake-standby');
   assert.equal(standby.label, 'Wake-word standby');
 });
+
+test('Native voice profiles, 15 speaking styles, and all 22 emotion mappings are complete and distinct', () => {
+  assert.ok(NATIVE_VOICE_PROFILES.length >= 3);
+  assert.equal(SPEAKING_STYLES.length, 15);
+
+  const requiredStyles = [
+    'neutral',
+    'calm',
+    'confident',
+    'analytical',
+    'curious',
+    'excited',
+    'empathetic',
+    'concerned',
+    'serious',
+    'frustrated',
+    'playful',
+    'reassuring',
+    'authoritative',
+    'urgent',
+    'cinematic',
+  ];
+  for (const key of requiredStyles) {
+    assert.ok(
+      SPEAKING_STYLES.some((s) => s.key === key),
+      `Missing speaking style: ${key}`,
+    );
+  }
+
+  for (const emo of ALLOWED_EMOTIONS) {
+    const mapped = EMOTION_TO_SPEAKING_STYLE[emo];
+    assert.ok(mapped, `Missing EMOTION_TO_SPEAKING_STYLE entry for ${emo}`);
+    const resolved = resolveSpeakingStyleFromEmotion({
+      jarvisResponseIntention: emo,
+      emotionalDeliveryEnabled: true,
+    });
+    assert.ok(resolved.key);
+  }
+
+  const profile = getNativeVoiceProfile('jarvis_core');
+  const enDeepBlend = resolveStyleBlend(
+    profile,
+    false,
+    SPEAKING_STYLES.find((s) => s.key === 'authoritative')!,
+    0.8,
+  );
+  const enWeightSum = enDeepBlend.reduce((sum, c) => sum + c.weight, 0);
+  assert.ok(Math.abs(enWeightSum - 1) < 0.01);
+
+  const hiBlend = resolveStyleBlend(
+    profile,
+    true,
+    SPEAKING_STYLES.find((s) => s.key === 'calm')!,
+    0.7,
+  );
+  const hiWeightSum = hiBlend.reduce((sum, c) => sum + c.weight, 0);
+  const hiNativeWeight = hiBlend
+    .filter((c) => c.voiceId.startsWith('hm_'))
+    .reduce((sum, c) => sum + c.weight, 0);
+  assert.ok(Math.abs(hiWeightSum - 1) < 0.01);
+  assert.ok(hiNativeWeight >= 0.75, `Expected majority hm_* weight in Hindi blend, got ${hiNativeWeight}`);
+});
+
+test('prepareTextForSpeech normalizes markdown, acronyms, units, and Hindi danda', () => {
+  const prepared = prepareTextForSpeech(
+    'Running `ONNX` on RTX 3050 with 6 GB VRAM — latency is 420 ms। See **JARVIS** API docs.',
+  );
+  assert.match(prepared, /Onix/);
+  assert.match(prepared, /R T X 3050/);
+  assert.match(prepared, /6 gigabytes/);
+  assert.match(prepared, /V RAM/);
+  assert.match(prepared, /420 milliseconds/);
+  assert.match(prepared, /A P I/);
+  assert.ok(!prepared.includes('।'));
+  assert.ok(!prepared.includes('**'));
+  assert.ok(!prepared.includes('`'));
+});
+
+test('Hindi Devanagari G2P emits Kokoro-compatible IPA (no ASCII g) and splits Hinglish segments cleanly', () => {
+  const ipaWord = devanagariWordToIpa('गाड़ी');
+  assert.ok(ipaWord.length > 0);
+  assert.ok(!ipaWord.includes('g'), `Expected U+0261 ɡ instead of ASCII g in ${ipaWord}`);
+  assert.equal(ipaWord.includes('\u0261'), true);
+
+  const sentenceIpa = devanagariToIpa('नमस्ते, मैं जार्विस हूँ।');
+  assert.ok(sentenceIpa.length > 5);
+  assert.equal(sanitizeKokoroPhonemes('gaːr'), '\u0261ɑːɹ'.replace('ɑ', 'a'));
+
+  const segments = splitCodeSwitchedSegments('Hello, मेरा system ready है।');
+  assert.ok(segments.some((s) => s.lang === 'en-gb'));
+  assert.ok(segments.some((s) => s.lang === 'hi'));
+  assert.equal(segments[0].lang, 'en-gb');
+  assert.equal(segments[1].lang, 'hi');
+  assert.equal(segments[2].lang, 'en-gb');
+  assert.equal(segments[3].lang, 'hi');
+});
+
+test('Default voice speeds are brisk and VAD end-of-turn silence is responsive', () => {
+  const core = getNativeVoiceProfile('jarvis_core');
+  assert.ok(core.baseSpeed >= 1.05, `Expected brisk jarvis_core baseSpeed >= 1.05, got ${core.baseSpeed}`);
+  const tactical = getNativeVoiceProfile('jarvis_tactical');
+  assert.ok(tactical.baseSpeed > core.baseSpeed);
+
+  // Default VadDetector should trigger speech-end after ~520ms (not 950ms)
+  const vad = new VadDetector();
+  assert.equal(vad.process(0.2, 0), 'none');
+  assert.equal(vad.process(0.2, 100), 'speech-start');
+  assert.equal(vad.process(0.001, 300), 'none');
+  assert.equal(vad.process(0.001, 500), 'none');
+  assert.equal(vad.process(0.001, 700), 'speech-end');
+});
+

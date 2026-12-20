@@ -13,6 +13,7 @@ import {
   buildSceneSummary,
   visualMemoryService,
 } from './SceneAndMemoryService.ts';
+import { buildCameraConstraintAttempts } from './CameraManager.ts';
 import type { DetectedObject, NormalizedPoint } from '../../types/vision.ts';
 
 function makeHandLandmarks(opts: {
@@ -225,3 +226,25 @@ test('buildSceneSummary and visualMemoryService ground workspace context cleanly
   visualMemoryService.clear(false);
   assert.equal(visualMemoryService.getEntries().length, 0);
 });
+
+test('buildCameraConstraintAttempts always includes progressive fallbacks down to plain video:true', () => {
+  const withDevice = buildCameraConstraintAttempts({
+    primaryDeviceId: 'stale-usb-123',
+    resolution: 'auto',
+    frameRate: 24,
+  });
+  assert.equal(withDevice.length, 3);
+  assert.deepEqual((withDevice[0].video as MediaTrackConstraints).deviceId, { exact: 'stale-usb-123' });
+  assert.deepEqual((withDevice[1].video as MediaTrackConstraints).deviceId, { ideal: 'stale-usb-123' });
+  assert.equal(withDevice[2].video, true);
+
+  const defaultCam = buildCameraConstraintAttempts({
+    primaryDeviceId: '',
+    resolution: '720p',
+    frameRate: 24,
+  });
+  assert.equal(defaultCam.length, 2);
+  assert.equal((defaultCam[0].video as MediaTrackConstraints).facingMode, 'user');
+  assert.equal(defaultCam[1].video, true);
+});
+

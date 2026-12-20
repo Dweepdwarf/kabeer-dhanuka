@@ -16,6 +16,9 @@ export interface OpenRouterModelInfo {
   supportsReasoning: boolean;
   outputModalities?: string[];
   supportsTextOutput?: boolean;
+  supportsImageOutput?: boolean;
+  supportsVideoOutput?: boolean;
+  supportsAudioOutput?: boolean;
   isAlias?: boolean;
 }
 
@@ -104,6 +107,12 @@ function normalizeModel(entry: unknown): OpenRouterModelInfo | null {
       : outputPart
         ? outputPart.includes('text')
         : true;
+  const supportsImageOutput =
+    outputModalities.includes('image') || outputPart.includes('image');
+  const supportsVideoOutput =
+    outputModalities.includes('video') || outputPart.includes('video');
+  const supportsAudioOutput =
+    outputModalities.includes('audio') || outputPart.includes('audio');
   const isAlias = id.startsWith('~');
 
   const provider = id.includes('/') ? id.split('/')[0] : 'openrouter';
@@ -135,6 +144,9 @@ function normalizeModel(entry: unknown): OpenRouterModelInfo | null {
     supportsReasoning,
     outputModalities,
     supportsTextOutput,
+    supportsImageOutput,
+    supportsVideoOutput,
+    supportsAudioOutput,
     isAlias,
   };
 }

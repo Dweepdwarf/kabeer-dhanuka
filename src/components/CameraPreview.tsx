@@ -24,6 +24,8 @@ export const CameraPreview: React.FC = () => {
     const el = videoRef.current;
     if (!el) return;
     if (state.primaryStream) {
+      el.muted = true;
+      el.playsInline = true;
       if (el.srcObject !== state.primaryStream) {
         el.srcObject = state.primaryStream;
       }
@@ -31,9 +33,11 @@ export const CameraPreview: React.FC = () => {
       void el.play().catch(() => {});
     } else {
       el.srcObject = null;
+      visionOrchestrator.detachVideoElement(el);
     }
     return () => {
       el.srcObject = null;
+      visionOrchestrator.detachVideoElement(el);
     };
   }, [state.primaryStream]);
 
@@ -139,9 +143,22 @@ export const CameraPreview: React.FC = () => {
       </div>
 
       {state.error && (
-        <p className="mt-3 rounded-lg border border-red-500/25 bg-red-500/10 px-3 py-2 text-[12px] text-red-200">
-          {state.error}
-        </p>
+        <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-red-500/25 bg-red-500/10 px-3 py-2 text-[12px] text-red-200">
+          <span>{state.error}</span>
+          <button
+            type="button"
+            onClick={() => {
+              visionOrchestrator.updateCameraSettings({
+                primaryDeviceId: '',
+                resolution: 'auto',
+              });
+              void visionOrchestrator.startCamera('');
+            }}
+            className="shrink-0 rounded-md border border-red-400/40 bg-red-500/20 px-2 py-0.5 text-[11px] font-medium text-red-100 hover:bg-red-500/30"
+          >
+            Reset &amp; try default camera
+          </button>
+        </div>
       )}
 
       {/* Device & mirror row */}

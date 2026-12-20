@@ -1,13 +1,42 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
+  Activity,
+  AudioLines,
+  CheckCircle2,
+  Cpu,
+  Download,
+  Loader2,
   Mic,
   MicOff,
+  Pause,
   Play,
   RefreshCw,
   ShieldAlert,
+  ShieldCheck,
+  Sliders,
   Square,
+  Trash2,
+  Upload,
   Volume2,
+  XCircle,
 } from 'lucide-react';
+import {
+  deleteAuthorizedVoiceSample,
+  deleteNativeVoiceModelCache,
+  fetchCustomVoiceStatus,
+  fetchNativeVoiceEngineStatus,
+  fetchPythonTtsStatus,
+  installNativeVoiceModel,
+  runNativeVoiceBenchmark,
+  runPythonTtsBenchmark,
+  unloadNativeVoiceModel,
+  uploadAuthorizedVoiceSample,
+  warmupNativeVoiceModel,
+  warmupPythonTts,
+  type CustomVoiceVaultStatus,
+  type NativeVoiceEngineStatus,
+  type PythonTtsEngineStatus,
+} from '../services/aiClient';
 import { microphoneService, type MicDeviceInfo } from '../services/microphoneService';
 import {
   DEFAULT_SLEEP_COMMANDS,
@@ -18,17 +47,27 @@ import {
 } from '../services/voiceEngine';
 import {
   browserTtsPreviewService,
-  elevenLabsPreviewPlayer,
-  fetchElevenLabsVoices,
   fetchVoiceStatus,
-  type ElevenLabsVoiceOption,
+  nativeVoicePreviewPlayer,
+  type NativePlaybackMeta,
   type VoiceStatusResponse,
 } from '../services/voiceOrchestrator';
+import {
+  DEFAULT_VOICE_EFFECTS,
+  EMOTION_TO_SPEAKING_STYLE,
+  NATIVE_VOICE_PROFILES,
+  RAW_VOICE_EFFECTS,
+  SPEAKING_STYLES,
+  getNativeVoiceProfile,
+  getSpeakingStyle,
+} from '../services/voiceProfiles';
 import type {
   EmotionKey,
   JarvisSettings,
   ListeningMode,
   MicPermissionState,
+  SpeakingStyleId,
+  VoiceEffectsSettings,
   VoiceLanguage,
   VoiceOutputProvider,
 } from '../types/jarvis';
@@ -100,6 +139,13 @@ const PERMISSION_LABELS: Record<MicPermissionState, string> = {
   unknown: 'Will ask when enabled',
 };
 
+function formatBytes(bytes: number): string {
+  if (!bytes) return '0 MB';
+  const mb = bytes / (1024 * 1024);
+  if (mb >= 1) return `${mb.toFixed(1)} MB`;
+  return `${(bytes / 1024).toFixed(0)} KB`;
+}
+
 export const VoiceSettingsSection: React.FC<VoiceSettingsSectionProps> = ({
   settings,
   currentEmotion,
@@ -109,18 +155,56 @@ export const VoiceSettingsSection: React.FC<VoiceSettingsSectionProps> = ({
   onToggleMasterMic,
   onDisableMic,
   onOpenEmotionSettings,
-  onOpenIntegrations,
 }) => {
   const [voiceStatus, setVoiceStatus] = useState<VoiceStatusResponse | null>(null);
-  const [elevenLabsVoices, setElevenLabsVoices] = useState<ElevenLabsVoiceOption[]>([]);
+  const [engineStatus, setEngineStatus] = useState<NativeVoiceEngineStatus | null>(null);
+  const [pythonStatus, setPythonStatus] = useState<PythonTtsEngineStatus | null>(null);
+  const [customVault, setCustomVault] = useState<CustomVoiceVaultStatus | null>(null);
+  const [engineBusy, setEngineBusy] = useState<
+    null | 'install' | 'warmup' | 'unload' | 'delete' | 'benchmark' | 'py-warmup' | 'py-benchmark'
+  >(null);
+  const [engineFeedback, setEngineFeedback] = useState<{ ok: boolean; text: string } | null>(null);
+
   const [micPermission, setMicPermission] = useState<MicPermissionState>('unknown');
   const [micDevices, setMicDevices] = useState<MicDeviceInfo[]>([]);
   const [browserVoices, setBrowserVoices] = useState<SpeechSynthesisVoice[]>([]);
   const [testingMic, setTestingMic] = useState(false);
   const [micTestLevel, setMicTestLevel] = useState(0);
   const [micTestMessage, setMicTestMessage] = useState<string | null>(null);
+
+  const [testPhrase, setTestPhrase] = useState(
+    'Good evening. All local systems are online, calibrated, and ready for your instructions.',
+  );
   const [previewPlaying, setPreviewPlaying] = useState(false);
+  const [previewPaused, setPreviewPaused] = useState(false);
+  const [previewError, setPreviewError] = useState<string | null>(null);
+  const [lastPreviewMeta, setLastPreviewMeta] = useState<NativePlaybackMeta | null>(null);
   const [sleepDraft, setSleepDraft] = useState('');
+
+  // Custom voice consent-gated vault UI state
+  const [sampleLabel, setSampleLabel] = useState('');
+  const [consentText, setConsentText] = useState('');
+  const [rightsChecked, setRightsChecked] = useState(false);
+  const [uploadingSample, setUploadingSample] = useState(false);
+  const [vaultFeedback, setVaultFeedback] = useState<{ ok: boolean; text: string } | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  const fx: VoiceEffectsSettings = settings.voiceEffects ?? DEFAULT_VOICE_EFFECTS;
+  const activeProfile = getNativeVoiceProfile(settings.nativeVoiceProfileId);
+  const activeStyle = getSpeakingStyle(settings.defaultSpeakingStyle);
+
+  const refreshEngine = useCallback(async () => {
+    const [status, eng, py, vault] = await Promise.all([
+      fetchVoiceStatus().catch(() => null),
+      fetchNativeVoiceEngineStatus().catch(() => null),
+      fetchPythonTtsStatus().catch(() => null),
+      fetchCustomVoiceStatus().catch(() => null),
+    ]);
+    if (status) setVoiceStatus(status);
+    if (eng) setEngineStatus(eng);
+    if (py) setPythonStatus(py);
+    if (vault) setCustomVault(vault);
+  }, []);
 
   const refreshDevicesAndPermission = useCallback(async () => {
     const [perm, devices] = await Promise.all([
@@ -132,16 +216,7 @@ export const VoiceSettingsSection: React.FC<VoiceSettingsSectionProps> = ({
   }, []);
 
   useEffect(() => {
-    void fetchVoiceStatus().then((status) => {
-      setVoiceStatus(status);
-      if (status?.elevenLabsConfigured) {
-        void fetchElevenLabsVoices().then((res) => {
-          if (res?.voices) {
-            setElevenLabsVoices(res.voices);
-          }
-        });
-      }
-    });
+    void refreshEngine();
     void refreshDevicesAndPermission();
 
     if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
@@ -153,17 +228,164 @@ export const VoiceSettingsSection: React.FC<VoiceSettingsSectionProps> = ({
       };
     }
     return undefined;
-  }, [refreshDevicesAndPermission]);
+  }, [refreshEngine, refreshDevicesAndPermission]);
 
   useEffect(() => {
     return () => {
-      if (testingMic) {
-        microphoneService.stop();
-      }
-      elevenLabsPreviewPlayer.cancel();
+      if (testingMic) microphoneService.stop();
+      nativeVoicePreviewPlayer.cancel();
       browserTtsPreviewService.cancel();
     };
   }, [testingMic]);
+
+  const updateFx = (patch: Partial<VoiceEffectsSettings>) => {
+    onUpdateSettings({ voiceEffects: { ...fx, ...patch } });
+  };
+
+  const handleEngineAction = async (
+    action: 'install' | 'warmup' | 'unload' | 'delete' | 'benchmark' | 'py-warmup' | 'py-benchmark',
+  ) => {
+    setEngineBusy(action);
+    setEngineFeedback(null);
+    try {
+      if (action === 'py-warmup') {
+        const res = await warmupPythonTts();
+        setPythonStatus(res.status);
+        setEngineFeedback({
+          ok: true,
+          text:
+            res.initMs > 0
+              ? `Python Piper ONNX models warmed into RAM in ${res.initMs} ms.`
+              : 'Python Piper ONNX models are already warm in memory.',
+        });
+      } else if (action === 'py-benchmark') {
+        const res = await runPythonTtsBenchmark();
+        setPythonStatus(res.status);
+        setEngineFeedback({
+          ok: true,
+          text: `Python Piper benchmark — EN ${res.benchmark.englishSynthMs}ms (${res.benchmark.englishRtf}× RTF), HI ${res.benchmark.hindiSynthMs}ms (${res.benchmark.hindiRtf}× RTF), Hinglish ${res.benchmark.hinglishSynthMs}ms (${res.benchmark.hinglishRtf}× RTF).`,
+        });
+      } else if (action === 'install') {
+        const st = await installNativeVoiceModel();
+        setEngineStatus(st);
+        setEngineFeedback({
+          ok: true,
+          text: `Local Kokoro-82M model and all ${st.voicesCached.length} voice vectors cached for offline speech.`,
+        });
+      } else if (action === 'warmup') {
+        const res = await warmupNativeVoiceModel();
+        setEngineStatus(res.status);
+        setEngineFeedback({
+          ok: true,
+          text:
+            res.initMs > 0
+              ? `Model loaded into memory in ${res.initMs} ms.`
+              : 'Model is already warm in memory.',
+        });
+      } else if (action === 'unload') {
+        const st = await unloadNativeVoiceModel();
+        setEngineStatus(st);
+        setEngineFeedback({ ok: true, text: 'Model unloaded from memory (disk cache preserved).' });
+      } else if (action === 'delete') {
+        const st = await deleteNativeVoiceModelCache();
+        setEngineStatus(st);
+        setEngineFeedback({ ok: true, text: 'Local model cache deleted.' });
+      } else {
+        const res = await runNativeVoiceBenchmark();
+        setEngineStatus(res.status);
+        setEngineFeedback({
+          ok: true,
+          text: `Benchmark finished — EN ${res.benchmark.englishRtf}× RTF, HI ${res.benchmark.hindiRtf}× RTF, Hinglish ${res.benchmark.hinglishRtf}× RTF.`,
+        });
+      }
+      await refreshEngine();
+    } catch (err) {
+      setEngineFeedback({
+        ok: false,
+        text: err instanceof Error ? err.message : 'Engine operation failed.',
+      });
+    } finally {
+      setEngineBusy(null);
+    }
+  };
+
+  const handleStopPreview = () => {
+    nativeVoicePreviewPlayer.cancel();
+    browserTtsPreviewService.cancel();
+    setPreviewPlaying(false);
+    setPreviewPaused(false);
+  };
+
+  const handlePauseResume = () => {
+    if (!previewPlaying || settings.voiceOutputProvider === 'browser') return;
+    if (nativeVoicePreviewPlayer.isPaused()) {
+      nativeVoicePreviewPlayer.resume();
+      setPreviewPaused(false);
+    } else {
+      nativeVoicePreviewPlayer.pause();
+      setPreviewPaused(true);
+    }
+  };
+
+  const handlePreviewVoice = async (overridePhrase?: string, overrideStyle?: SpeakingStyleId) => {
+    if (previewPlaying && !overridePhrase) {
+      handleStopPreview();
+      return;
+    }
+    handleStopPreview();
+    setPreviewError(null);
+    setLastPreviewMeta(null);
+
+    const phrase = (overridePhrase ?? testPhrase).trim();
+    if (!phrase) return;
+
+    setPreviewPlaying(true);
+    setPreviewPaused(false);
+
+    if (settings.voiceOutputProvider === 'browser') {
+      const modulation = getEmotionalVoiceModulation({
+        userEmotionalContext: currentEmotion,
+        jarvisResponseIntention: currentEmotion,
+        baseRate: settings.speechPace,
+        baseVolume: settings.voiceVolume,
+        enabled: settings.emotionalVoiceDelivery,
+      });
+      await browserTtsPreviewService.speak(phrase, {
+        rate: modulation.rateMultiplier,
+        pitch: modulation.pitch,
+        volume: modulation.volumeMultiplier,
+        lang: settings.preferredLanguage === 'auto' ? 'en-GB' : settings.preferredLanguage,
+        voiceUri: settings.selectedVoiceUri || undefined,
+      });
+      setPreviewPlaying(false);
+      return;
+    }
+
+    const result = await nativeVoicePreviewPlayer.speak(phrase, {
+      provider: settings.voiceOutputProvider === 'native' ? 'native' : 'python-piper',
+      profileId: settings.nativeVoiceProfileId,
+      style: overrideStyle ?? settings.defaultSpeakingStyle,
+      emotion: settings.emotionalVoiceDelivery ? currentEmotion : 'neutral',
+      emotionalDeliveryEnabled: settings.emotionalVoiceDelivery,
+      language: settings.preferredLanguage,
+      hinglishSwitching: settings.hinglishSwitching,
+      speed: settings.speechPace,
+      pitchSemitones: settings.voicePitchSemitones,
+      expressiveness: settings.voiceExpressiveness,
+      intensity: settings.voiceIntensity,
+      volume: settings.voiceVolume,
+      effects: fx,
+      onStart: (meta) => setLastPreviewMeta(meta),
+    });
+
+    setPreviewPlaying(false);
+    setPreviewPaused(false);
+    if (!result.ok && result.error && result.error !== 'Cancelled.') {
+      setPreviewError(result.error);
+    } else if (result.meta) {
+      setLastPreviewMeta(result.meta);
+    }
+  };
 
   const handleToggleMicTest = async () => {
     if (testingMic) {
@@ -206,52 +428,62 @@ export const VoiceSettingsSection: React.FC<VoiceSettingsSectionProps> = ({
     onDisableMic();
   };
 
-  const handlePreviewVoice = async () => {
-    if (previewPlaying) {
-      elevenLabsPreviewPlayer.cancel();
-      browserTtsPreviewService.cancel();
-      setPreviewPlaying(false);
+  const handleUploadSample = async (file: File | null) => {
+    if (!file) return;
+    setVaultFeedback(null);
+    if (!rightsChecked) {
+      setVaultFeedback({
+        ok: false,
+        text: 'Confirm ownership/consent rights before saving a local voice sample.',
+      });
       return;
     }
-    setPreviewPlaying(true);
-    const sampleText =
-      settings.preferredLanguage === 'hi-IN'
-        ? 'नमस्ते, मैं जार्विस हूँ। मैं सुन रहा हूँ, बताइए आज हम किस विषय पर काम करें?'
-        : 'Good evening. I am JARVIS, ready to listen and assist whenever you need me.';
-
-    const modulation = getEmotionalVoiceModulation({
-      userEmotionalContext: currentEmotion,
-      jarvisResponseIntention: currentEmotion,
-      baseRate: settings.speechPace,
-      baseVolume: settings.voiceVolume,
-      enabled: settings.emotionalVoiceDelivery,
-    });
-
-    const useElevenLabs =
-      Boolean(voiceStatus?.elevenLabsConfigured) &&
-      settings.voiceOutputProvider !== 'browser';
-
-    if (useElevenLabs) {
-      const ok = await elevenLabsPreviewPlayer.speak(sampleText, {
-        voiceId: settings.elevenLabsVoiceId || undefined,
-        emotion: settings.emotionalVoiceDelivery ? currentEmotion : 'neutral',
-        speed: Math.max(0.7, Math.min(1.2, modulation.rateMultiplier)),
-        volume: modulation.volumeMultiplier,
+    if (consentText.trim().length < 16) {
+      setVaultFeedback({
+        ok: false,
+        text: 'Add a short written consent confirmation (at least 16 characters).',
       });
-      if (ok) {
-        setPreviewPlaying(false);
-        return;
-      }
+      return;
     }
+    setUploadingSample(true);
+    try {
+      const base64 = await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result ?? ''));
+        reader.onerror = () => reject(new Error('Failed to read audio file.'));
+        reader.readAsDataURL(file);
+      });
+      const updated = await uploadAuthorizedVoiceSample({
+        label: sampleLabel.trim() || file.name.replace(/\.[^.]+$/, ''),
+        mimeType: file.type || 'audio/wav',
+        audioBase64: base64,
+        rightsConfirmed: true,
+        consentStatement: consentText.trim(),
+      });
+      setCustomVault(updated);
+      setSampleLabel('');
+      setVaultFeedback({ ok: true, text: 'Authorized sample saved locally (no cloud upload).' });
+      if (fileInputRef.current) fileInputRef.current.value = '';
+    } catch (err) {
+      setVaultFeedback({
+        ok: false,
+        text: err instanceof Error ? err.message : 'Unable to store sample.',
+      });
+    } finally {
+      setUploadingSample(false);
+    }
+  };
 
-    await browserTtsPreviewService.speak(sampleText, {
-      rate: modulation.rateMultiplier,
-      pitch: modulation.pitch,
-      volume: modulation.volumeMultiplier,
-      lang: settings.preferredLanguage === 'auto' ? 'en-GB' : settings.preferredLanguage,
-      voiceUri: settings.selectedVoiceUri || undefined,
-    });
-    setPreviewPlaying(false);
+  const handleDeleteSample = async (id: string) => {
+    try {
+      const updated = await deleteAuthorizedVoiceSample(id);
+      setCustomVault(updated);
+    } catch (err) {
+      setVaultFeedback({
+        ok: false,
+        text: err instanceof Error ? err.message : 'Failed to delete sample.',
+      });
+    }
   };
 
   const recommendedFallbackVoice = selectBestVoice(
@@ -273,139 +505,316 @@ export const VoiceSettingsSection: React.FC<VoiceSettingsSectionProps> = ({
     enabled: settings.emotionalVoiceDelivery,
   });
 
+  const mappedStyleForEmotion = EMOTION_TO_SPEAKING_STYLE[currentEmotion] ?? 'neutral';
+
   return (
     <div className="space-y-6">
-      {/* 1. Voice Identity & Output */}
+      {/* 1. VOICE STUDIO — Local Native Engine Status & Model Manager */}
       <section className="rounded-2xl border border-white/[0.07] bg-[#0B0B0F] p-6 space-y-5">
         <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
-          <div>
-            <h2 className="text-[14px] font-medium text-[#F2F2F5]">Voice identity &amp; output</h2>
-            <p className="mt-1 text-[12px] text-[#8B8B96]">
-              Maintains one consistent deep, mature, composed male voice across English and Hindi.
-              {voiceStatus
-                ? voiceStatus.elevenLabsConfigured
-                  ? ` ElevenLabs voice output is active (${voiceStatus.elevenLabsModel ?? 'eleven_multilingual_v2'}) with automatic browser speech fallback.`
-                  : voiceStatus.openRouterConfigured
-                    ? ` Voice runs via local browser speech + OpenRouter (${voiceStatus.chatModel}). Add an optional ElevenLabs key in API & Integrations for neural voice synthesis.`
-                    : ' Configure your OpenRouter key in API & Integrations for live AI voice replies; local speech preview works now.'
-                : ''}
-            </p>
+          <div className="flex items-start gap-3">
+            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-white/[0.08] bg-[#14141B] text-[#A78BFA]">
+              <AudioLines className="h-5 w-5" />
+            </div>
+            <div>
+              <div className="flex flex-wrap items-center gap-2">
+                <h2 className="text-[15px] font-medium text-[#F2F2F5]">
+                  JARVIS Voice Studio (Local Native Engine)
+                </h2>
+                <span
+                  className={`inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[11px] font-medium ${
+                    engineStatus?.offlineReady
+                      ? 'bg-emerald-500/15 text-emerald-300'
+                      : engineStatus?.installed
+                        ? 'bg-amber-500/15 text-amber-300'
+                        : 'bg-white/[0.06] text-[#8B8B96]'
+                  }`}
+                >
+                  {engineStatus?.offlineReady ? (
+                    <>
+                      <CheckCircle2 className="h-3 w-3" />
+                      Offline Ready
+                    </>
+                  ) : engineStatus?.installed ? (
+                    'Partial cache'
+                  ) : (
+                    'Not installed'
+                  )}
+                </span>
+                {engineStatus?.loaded && (
+                  <span className="rounded-md bg-[#7C3AED]/20 px-2 py-0.5 text-[11px] font-medium text-[#DDD6FE]">
+                    Loaded in RAM
+                  </span>
+                )}
+              </div>
+              <p className="mt-1 max-w-[65ch] text-[12px] text-[#8B8B96]">
+                {pythonStatus?.offlineReady ? (
+                  <>
+                    Fast <strong className="text-emerald-300">Python Piper ONNX</strong> is ready offline
+                    ({pythonStatus.installedModels.length} models · {formatBytes(pythonStatus.modelCacheBytes)}
+                    {pythonStatus.lastBenchmark ? ` · EN ${pythonStatus.lastBenchmark.englishRtf}× RTF` : ''}).{' '}
+                  </>
+                ) : null}
+                Also supports <strong className="text-[#C4C4CE]">Kokoro-82M ONNX</strong> directly on your machine—zero cloud TTS fees, zero external voice API keys.
+              </p>
+            </div>
           </div>
+
           <button
             type="button"
-            onClick={() => void handlePreviewVoice()}
-            className="inline-flex items-center gap-2 self-start rounded-lg border border-white/[0.12] bg-[#14141B] px-3.5 py-2 text-[12px] font-medium text-[#F2F2F5] transition-colors hover:border-white/[0.24] whitespace-nowrap shrink-0"
+            onClick={() => void refreshEngine()}
+            className="inline-flex items-center gap-1.5 self-start rounded-lg border border-white/[0.1] px-3 py-1.5 text-[12px] text-[#A1A1AA] hover:text-[#F2F2F5]"
           >
-            {previewPlaying ? (
-              <>
-                <Square className="h-3.5 w-3.5 fill-current" />
-                Stop preview
-              </>
-            ) : (
-              <>
-                <Play className="h-3.5 w-3.5" />
-                Preview voice
-              </>
-            )}
+            <RefreshCw className="h-3.5 w-3.5" />
+            Refresh
           </button>
+        </div>
+
+        {/* Real Engine Telemetry */}
+        <div className="grid grid-cols-2 gap-3 rounded-xl border border-white/[0.06] bg-[#08080B] p-4 sm:grid-cols-4 text-[12px]">
+          <div>
+            <div className="text-[11px] text-[#6E6E7A]">Model cache</div>
+            <div className="mt-0.5 font-mono text-[#F2F2F5] tabular-nums">
+              {engineStatus ? formatBytes(engineStatus.modelCacheBytes) : '—'}
+            </div>
+          </div>
+          <div>
+            <div className="text-[11px] text-[#6E6E7A]">Voice vectors</div>
+            <div className="mt-0.5 font-mono text-[#F2F2F5] tabular-nums">
+              {engineStatus
+                ? `${engineStatus.voicesCached.length} / ${engineStatus.voicesCached.length + engineStatus.voicesMissing.length}`
+                : '—'}
+            </div>
+          </div>
+          <div>
+            <div className="text-[11px] text-[#6E6E7A]">Compute device</div>
+            <div className="mt-0.5 font-mono text-[#F2F2F5] uppercase">
+              {engineStatus ? `${engineStatus.device} (${engineStatus.dtype})` : '—'}
+            </div>
+          </div>
+          <div>
+            <div className="text-[11px] text-[#6E6E7A]">Process RAM</div>
+            <div className="mt-0.5 font-mono text-[#F2F2F5] tabular-nums">
+              {engineStatus ? `${engineStatus.rssMemoryMb} MB` : '—'}
+            </div>
+          </div>
+        </div>
+
+        {engineStatus && (
+          <div className="flex items-start gap-2 text-[11px] text-[#8B8B96]">
+            <Cpu className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[#A78BFA]" />
+            <span>
+              {engineStatus.gpuNote} Hindi phonemizer:{' '}
+              <span className="font-mono text-[#C4C4CE]">{engineStatus.phonemeEngineHindi}</span>.
+              {voiceStatus?.openRouterConfigured
+                ? ` Conversation brain: OpenRouter (${voiceStatus.chatModel}).`
+                : ''}
+            </span>
+          </div>
+        )}
+
+        {/* Model Management Actions */}
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            disabled={engineBusy !== null}
+            onClick={() => void handleEngineAction('install')}
+            className="inline-flex items-center gap-1.5 rounded-lg bg-[#F2F2F5] px-3.5 py-2 text-[12px] font-medium text-[#050507] hover:bg-white disabled:opacity-45"
+          >
+            {engineBusy === 'install' ? (
+              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+            ) : (
+              <Download className="h-3.5 w-3.5" />
+            )}
+            {engineStatus?.offlineReady ? 'Verify / Re-cache model' : 'Install / Download model'}
+          </button>
+
+          <button
+            type="button"
+            disabled={engineBusy !== null || !engineStatus?.installed || engineStatus?.loaded}
+            onClick={() => void handleEngineAction('warmup')}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-white/[0.12] bg-[#14141B] px-3 py-2 text-[12px] text-[#F2F2F5] hover:border-white/[0.25] disabled:opacity-40"
+          >
+            {engineBusy === 'warmup' && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+            Load into memory
+          </button>
+
+          {engineStatus?.loaded && (
+            <button
+              type="button"
+              disabled={engineBusy !== null}
+              onClick={() => void handleEngineAction('unload')}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-white/[0.1] px-3 py-2 text-[12px] text-[#C4C4CE] hover:border-white/[0.25] disabled:opacity-40"
+            >
+              Unload
+            </button>
+          )}
+
+          <button
+            type="button"
+            disabled={engineBusy !== null || !engineStatus?.offlineReady}
+            onClick={() => void handleEngineAction('benchmark')}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-white/[0.12] bg-[#14141B] px-3 py-2 text-[12px] text-[#C4C4CE] hover:border-white/[0.25] disabled:opacity-40"
+          >
+            {engineBusy === 'benchmark' ? (
+              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+            ) : (
+              <Activity className="h-3.5 w-3.5" />
+            )}
+            Run real benchmark
+          </button>
+
+          {pythonStatus?.offlineReady && (
+            <button
+              type="button"
+              disabled={engineBusy !== null}
+              onClick={() => void handleEngineAction('py-warmup')}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-3 py-2 text-[12px] text-emerald-200 hover:bg-emerald-500/20 disabled:opacity-40"
+            >
+              {engineBusy === 'py-warmup' && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+              {pythonStatus.loaded ? 'Python Piper Warm' : 'Warm Python Piper'}
+            </button>
+          )}
+
+          {pythonStatus?.offlineReady && (
+            <button
+              type="button"
+              disabled={engineBusy !== null}
+              onClick={() => void handleEngineAction('py-benchmark')}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-white/[0.12] bg-[#14141B] px-3 py-2 text-[12px] text-[#C4C4CE] hover:border-white/[0.25] disabled:opacity-40"
+            >
+              {engineBusy === 'py-benchmark' ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <Activity className="h-3.5 w-3.5" />
+              )}
+              Benchmark Python TTS
+            </button>
+          )}
+
+          {engineStatus?.installed && (
+            <button
+              type="button"
+              disabled={engineBusy !== null}
+              onClick={() => void handleEngineAction('delete')}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-red-500/25 px-3 py-2 text-[12px] text-red-300 hover:bg-red-950/30 disabled:opacity-40"
+            >
+              <Trash2 className="h-3.5 w-3.5" />
+              Delete cache
+            </button>
+          )}
+        </div>
+
+        {engineFeedback && (
+          <div
+            className={`flex items-start gap-2 rounded-xl border px-3.5 py-2.5 text-[12px] ${
+              engineFeedback.ok
+                ? 'border-emerald-500/25 bg-emerald-950/20 text-emerald-200'
+                : 'border-red-500/25 bg-red-950/20 text-red-200'
+            }`}
+          >
+            {engineFeedback.ok ? (
+              <CheckCircle2 className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+            ) : (
+              <XCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+            )}
+            <span>{engineFeedback.text}</span>
+          </div>
+        )}
+
+        {engineStatus?.lastBenchmark && (
+          <div className="rounded-xl border border-white/[0.06] bg-[#08080B] p-4 space-y-2">
+            <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-[#8B8B96]">
+              <span>Last measured local benchmark ({engineStatus.lastBenchmark.device.toUpperCase()} / {engineStatus.lastBenchmark.dtype})</span>
+              <span className="font-mono">
+                {new Date(engineStatus.lastBenchmark.measuredAtIso).toLocaleString()}
+              </span>
+            </div>
+            <div className="grid grid-cols-1 gap-2 sm:grid-cols-3 text-[12px] font-mono tabular-nums">
+              <div className="rounded-lg border border-white/[0.05] px-3 py-2">
+                <div className="font-sans text-[10px] text-[#6E6E7A]">English</div>
+                <div className="text-[#F2F2F5]">
+                  {engineStatus.lastBenchmark.englishSynthMs}ms / {engineStatus.lastBenchmark.englishDurationMs}ms ({engineStatus.lastBenchmark.englishRtf}× RTF)
+                </div>
+              </div>
+              <div className="rounded-lg border border-white/[0.05] px-3 py-2">
+                <div className="font-sans text-[10px] text-[#6E6E7A]">Hindi (Devanagari)</div>
+                <div className="text-[#F2F2F5]">
+                  {engineStatus.lastBenchmark.hindiSynthMs}ms / {engineStatus.lastBenchmark.hindiDurationMs}ms ({engineStatus.lastBenchmark.hindiRtf}× RTF)
+                </div>
+              </div>
+              <div className="rounded-lg border border-white/[0.05] px-3 py-2">
+                <div className="font-sans text-[10px] text-[#6E6E7A]">Hinglish Mixed</div>
+                <div className="text-[#F2F2F5]">
+                  {engineStatus.lastBenchmark.hinglishSynthMs}ms / {engineStatus.lastBenchmark.hinglishDurationMs}ms ({engineStatus.lastBenchmark.hinglishRtf}× RTF)
+                </div>
+              </div>
+            </div>
+          </div>
+        )}
+      </section>
+
+      {/* 2. Voice Identity, Speech Enable, Test Phrase & Preview */}
+      <section className="rounded-2xl border border-white/[0.07] bg-[#0B0B0F] p-6 space-y-5">
+        <div className="border-b border-white/[0.06] pb-2">
+          <ToggleRow
+            title="Enable spoken JARVIS replies"
+            description="Master toggle for text-to-speech playback across voice and chat replies."
+            checked={settings.voiceEnabled}
+            onToggle={() => onUpdateSettings({ voiceEnabled: !settings.voiceEnabled })}
+          />
         </div>
 
         <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
           <label className="block">
-            <span className="text-[12px] text-[#A1A1AA]">Voice output engine</span>
+            <span className="text-[12px] text-[#A1A1AA]">Speech output engine</span>
             <select
-              aria-label="Voice output engine"
+              aria-label="Speech output engine"
               value={settings.voiceOutputProvider}
               onChange={(e) =>
                 onUpdateSettings({ voiceOutputProvider: e.target.value as VoiceOutputProvider })
               }
               className="mt-1.5 w-full rounded-lg border border-white/[0.1] bg-[#14141B] px-3 py-2 text-[12px] text-[#F2F2F5] outline-none focus:border-[#7C3AED]/60"
             >
-              <option value="auto">
-                Auto ({voiceStatus?.elevenLabsConfigured ? 'ElevenLabs active' : 'Browser speech fallback'})
-              </option>
-              <option value="elevenlabs">ElevenLabs TTS</option>
-              <option value="browser">Browser speech only</option>
+              <option value="python-piper">JARVIS Fast Python (Piper ONNX · Local)</option>
+              <option value="native">JARVIS Kokoro-82M ONNX (Node · Local)</option>
+              <option value="browser">Browser Speech Synthesis (manual mode)</option>
             </select>
           </label>
 
           <label className="block">
-            <span className="text-[12px] text-[#A1A1AA]">ElevenLabs voice</span>
-            {elevenLabsVoices.length > 0 ? (
-              <select
-                aria-label="ElevenLabs voice"
-                value={settings.elevenLabsVoiceId}
-                onChange={(e) => onUpdateSettings({ elevenLabsVoiceId: e.target.value })}
-                className="mt-1.5 w-full rounded-lg border border-white/[0.1] bg-[#14141B] px-3 py-2 text-[12px] text-[#F2F2F5] outline-none focus:border-[#7C3AED]/60"
-              >
-                <option value="">
-                  Server default ({voiceStatus?.elevenLabsDefaultVoiceId || 'Daniel'})
-                </option>
-                {elevenLabsVoices.map((v) => (
-                  <option key={v.voiceId} value={v.voiceId}>
-                    {v.name}
-                    {v.accent ? ` — ${v.accent}` : ''}
-                  </option>
-                ))}
-              </select>
-            ) : (
-              <input
-                type="text"
-                aria-label="ElevenLabs voice ID"
-                value={settings.elevenLabsVoiceId}
-                onChange={(e) =>
-                  onUpdateSettings({
-                    elevenLabsVoiceId: e.target.value.replace(/[^a-zA-Z0-9]/g, '').slice(0, 48),
-                  })
-                }
-                placeholder={
-                  voiceStatus?.elevenLabsConfigured
-                    ? `Default (${voiceStatus.elevenLabsDefaultVoiceId})`
-                    : 'Add key in API & Integrations'
-                }
-                className="mt-1.5 w-full rounded-lg border border-white/[0.1] bg-[#14141B] px-3 py-2 text-[12px] text-[#F2F2F5] placeholder:text-[#5C5C66] outline-none focus:border-[#7C3AED]/60 font-mono"
-              />
-            )}
-            <p className="mt-1 text-[11px] text-[#5C5C66]">
-              {voiceStatus?.elevenLabsConfigured ? (
-                'Choose any voice from your ElevenLabs library, or leave blank for default.'
-              ) : (
-                <>
-                  Optional neural TTS.{' '}
-                  {onOpenIntegrations ? (
-                    <button
-                      type="button"
-                      onClick={onOpenIntegrations}
-                      className="text-[#C4B5FD] underline underline-offset-2 hover:text-[#EDE9FE]"
-                    >
-                      Configure in API &amp; Integrations
-                    </button>
-                  ) : (
-                    'Configure in Settings → API & Integrations.'
-                  )}
-                </>
-              )}
-            </p>
-          </label>
-
-          <label className="block">
-            <span className="text-[12px] text-[#A1A1AA]">Browser fallback voice</span>
+            <span className="text-[12px] text-[#A1A1AA]">Original synthetic voice identity</span>
             <select
-              aria-label="Browser fallback voice"
-              value={settings.selectedVoiceUri}
-              onChange={(e) => onUpdateSettings({ selectedVoiceUri: e.target.value })}
+              aria-label="Original synthetic voice identity"
+              value={settings.nativeVoiceProfileId}
+              onChange={(e) => onUpdateSettings({ nativeVoiceProfileId: e.target.value })}
               className="mt-1.5 w-full rounded-lg border border-white/[0.1] bg-[#14141B] px-3 py-2 text-[12px] text-[#F2F2F5] outline-none focus:border-[#7C3AED]/60"
             >
-              <option value="">
-                Auto (best British / Indian English or Hindi
-                {recommendedFallbackVoice ? `: ${recommendedFallbackVoice.name}` : ''})
-              </option>
-              {browserVoices.map((v) => (
-                <option key={v.voiceURI} value={v.voiceURI}>
-                  {v.name} ({v.lang})
+              {NATIVE_VOICE_PROFILES.map((p) => (
+                <option key={p.id} value={p.id}>
+                  {p.name} — {p.tagline}
                 </option>
               ))}
             </select>
+          </label>
+
+          <label className="block">
+            <span className="text-[12px] text-[#A1A1AA]">Default speaking style (15 styles)</span>
+            <select
+              aria-label="Default speaking style"
+              value={settings.defaultSpeakingStyle}
+              onChange={(e) =>
+                onUpdateSettings({ defaultSpeakingStyle: e.target.value as SpeakingStyleId })
+              }
+              className="mt-1.5 w-full rounded-lg border border-white/[0.1] bg-[#14141B] px-3 py-2 text-[12px] text-[#F2F2F5] outline-none focus:border-[#7C3AED]/60"
+            >
+              {SPEAKING_STYLES.map((s) => (
+                <option key={s.key} value={s.key}>
+                  {s.label} — {s.description}
+                </option>
+              ))}
+            </select>
+            <p className="mt-1 text-[11px] text-[#6E6E7A]">{activeStyle.engineControlSummary}</p>
           </label>
 
           <label className="block">
@@ -426,59 +835,330 @@ export const VoiceSettingsSection: React.FC<VoiceSettingsSectionProps> = ({
                 </option>
               ))}
             </select>
-            <p className="mt-1 text-[11px] text-[#5C5C66]">
-              English &amp; Hindi are active. Assamese (অসমীয়া) is reserved in the language contract for a future update.
-            </p>
+          </label>
+        </div>
+
+        {/* Blend recipe provenance note */}
+        <div className="rounded-xl border border-white/[0.06] bg-[#08080B] px-4 py-3 text-[11px] text-[#8B8B96] space-y-1">
+          <div className="font-medium text-[#C4C4CE]">
+            {activeProfile.name} · Synthetic Blend Recipe
+          </div>
+          <div className="font-mono text-[#A1A1AA]">
+            EN: {activeProfile.englishBlend.map((b) => `${b.voiceId} (${Math.round(b.weight * 100)}%)`).join(' + ')}
+          </div>
+          <div className="font-mono text-[#A1A1AA]">
+            HI: {activeProfile.hindiBlend.map((b) => `${b.voiceId} (${Math.round(b.weight * 100)}%)`).join(' + ')}
+          </div>
+          <p>{activeProfile.provenance}</p>
+        </div>
+
+        {settings.voiceOutputProvider === 'browser' && (
+          <label className="block max-w-md">
+            <span className="text-[12px] text-[#A1A1AA]">Browser voice selection</span>
+            <select
+              aria-label="Browser voice selection"
+              value={settings.selectedVoiceUri}
+              onChange={(e) => onUpdateSettings({ selectedVoiceUri: e.target.value })}
+              className="mt-1.5 w-full rounded-lg border border-white/[0.1] bg-[#14141B] px-3 py-2 text-[12px] text-[#F2F2F5] outline-none focus:border-[#7C3AED]/60"
+            >
+              <option value="">
+                Auto (best British / Indian English or Hindi
+                {recommendedFallbackVoice ? `: ${recommendedFallbackVoice.name}` : ''})
+              </option>
+              {browserVoices.map((v) => (
+                <option key={v.voiceURI} value={v.voiceURI}>
+                  {v.name} ({v.lang})
+                </option>
+              ))}
+            </select>
+          </label>
+        )}
+
+        {/* Hinglish Toggle */}
+        <div className="border-t border-white/[0.06]">
+          <ToggleRow
+            title="Hindi–English code-switching (Hinglish)"
+            description="Automatically routes Devanagari segments through Hindi phonemization + hm_omega/hm_psi blend and Latin segments through English phonology."
+            checked={settings.hinglishSwitching}
+            onToggle={() => onUpdateSettings({ hinglishSwitching: !settings.hinglishSwitching })}
+          />
+        </div>
+
+        {/* Sliders: Speed, Pitch, Expressiveness, Intensity, Volume */}
+        <div className="grid grid-cols-1 gap-5 sm:grid-cols-2 border-t border-white/[0.06] pt-4">
+          <label className="block">
+            <div className="flex justify-between text-[12px]">
+              <span className="text-[#A1A1AA]">Speaking speed (neural)</span>
+              <span className="font-mono text-[#F2F2F5] tabular-nums">
+                {settings.speechPace.toFixed(2)}×
+              </span>
+            </div>
+            <input
+              type="range"
+              min={0.75}
+              max={1.65}
+              step={0.01}
+              value={settings.speechPace}
+              onChange={(e) => onUpdateSettings({ speechPace: parseFloat(e.target.value) })}
+              className="mt-2 w-full"
+            />
           </label>
 
-          <div className="space-y-4">
-            <label className="block">
-              <div className="flex items-center justify-between text-[12px]">
-                <span className="text-[#A1A1AA]">Speaking speed</span>
-                <span className="font-mono text-[#F2F2F5] tabular-nums">
-                  {settings.speechPace.toFixed(2)}×
-                </span>
-              </div>
-              <input
-                type="range"
-                min={0.7}
-                max={1.4}
-                step={0.05}
-                value={settings.speechPace}
-                onChange={(e) =>
-                  onUpdateSettings({ speechPace: parseFloat(e.target.value) })
-                }
-                className="mt-2 w-full"
-              />
-            </label>
+          <label className="block">
+            <div className="flex justify-between text-[12px]">
+              <span className="text-[#A1A1AA]">Pitch offset (playback DSP)</span>
+              <span className="font-mono text-[#F2F2F5] tabular-nums">
+                {settings.voicePitchSemitones > 0 ? '+' : ''}
+                {settings.voicePitchSemitones.toFixed(2)} st
+              </span>
+            </div>
+            <input
+              type="range"
+              min={-2.5}
+              max={1.5}
+              step={0.05}
+              value={settings.voicePitchSemitones}
+              onChange={(e) =>
+                onUpdateSettings({ voicePitchSemitones: parseFloat(e.target.value) })
+              }
+              className="mt-2 w-full"
+            />
+          </label>
 
-            <label className="block">
-              <div className="flex items-center justify-between text-[12px]">
-                <span className="inline-flex items-center gap-1.5 text-[#A1A1AA]">
-                  <Volume2 className="h-3.5 w-3.5" />
-                  Voice volume
-                </span>
-                <span className="font-mono text-[#F2F2F5] tabular-nums">
-                  {Math.round(settings.voiceVolume * 100)}%
-                </span>
-              </div>
-              <input
-                type="range"
-                min={0.1}
-                max={1.0}
-                step={0.05}
-                value={settings.voiceVolume}
-                onChange={(e) =>
-                  onUpdateSettings({ voiceVolume: parseFloat(e.target.value) })
-                }
-                className="mt-2 w-full"
-              />
-            </label>
+          <label className="block">
+            <div className="flex justify-between text-[12px]">
+              <span className="text-[#A1A1AA]">Expressiveness (blend &amp; style shift)</span>
+              <span className="font-mono text-[#F2F2F5] tabular-nums">
+                {Math.round(settings.voiceExpressiveness * 100)}%
+              </span>
+            </div>
+            <input
+              type="range"
+              min={0}
+              max={1}
+              step={0.05}
+              value={settings.voiceExpressiveness}
+              onChange={(e) =>
+                onUpdateSettings({ voiceExpressiveness: parseFloat(e.target.value) })
+              }
+              className="mt-2 w-full"
+            />
+          </label>
+
+          <label className="block">
+            <div className="flex justify-between text-[12px]">
+              <span className="text-[#A1A1AA]">Voice intensity</span>
+              <span className="font-mono text-[#F2F2F5] tabular-nums">
+                {Math.round(settings.voiceIntensity * 100)}%
+              </span>
+            </div>
+            <input
+              type="range"
+              min={0.75}
+              max={1.2}
+              step={0.05}
+              value={settings.voiceIntensity}
+              onChange={(e) => onUpdateSettings({ voiceIntensity: parseFloat(e.target.value) })}
+              className="mt-2 w-full"
+            />
+          </label>
+
+          <label className="block sm:col-span-2">
+            <div className="flex justify-between text-[12px]">
+              <span className="inline-flex items-center gap-1.5 text-[#A1A1AA]">
+                <Volume2 className="h-3.5 w-3.5" />
+                Master output volume
+              </span>
+              <span className="font-mono text-[#F2F2F5] tabular-nums">
+                {Math.round(settings.voiceVolume * 100)}%
+              </span>
+            </div>
+            <input
+              type="range"
+              min={0.1}
+              max={1.0}
+              step={0.05}
+              value={settings.voiceVolume}
+              onChange={(e) => onUpdateSettings({ voiceVolume: parseFloat(e.target.value) })}
+              className="mt-2 w-full"
+            />
+          </label>
+        </div>
+
+        {/* Live Test Phrase & Playback Controls */}
+        <div className="space-y-3 border-t border-white/[0.06] pt-4">
+          <label className="block">
+            <span className="text-[12px] text-[#A1A1AA]">Test phrase (English, Hindi, or Hinglish)</span>
+            <textarea
+              rows={2}
+              value={testPhrase}
+              onChange={(e) => setTestPhrase(e.target.value)}
+              className="mt-1.5 w-full rounded-xl border border-white/[0.1] bg-[#14141B] px-3 py-2 text-[12px] text-[#F2F2F5] outline-none focus:border-[#7C3AED]/60"
+            />
+          </label>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => void handlePreviewVoice()}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-[#F2F2F5] px-4 py-2 text-[12px] font-medium text-[#050507] hover:bg-white"
+            >
+              {previewPlaying ? (
+                <>
+                  <Square className="h-3.5 w-3.5 fill-current" />
+                  Stop
+                </>
+              ) : (
+                <>
+                  <Play className="h-3.5 w-3.5" />
+                  Preview voice
+                </>
+              )}
+            </button>
+
+            {previewPlaying && settings.voiceOutputProvider !== 'browser' && (
+              <button
+                type="button"
+                onClick={handlePauseResume}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-white/[0.12] bg-[#14141B] px-3 py-2 text-[12px] text-[#F2F2F5] hover:border-white/[0.25]"
+              >
+                {previewPaused ? <Play className="h-3.5 w-3.5" /> : <Pause className="h-3.5 w-3.5" />}
+                {previewPaused ? 'Resume' : 'Pause'}
+              </button>
+            )}
+
+            <button
+              type="button"
+              onClick={() =>
+                void handlePreviewVoice(
+                  'नमस्ते, मैं जार्विस हूँ। सभी लोकल सिस्टम तैयार हैं।',
+                  'calm',
+                )
+              }
+              className="rounded-lg border border-white/[0.1] px-3 py-2 text-[11px] text-[#C4C4CE] hover:border-white/[0.24]"
+            >
+              Test Hindi
+            </button>
+            <button
+              type="button"
+              onClick={() =>
+                void handlePreviewVoice(
+                  'आज हम TypeScript API और SQLite performance चेक करेंगे।',
+                  'analytical',
+                )
+              }
+              className="rounded-lg border border-white/[0.1] px-3 py-2 text-[11px] text-[#C4C4CE] hover:border-white/[0.24]"
+            >
+              Test Hinglish
+            </button>
           </div>
+
+          {previewError && (
+            <div className="rounded-xl border border-red-500/30 bg-red-950/20 px-3.5 py-2 text-[12px] text-red-200">
+              {previewError}
+            </div>
+          )}
+
+          {lastPreviewMeta && (
+            <div className="rounded-lg border border-white/[0.06] bg-[#08080B] px-3 py-2 font-mono text-[11px] text-[#A1A1AA]">
+              Last synthesis: {lastPreviewMeta.voiceId} · style={lastPreviewMeta.styleUsed} · lang={lastPreviewMeta.lang}
+              {lastPreviewMeta.codeSwitched ? ' (code-switched)' : ''} · synth={lastPreviewMeta.synthMs}ms · audio={lastPreviewMeta.durationMs}ms · RTF={lastPreviewMeta.rtf}× · G2P={lastPreviewMeta.phonemeEngine}
+            </div>
+          )}
         </div>
       </section>
 
-      {/* 2. Master Microphone Privacy & Permission Control */}
+      {/* 3. Optional Audio Effects DSP Chain (with Raw Voice Bypass) */}
+      <section className="rounded-2xl border border-white/[0.07] bg-[#0B0B0F] p-6 space-y-4">
+        <div className="flex flex-col gap-2 sm:flex-row sm:items-start sm:justify-between">
+          <div className="flex items-start gap-2.5">
+            <Sliders className="mt-0.5 h-4 w-4 text-[#A78BFA]" />
+            <div>
+              <h2 className="text-[14px] font-medium text-[#F2F2F5]">
+                Optional Audio Effects (Web Audio DSP)
+              </h2>
+              <p className="mt-0.5 text-[12px] text-[#8B8B96]">
+                Shapes vocal warmth, resonance, and subtle metallic sheen post-synthesis. Turn on Raw Bypass to hear unmodified Kokoro-82M output directly.
+              </p>
+            </div>
+          </div>
+          <div className="flex gap-2">
+            <button
+              type="button"
+              onClick={() => updateFx(DEFAULT_VOICE_EFFECTS)}
+              className="rounded-lg border border-white/[0.1] px-2.5 py-1 text-[11px] text-[#C4C4CE] hover:border-white/[0.25]"
+            >
+              JARVIS Preset
+            </button>
+            <button
+              type="button"
+              onClick={() => updateFx(RAW_VOICE_EFFECTS)}
+              className="rounded-lg border border-white/[0.1] px-2.5 py-1 text-[11px] text-[#C4C4CE] hover:border-white/[0.25]"
+            >
+              Raw Voice
+            </button>
+          </div>
+        </div>
+
+        <div className="divide-y divide-white/[0.06] border-t border-white/[0.06]">
+          <ToggleRow
+            title="Enable DSP processing"
+            description="Applies EQ, subtle metallic texture, de-essing, and gentle compression."
+            checked={fx.enabled}
+            onToggle={() => updateFx({ enabled: !fx.enabled })}
+          />
+          <ToggleRow
+            title="Raw voice bypass"
+            description="Compare raw neural synthesis output directly with zero post-processing."
+            checked={fx.rawBypass}
+            onToggle={() => updateFx({ rawBypass: !fx.rawBypass })}
+          />
+          <ToggleRow
+            title="Loudness normalization"
+            description="Applies gentle makeup gain for consistent perceived loudness."
+            checked={fx.normalizeLoudness}
+            onToggle={() => updateFx({ normalizeLoudness: !fx.normalizeLoudness })}
+          />
+        </div>
+
+        <div
+          className={`grid grid-cols-1 gap-4 sm:grid-cols-2 pt-2 ${
+            !fx.enabled || fx.rawBypass ? 'opacity-45 pointer-events-none' : ''
+          }`}
+        >
+          {[
+            { label: 'Low-end warmth (105 Hz)', key: 'lowShelfDb' as const, min: -3, max: 4, step: 0.2, unit: ' dB' },
+            { label: 'Lower-mid body (250 Hz)', key: 'lowMidDb' as const, min: -3, max: 4, step: 0.2, unit: ' dB' },
+            { label: 'Presence clarity (2.4 kHz)', key: 'presenceDb' as const, min: -3, max: 4, step: 0.2, unit: ' dB' },
+            { label: 'Subtle metallic texture', key: 'metallicTexture' as const, min: 0, max: 0.4, step: 0.02, unit: '%' },
+            { label: 'De-esser (6.2 kHz)', key: 'deEssAmount' as const, min: 0, max: 1, step: 0.05, unit: '%' },
+            { label: 'Compression', key: 'compressionAmount' as const, min: 0, max: 1, step: 0.05, unit: '%' },
+            { label: 'Subtle room reflection', key: 'spatialMix' as const, min: 0, max: 0.28, step: 0.02, unit: '%' },
+          ].map((ctrl) => (
+            <label key={ctrl.key} className="block">
+              <div className="flex justify-between text-[12px]">
+                <span className="text-[#A1A1AA]">{ctrl.label}</span>
+                <span className="font-mono text-[#F2F2F5] tabular-nums">
+                  {ctrl.unit === '%'
+                    ? `${Math.round(fx[ctrl.key] * 100)}%`
+                    : `${fx[ctrl.key] > 0 ? '+' : ''}${fx[ctrl.key].toFixed(1)}${ctrl.unit}`}
+                </span>
+              </div>
+              <input
+                type="range"
+                min={ctrl.min}
+                max={ctrl.max}
+                step={ctrl.step}
+                value={fx[ctrl.key]}
+                onChange={(e) => updateFx({ [ctrl.key]: parseFloat(e.target.value) })}
+                className="mt-1.5 w-full"
+              />
+            </label>
+          ))}
+        </div>
+      </section>
+
+      {/* 4. Master Microphone Privacy & Permission Control */}
       <section className="rounded-2xl border border-white/[0.07] bg-[#0B0B0F] p-6 space-y-5">
         <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
           <div>
@@ -564,7 +1244,7 @@ export const VoiceSettingsSection: React.FC<VoiceSettingsSectionProps> = ({
 
         {micPermission === 'denied' && (
           <div className="rounded-xl border border-red-500/30 bg-red-950/20 px-4 py-3 text-[12px] leading-relaxed text-red-200">
-            Microphone access is currently blocked. Wake-word detection cannot listen while permission is denied. Enable access in your browser site settings and in Windows Settings → Privacy &amp; security → Microphone.
+            Microphone access is currently blocked. Enable access in your browser site settings and in Windows Settings → Privacy &amp; security → Microphone.
           </div>
         )}
 
@@ -600,9 +1280,7 @@ export const VoiceSettingsSection: React.FC<VoiceSettingsSectionProps> = ({
           </div>
         )}
 
-        {micTestMessage && (
-          <p className="text-[12px] text-[#A1A1AA]">{micTestMessage}</p>
-        )}
+        {micTestMessage && <p className="text-[12px] text-[#A1A1AA]">{micTestMessage}</p>}
 
         <div className="flex items-start gap-2.5 rounded-xl border border-white/[0.06] bg-white/[0.02] px-3.5 py-2.5 text-[11px] leading-relaxed text-[#8B8B96]">
           <ShieldAlert className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[#A78BFA]" />
@@ -612,7 +1290,7 @@ export const VoiceSettingsSection: React.FC<VoiceSettingsSectionProps> = ({
         </div>
       </section>
 
-      {/* 3. Wake-Word Standby, Sleep Commands & Desktop Compatibility */}
+      {/* 5. Wake-Word Standby & Sleep Commands */}
       <section className="rounded-2xl border border-white/[0.07] bg-[#0B0B0F] p-6 space-y-5">
         <div>
           <h2 className="text-[14px] font-medium text-[#F2F2F5]">Wake-word standby &amp; conversation mode</h2>
@@ -645,7 +1323,7 @@ export const VoiceSettingsSection: React.FC<VoiceSettingsSectionProps> = ({
         <div className="divide-y divide-white/[0.06] border-t border-white/[0.06]">
           <ToggleRow
             title='Wake-word standby ("Jarvis")'
-            description='Listens locally in this open tab for "Jarvis" → responds "Yes?" → activates the conversation mic automatically. Does not send standby audio to OpenRouter.'
+            description='Listens locally in this open tab for "Jarvis" → responds "Yes?" → activates the conversation mic automatically.'
             checked={settings.wakeWordEnabled}
             onToggle={() => onUpdateSettings({ wakeWordEnabled: !settings.wakeWordEnabled })}
           />
@@ -657,7 +1335,6 @@ export const VoiceSettingsSection: React.FC<VoiceSettingsSectionProps> = ({
           />
         </div>
 
-        {/* Configurable Sleep Commands */}
         <div className="space-y-3 border-t border-white/[0.06] pt-4">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
@@ -779,66 +1456,18 @@ export const VoiceSettingsSection: React.FC<VoiceSettingsSectionProps> = ({
             />
           </label>
         </div>
-
-        {/* Honest Browser Prototype vs Native Windows Desktop Companion */}
-        <div className="rounded-xl border border-white/[0.06] bg-[#07070B] p-4 space-y-2 text-[11.5px] leading-relaxed text-[#8B8B96]">
-          <div className="text-[12px] font-medium text-[#E4E4EA]">
-            Browser prototype vs. Windows desktop companion
-          </div>
-          <p>
-            <strong className="text-[#C4C4CE]">Works now (browser prototype):</strong> Saying &ldquo;Jarvis&rdquo; → &ldquo;Yes?&rdquo;, auto-activating conversation mode, follow-up replies via OpenRouter, local sleep commands, inactivity timeout, and the master microphone privacy switch while this browser tab is open with microphone permission granted.
-          </p>
-          <p>
-            <strong className="text-[#C4C4CE]">Requires future native Windows companion (not yet implemented):</strong> Always-on wake-word detection when the browser is closed or minimised, Windows system tray operation, waking from minimised state, launch on Windows startup, and fully offline on-device wake-word engines (browser Web Speech API itself relies on the browser vendor&apos;s speech engine).
-          </p>
-        </div>
       </section>
 
-      {/* 4. Conversation Behaviour */}
-      <section className="rounded-2xl border border-white/[0.07] bg-[#0B0B0F] px-6 py-2 divide-y divide-white/[0.06]">
-        <div className="py-4">
-          <h2 className="text-[14px] font-medium text-[#F2F2F5]">Conversation behaviour</h2>
-          <p className="mt-0.5 text-[12px] text-[#8B8B96]">
-            Voice and typed messages share the same active thread in Conversations, where you can review or delete transcripts anytime.
-          </p>
-        </div>
-        <ToggleRow
-          title="Automatic language detection"
-          description="Detects spoken English, Hindi, and Hinglish code-switching per turn and replies in your language."
-          checked={settings.autoLanguageDetection}
-          onToggle={() =>
-            onUpdateSettings({ autoLanguageDetection: !settings.autoLanguageDetection })
-          }
-        />
-        <ToggleRow
-          title="Allow interruption while speaking (barge-in)"
-          description="Speaking over JARVIS halts audio output immediately and returns straight to listening."
-          checked={settings.speechInterruptionEnabled}
-          onToggle={() =>
-            onUpdateSettings({
-              speechInterruptionEnabled: !settings.speechInterruptionEnabled,
-            })
-          }
-        />
-        <ToggleRow
-          title="Automatic response playback"
-          description="Speak JARVIS’s replies aloud automatically during voice sessions."
-          checked={settings.autoResponsePlayback}
-          onToggle={() =>
-            onUpdateSettings({ autoResponsePlayback: !settings.autoResponsePlayback })
-          }
-        />
-      </section>
-
-      {/* 5. Emotional Intelligence Delivery */}
+      {/* 6. Conversation & Emotional Intelligence Connection */}
       <section className="rounded-2xl border border-white/[0.07] bg-[#0B0B0F] p-6 space-y-4">
         <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
           <div>
             <h2 className="text-[14px] font-medium text-[#F2F2F5]">
-              Emotional intelligence &amp; vocal delivery
+              Conversation &amp; 22-state emotional voice mapping
             </h2>
             <p className="mt-1 text-[12px] text-[#8B8B96]">
-              Separates detected user emotion, JARVIS’s response intention, and sphere expression internally. Current style: {liveModulation.deliveryStyle}
+              Current emotion <strong className="text-[#C4C4CE] capitalize">{currentEmotion}</strong> maps to speaking style{' '}
+              <strong className="text-[#DDD6FE] capitalize">{mappedStyleForEmotion}</strong>. {liveModulation.deliveryStyle}
             </p>
           </div>
           <button
@@ -852,18 +1481,34 @@ export const VoiceSettingsSection: React.FC<VoiceSettingsSectionProps> = ({
 
         <div className="divide-y divide-white/[0.06] border-t border-white/[0.06]">
           <ToggleRow
-            title="Autonomous emotional expression"
-            description="Lets JARVIS update tone and sphere expression naturally from conversation context."
-            checked={settings.autoExpressiveTransitions}
+            title="Automatic language detection"
+            description="Detects spoken English, Hindi, and Hinglish code-switching per turn."
+            checked={settings.autoLanguageDetection}
+            onToggle={() =>
+              onUpdateSettings({ autoLanguageDetection: !settings.autoLanguageDetection })
+            }
+          />
+          <ToggleRow
+            title="Allow interruption while speaking (barge-in)"
+            description="Speaking over JARVIS halts audio output immediately and returns straight to listening."
+            checked={settings.speechInterruptionEnabled}
             onToggle={() =>
               onUpdateSettings({
-                autoExpressiveTransitions: !settings.autoExpressiveTransitions,
+                speechInterruptionEnabled: !settings.speechInterruptionEnabled,
               })
             }
           />
           <ToggleRow
+            title="Automatic response playback"
+            description="Speak JARVIS’s replies aloud automatically during voice sessions."
+            checked={settings.autoResponsePlayback}
+            onToggle={() =>
+              onUpdateSettings({ autoResponsePlayback: !settings.autoResponsePlayback })
+            }
+          />
+          <ToggleRow
             title="Emotional voice delivery modulation"
-            description="Subtly adapts pacing, pauses, warmth, and energy based on response intention while preserving the same voice identity."
+            description="Maps JARVIS's response intention (not blind mirroring) onto speaking style, neural blend, speed, and pauses."
             checked={settings.emotionalVoiceDelivery}
             onToggle={() =>
               onUpdateSettings({
@@ -871,6 +1516,119 @@ export const VoiceSettingsSection: React.FC<VoiceSettingsSectionProps> = ({
               })
             }
           />
+        </div>
+      </section>
+
+      {/* 7. Future Authorized Custom Voice Adaptation (Local-Only, Consent-Gated) */}
+      <section className="rounded-2xl border border-white/[0.07] bg-[#0B0B0F] p-6 space-y-4">
+        <div className="flex items-start gap-2.5">
+          <ShieldCheck className="mt-0.5 h-4 w-4 text-[#A78BFA]" />
+          <div>
+            <div className="flex flex-wrap items-center gap-2">
+              <h2 className="text-[14px] font-medium text-[#F2F2F5]">
+                Future Custom Voice Adaptation (Local Vault)
+              </h2>
+              <span className="rounded-md bg-white/[0.06] px-2 py-0.5 text-[10px] font-medium text-[#A1A1AA]">
+                Not trained
+              </span>
+            </div>
+            <p className="mt-1 text-[12px] text-[#8B8B96]">
+              {customVault?.trainingNote ??
+                'Architected for future local-only GPU training with explicit consent verification. No custom voice has been trained or activated; JARVIS Core remains active.'}
+            </p>
+          </div>
+        </div>
+
+        <div className="space-y-3 border-t border-white/[0.06] pt-4">
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <input
+              type="text"
+              value={sampleLabel}
+              onChange={(e) => setSampleLabel(e.target.value)}
+              placeholder="Sample label (e.g. Authorized narrator take 1)"
+              className="rounded-lg border border-white/[0.1] bg-[#14141B] px-3 py-2 text-[12px] text-[#F2F2F5] placeholder:text-[#5C5C66] outline-none focus:border-[#7C3AED]/60"
+            />
+            <input
+              type="text"
+              value={consentText}
+              onChange={(e) => setConsentText(e.target.value)}
+              placeholder="Consent statement confirming ownership / permission"
+              className="rounded-lg border border-white/[0.1] bg-[#14141B] px-3 py-2 text-[12px] text-[#F2F2F5] placeholder:text-[#5C5C66] outline-none focus:border-[#7C3AED]/60"
+            />
+          </div>
+
+          <label className="flex items-start gap-2.5 text-[12px] text-[#A1A1AA]">
+            <input
+              type="checkbox"
+              checked={rightsChecked}
+              onChange={(e) => setRightsChecked(e.target.checked)}
+              className="mt-0.5"
+            />
+            <span>
+              I confirm I own or hold explicit written permission to use this voice recording locally, and it does not imitate any unauthorized or copyrighted person.
+            </span>
+          </label>
+
+          <div className="flex items-center gap-3">
+            <input
+              ref={fileInputRef}
+              type="file"
+              accept="audio/wav,audio/mpeg,audio/mp3,audio/webm,audio/ogg,audio/flac"
+              onChange={(e) => void handleUploadSample(e.target.files?.[0] ?? null)}
+              className="hidden"
+            />
+            <button
+              type="button"
+              disabled={uploadingSample}
+              onClick={() => fileInputRef.current?.click()}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-white/[0.12] bg-[#14141B] px-3.5 py-2 text-[12px] text-[#F2F2F5] hover:border-white/[0.25] disabled:opacity-45"
+            >
+              {uploadingSample ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <Upload className="h-3.5 w-3.5" />
+              )}
+              Save local sample
+            </button>
+            <span className="text-[11px] text-[#6E6E7A]">
+              Stored strictly in local workspace (no cloud upload).
+            </span>
+          </div>
+
+          {vaultFeedback && (
+            <div
+              className={`rounded-lg border px-3 py-2 text-[12px] ${
+                vaultFeedback.ok
+                  ? 'border-emerald-500/25 bg-emerald-950/20 text-emerald-200'
+                  : 'border-red-500/25 bg-red-950/20 text-red-200'
+              }`}
+            >
+              {vaultFeedback.text}
+            </div>
+          )}
+
+          {customVault && customVault.recordings.length > 0 && (
+            <div className="divide-y divide-white/[0.06] rounded-xl border border-white/[0.06] bg-[#08080B]">
+              {customVault.recordings.map((rec) => (
+                <div key={rec.id} className="flex items-center justify-between gap-3 px-4 py-2.5 text-[12px]">
+                  <div className="min-w-0">
+                    <div className="truncate font-medium text-[#F2F2F5]">{rec.label}</div>
+                    <div className="text-[11px] text-[#6E6E7A]">
+                      {formatBytes(rec.sizeBytes)} · Consent recorded {new Date(rec.createdAtIso).toLocaleDateString()}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => void handleDeleteSample(rec.id)}
+                    className="rounded-md p-1.5 text-[#6E6E7A] hover:text-red-300"
+                    aria-label={`Delete ${rec.label}`}
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
         </div>
       </section>
     </div>

@@ -147,6 +147,10 @@ function mapPayloadToResponse(payload: Record<string, unknown>): AssistantModelR
       payload.multiBrain && typeof payload.multiBrain === 'object'
         ? (payload.multiBrain as MultiBrainResponseMeta)
         : undefined,
+    failoverNotice:
+      typeof payload.failoverNotice === 'string' && payload.failoverNotice.trim()
+        ? payload.failoverNotice.trim()
+        : null,
   };
 }
 
@@ -348,7 +352,6 @@ export interface CredentialsOverview {
   };
   providers: {
     openrouter: CredentialStatusSummary;
-    elevenlabs: CredentialStatusSummary;
     neon?: CredentialStatusSummary;
   };
   preferences: UserAiPreferences;
@@ -499,8 +502,8 @@ export interface UpdatePreferencesPatch {
   openRouterAppName?: string;
   openRouterSiteUrl?: string;
   taskModels?: Partial<Record<TaskCategory, string>>;
-  elevenLabsVoiceId?: string;
-  elevenLabsModelId?: string;
+  nativeVoiceProfileId?: string;
+  defaultSpeakingStyle?: string;
   skipValidation?: boolean;
 }
 
@@ -601,21 +604,263 @@ export async function fetchOpenRouterUsage(): Promise<{
   return res.json();
 }
 
-export async function fetchElevenLabsUsage(): Promise<{
-  configured: boolean;
-  subscription: {
-    tier: string;
-    status: string;
-    characterCount: number;
-    characterLimit: number;
-    nextResetUnix: number | null;
-    voiceLimit: number | null;
+export interface NativeVoiceEngineStatus {
+  engine: 'kokoro-onnx';
+  engineLabel: string;
+  license: string;
+  modelId: string;
+  dtype: 'q8' | 'fp32' | 'q4';
+  device: 'cpu' | 'cuda' | 'dml';
+  gpuDetected: boolean;
+  gpuNote: string;
+  platform: string;
+  installed: boolean;
+  loaded: boolean;
+  loading: boolean;
+  installing: boolean;
+  installProgress: number;
+  installStage: string | null;
+  lastError: string | null;
+  modelDir: string;
+  modelCacheBytes: number;
+  voicesCached: string[];
+  voicesMissing: string[];
+  offlineReady: boolean;
+  espeakNgHindiAvailable: boolean;
+  phonemeEngineHindi: 'espeak-ng' | 'built-in-devanagari-g2p';
+  activeRequests: number;
+  totalSyntheses: number;
+  rssMemoryMb: number;
+  lastBenchmark: {
+    measuredAtIso: string;
+    dtype: string;
+    device: string;
+    modelInitMs: number;
+    englishSynthMs: number;
+    englishDurationMs: number;
+    englishRtf: number;
+    hindiSynthMs: number;
+    hindiDurationMs: number;
+    hindiRtf: number;
+    hinglishSynthMs: number;
+    hinglishDurationMs: number;
+    hinglishRtf: number;
+    rssMemoryMb: number;
   } | null;
-  error?: string;
+  supportedLanguages: Array<{
+    code: string;
+    label: string;
+    status: 'tested' | 'experimental' | 'planned';
+  }>;
+}
+
+export interface CustomVoiceVaultStatus {
+  storageDir: string;
+  localOnly: true;
+  trainingStatus: 'not_trained';
+  trainingNote: string;
+  fallbackVoiceId: string;
+  recordings: Array<{
+    id: string;
+    label: string;
+    fileName: string;
+    mimeType: string;
+    sizeBytes: number;
+    consentStatement: string;
+    rightsConfirmed: true;
+    createdAtIso: string;
+    sha256: string;
+  }>;
+  totalSizeBytes: number;
+  requirements: string[];
+}
+
+export async function fetchNativeVoiceEngineStatus(): Promise<NativeVoiceEngineStatus> {
+  const headers = await getOptionalHeaders();
+  const res = await fetch('/api/voice/engine/status', { headers });
+  const payload = (await res.json().catch(() => ({}))) as { status?: NativeVoiceEngineStatus; error?: string };
+  if (!res.ok || !payload.status) {
+    throw new AiApiError(payload.error ?? 'Failed to load native voice engine status.', 'API_ERROR', res.status);
+  }
+  return payload.status;
+}
+
+export async function installNativeVoiceModel(): Promise<NativeVoiceEngineStatus> {
+  const headers = await getOptionalHeaders();
+  const res = await fetch('/api/voice/engine/install', { method: 'POST', headers });
+  const payload = (await res.json().catch(() => ({}))) as { status?: NativeVoiceEngineStatus; error?: string };
+  if (!res.ok || !payload.status) {
+    throw new AiApiError(payload.error ?? 'Failed to install local voice model.', 'API_ERROR', res.status);
+  }
+  return payload.status;
+}
+
+export async function warmupNativeVoiceModel(): Promise<{ status: NativeVoiceEngineStatus; initMs: number }> {
+  const headers = await getOptionalHeaders();
+  const res = await fetch('/api/voice/engine/warmup', { method: 'POST', headers });
+  const payload = (await res.json().catch(() => ({}))) as {
+    status?: NativeVoiceEngineStatus;
+    initMs?: number;
+    error?: string;
+  };
+  if (!res.ok || !payload.status) {
+    throw new AiApiError(payload.error ?? 'Failed to load local voice model.', 'API_ERROR', res.status);
+  }
+  return { status: payload.status, initMs: payload.initMs ?? 0 };
+}
+
+export async function unloadNativeVoiceModel(): Promise<NativeVoiceEngineStatus> {
+  const headers = await getOptionalHeaders();
+  const res = await fetch('/api/voice/engine/unload', { method: 'POST', headers });
+  const payload = (await res.json().catch(() => ({}))) as { status?: NativeVoiceEngineStatus; error?: string };
+  if (!res.ok || !payload.status) {
+    throw new AiApiError(payload.error ?? 'Failed to unload local voice model.', 'API_ERROR', res.status);
+  }
+  return payload.status;
+}
+
+export async function deleteNativeVoiceModelCache(): Promise<NativeVoiceEngineStatus> {
+  const headers = await getOptionalHeaders();
+  const res = await fetch('/api/voice/engine/model', { method: 'DELETE', headers });
+  const payload = (await res.json().catch(() => ({}))) as { status?: NativeVoiceEngineStatus; error?: string };
+  if (!res.ok || !payload.status) {
+    throw new AiApiError(payload.error ?? 'Failed to remove local voice model cache.', 'API_ERROR', res.status);
+  }
+  return payload.status;
+}
+
+export async function runNativeVoiceBenchmark(): Promise<{
+  status: NativeVoiceEngineStatus;
+  benchmark: NonNullable<NativeVoiceEngineStatus['lastBenchmark']>;
 }> {
   const headers = await getOptionalHeaders();
-  const res = await fetch('/api/voice/elevenlabs/usage', { headers });
-  return res.json();
+  const res = await fetch('/api/voice/engine/benchmark', { method: 'POST', headers });
+  const payload = (await res.json().catch(() => ({}))) as {
+    status?: NativeVoiceEngineStatus;
+    benchmark?: NonNullable<NativeVoiceEngineStatus['lastBenchmark']>;
+    error?: string;
+  };
+  if (!res.ok || !payload.status || !payload.benchmark) {
+    throw new AiApiError(payload.error ?? 'Voice benchmark failed.', 'API_ERROR', res.status);
+  }
+  return { status: payload.status, benchmark: payload.benchmark };
+}
+
+export interface PythonTtsBenchmark {
+  measuredAtIso: string;
+  engine: 'piper-python-onnx';
+  modelInitMs: number;
+  englishSynthMs: number;
+  englishDurationMs: number;
+  englishRtf: number;
+  hindiSynthMs: number;
+  hindiDurationMs: number;
+  hindiRtf: number;
+  hinglishSynthMs: number;
+  hinglishDurationMs: number;
+  hinglishRtf: number;
+}
+
+export interface PythonTtsEngineStatus {
+  engine: 'piper-python-onnx';
+  pythonBin: string | null;
+  scriptPresent: boolean;
+  installed: boolean;
+  offlineReady: boolean;
+  loaded: boolean;
+  installedModels: string[];
+  loadedModels: string[];
+  modelCacheBytes: number;
+  sampleRate: number;
+  lastBenchmark: PythonTtsBenchmark | null;
+  lastError: string | null;
+  totalSyntheses: number;
+}
+
+export async function fetchPythonTtsStatus(): Promise<PythonTtsEngineStatus> {
+  const headers = await getOptionalHeaders();
+  const res = await fetch('/api/voice/python/status', { headers });
+  const data = (await res.json()) as { ok?: boolean; status?: PythonTtsEngineStatus; error?: string };
+  if (!res.ok || !data.status) {
+    throw new Error(data.error ?? 'Failed to fetch Python TTS status.');
+  }
+  return data.status;
+}
+
+export async function warmupPythonTts(): Promise<{ status: PythonTtsEngineStatus; initMs: number }> {
+  const headers = await getOptionalHeaders();
+  const res = await fetch('/api/voice/python/warmup', { method: 'POST', headers });
+  const data = (await res.json()) as {
+    ok?: boolean;
+    status?: PythonTtsEngineStatus;
+    initMs?: number;
+    error?: string;
+  };
+  if (!res.ok || !data.status) {
+    throw new Error(data.error ?? 'Failed to warm up Python Piper models.');
+  }
+  return { status: data.status, initMs: data.initMs ?? 0 };
+}
+
+export async function runPythonTtsBenchmark(): Promise<{
+  status: PythonTtsEngineStatus;
+  benchmark: PythonTtsBenchmark;
+}> {
+  const headers = await getOptionalHeaders();
+  const res = await fetch('/api/voice/python/benchmark', { method: 'POST', headers });
+  const data = (await res.json()) as {
+    ok?: boolean;
+    status?: PythonTtsEngineStatus;
+    benchmark?: PythonTtsBenchmark;
+    error?: string;
+  };
+  if (!res.ok || !data.status || !data.benchmark) {
+    throw new Error(data.error ?? 'Python TTS benchmark failed.');
+  }
+  return { status: data.status, benchmark: data.benchmark };
+}
+
+export async function fetchCustomVoiceStatus(): Promise<CustomVoiceVaultStatus> {
+  const headers = await getOptionalHeaders();
+  const res = await fetch('/api/voice/custom-voice/status', { headers });
+  const payload = (await res.json().catch(() => ({}))) as { status?: CustomVoiceVaultStatus; error?: string };
+  if (!res.ok || !payload.status) {
+    throw new AiApiError(payload.error ?? 'Failed to load custom voice vault.', 'API_ERROR', res.status);
+  }
+  return payload.status;
+}
+
+export async function uploadAuthorizedVoiceSample(params: {
+  label: string;
+  mimeType: string;
+  audioBase64: string;
+  rightsConfirmed: boolean;
+  consentStatement: string;
+}): Promise<CustomVoiceVaultStatus> {
+  const headers = await getOptionalHeaders();
+  const res = await fetch('/api/voice/custom-voice/recordings', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...headers },
+    body: JSON.stringify(params),
+  });
+  const payload = (await res.json().catch(() => ({}))) as { status?: CustomVoiceVaultStatus; error?: string };
+  if (!res.ok || !payload.status) {
+    throw new AiApiError(payload.error ?? 'Failed to save recording.', 'API_ERROR', res.status);
+  }
+  return payload.status;
+}
+
+export async function deleteAuthorizedVoiceSample(id: string): Promise<CustomVoiceVaultStatus> {
+  const headers = await getOptionalHeaders();
+  const res = await fetch(`/api/voice/custom-voice/recordings/${encodeURIComponent(id)}`, {
+    method: 'DELETE',
+    headers,
+  });
+  const payload = (await res.json().catch(() => ({}))) as { status?: CustomVoiceVaultStatus; error?: string };
+  if (!res.ok || !payload.status) {
+    throw new AiApiError(payload.error ?? 'Failed to delete recording.', 'API_ERROR', res.status);
+  }
+  return payload.status;
 }
 
 // --- Autonomous Intelligence & Background Task API Clients ---

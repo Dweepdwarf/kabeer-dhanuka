@@ -75,10 +75,23 @@ import {
 } from './src/services/credentialStore.ts';
 import type { CredentialProviderId } from './src/services/credentialVaultContract.ts';
 import {
-  listElevenLabsVoices,
-  synthesizeElevenLabsSpeech,
-  testElevenLabsConnection,
-} from './src/services/elevenLabsService.ts';
+  deleteAuthorizedVoiceRecording,
+  getCustomVoiceStatus,
+  saveAuthorizedVoiceRecording,
+} from './src/services/customVoiceVault.ts';
+import {
+  localTtsEngine,
+  MAX_NATIVE_TTS_LENGTH,
+} from './src/services/localTtsService.ts';
+import { pythonTtsEngine } from './src/services/pythonTtsService.ts';
+import {
+  EMOTION_TO_SPEAKING_STYLE,
+  NATIVE_VOICE_PROFILES,
+  SPEAKING_STYLES,
+  isValidSpeakingStyle,
+  type NativeLanguagePref,
+  type SpeakingStyleKey,
+} from './src/services/voiceProfiles.ts';
 import {
   analyzePerformanceForImprovements,
   buildSelfAwarenessSnapshot,
@@ -96,7 +109,6 @@ import {
   validateModelAvailability,
 } from './src/services/modelManager.ts';
 import {
-  createOpenRouterVisionCompletion,
   getSessionUsageStats,
   OPENROUTER_BASE_URL,
   testOpenRouterConnection,
@@ -120,6 +132,7 @@ import {
 import {
   getModelReliabilitySnapshot,
   getSwitchHistory,
+  recordModelOutcome,
   resolveDynamicRoute,
 } from './src/services/multiBrain/dynamicRouter.ts';
 import {
@@ -130,10 +143,26 @@ import {
 } from './src/services/multiBrain/multiBrainOrchestrator.ts';
 import {
   getAiSystemRegistry,
+  getAssignedModelChain,
   reconfigureAiSystem,
+  restoreRecommendedConfiguration,
   runModelHealthCheck,
+  setManualPrimaryModel,
   startBackgroundHealthMonitor,
 } from './src/services/multiBrain/modelIntelligenceEngine.ts';
+import { neuralRequestManager } from './src/services/multiBrain/neuralRequestManager.ts';
+import {
+  createCreativeProject,
+  detectFfmpegStatus,
+  generateSampleMediaClip,
+  getCreativeProject,
+  listCreativeProjects,
+  resolveProjectAssetPath,
+  runFfmpegEdit,
+  saveUploadedProjectAsset,
+  updateCreativeProject,
+  type FfmpegEditOperation,
+} from './src/services/creativeStudioService.ts';
 import {
   evaluateOsActionRequest,
   getOsBridgeStatus,
@@ -179,7 +208,7 @@ function getMemoryOwner(req: AuthRequest): { uid: string; email: string } {
 }
 
 function isCredentialProviderId(value: string): value is CredentialProviderId {
-  return value === 'openrouter' || value === 'elevenlabs';
+  return value === 'openrouter';
 }
 
 async function startServer() {
@@ -187,7 +216,10 @@ async function startServer() {
   app.disable('x-powered-by');
   const defaultJsonParser = express.json({ limit: '128kb' });
   app.use((req, res, next) => {
-    if (req.path === '/api/vision/analyze') {
+    if (
+      req.path === '/api/vision/analyze' ||
+      req.path === '/api/voice/custom-voice/recordings'
+    ) {
       next();
       return;
     }
@@ -199,32 +231,42 @@ async function startServer() {
   });
 
   // --- Provider & Voice Status (never returns secrets) ---
-  app.get('/api/voice/status', optionalAuth, (req: AuthRequest, res) => {
+  app.get('/api/voice/status', optionalAuth, async (req: AuthRequest, res) => {
     const scopeKey = getScopeFromReq(req);
     const openRouterStatus = credentialVault.getStatus(scopeKey, 'openrouter');
-    const elevenLabsStatus = credentialVault.getStatus(scopeKey, 'elevenlabs');
     const prefs = getUserAiPreferences(scopeKey);
+    const engineStatus = await localTtsEngine.getStatus();
+    const pythonStatus = await pythonTtsEngine.getStatus();
 
     let notes: string;
-    if (openRouterStatus.configured && elevenLabsStatus.configured) {
+    if (openRouterStatus.configured && pythonStatus.offlineReady) {
       notes =
-        'OpenRouter powers AI responses and ElevenLabs renders voice replies. Local speech recognition captures voice commands in-browser.';
+        'OpenRouter powers AI responses and the fast local Python Piper ONNX engine renders JARVIS speech offline (~0.08× real-time).';
+    } else if (openRouterStatus.configured && engineStatus.offlineReady) {
+      notes =
+        'OpenRouter powers AI responses and the local Kokoro-82M ONNX neural voice engine renders original JARVIS speech completely offline.';
     } else if (openRouterStatus.configured) {
       notes =
-        'OpenRouter powers AI responses and local browser speech handles voice input/output. Add an optional ElevenLabs API key in API & Integrations for custom voice synthesis.';
+        'OpenRouter powers AI responses. Install the local voice model in Settings → Voice Studio for offline native JARVIS speech.';
     } else {
       notes =
-        'No OpenRouter API key configured yet. Open Settings → API & Integrations (or launch the Setup Wizard) to add your own API key.';
+        'No OpenRouter API key configured yet. Open Settings → AI Connections (or launch the Setup Wizard) to add your own API key.';
     }
 
     res.json({
       ok: true,
       openRouterConfigured: openRouterStatus.configured,
       openRouterSource: openRouterStatus.source,
-      elevenLabsConfigured: elevenLabsStatus.configured,
-      elevenLabsSource: elevenLabsStatus.source,
-      elevenLabsModel: prefs.elevenLabsModelId,
-      elevenLabsDefaultVoiceId: prefs.elevenLabsVoiceId,
+      pythonTtsReady: pythonStatus.offlineReady,
+      pythonTtsLoaded: pythonStatus.loaded,
+      pythonTtsEngine: pythonStatus.engine,
+      pythonTtsModels: pythonStatus.installedModels,
+      nativeTtsReady: engineStatus.offlineReady,
+      nativeTtsLoaded: engineStatus.loaded,
+      nativeTtsInstalled: engineStatus.installed,
+      nativeTtsEngine: pythonStatus.offlineReady ? pythonStatus.engine : engineStatus.engine,
+      nativeVoiceProfileId: prefs.nativeVoiceProfileId,
+      defaultSpeakingStyle: prefs.defaultSpeakingStyle,
       chatConfigured: openRouterStatus.configured,
       chatProvider: openRouterStatus.configured ? 'openrouter' : null,
       chatModel: prefs.primaryModel,
@@ -248,7 +290,6 @@ async function startServer() {
       storage: getStorageModeInfo(),
       providers: {
         openrouter: credentialVault.getStatus(scopeKey, 'openrouter'),
-        elevenlabs: credentialVault.getStatus(scopeKey, 'elevenlabs'),
         neon: credentialVault.getStatus(scopeKey, 'neon'),
       },
       preferences: prefs,
@@ -281,7 +322,6 @@ async function startServer() {
       removed,
       providers: {
         openrouter: credentialVault.getStatus(scopeKey, 'openrouter'),
-        elevenlabs: credentialVault.getStatus(scopeKey, 'elevenlabs'),
         neon: credentialVault.getStatus(scopeKey, 'neon'),
       },
     });
@@ -309,39 +349,22 @@ async function startServer() {
     };
 
     if (body?.skipTest !== true) {
-      if (provider === 'openrouter') {
-        const testRes = await testOpenRouterConnection(apiKey);
-        if (!testRes.ok) {
-          res.status(testRes.error.status).json({
-            code: testRes.error.code,
-            error: testRes.error.message,
-            verified: false,
-          });
-          return;
-        }
-        verification = { ok: true, info: testRes.info };
-      } else {
-        const testRes = await testElevenLabsConnection(apiKey);
-        if (!testRes.ok) {
-          res.status(testRes.status).json({
-            code: testRes.code,
-            error: testRes.error,
-            verified: false,
-          });
-          return;
-        }
-        verification = { ok: true, subscription: testRes.subscription };
+      const testRes = await testOpenRouterConnection(apiKey);
+      if (!testRes.ok) {
+        res.status(testRes.error.status).json({
+          code: testRes.error.code,
+          error: testRes.error.message,
+          verified: false,
+        });
+        return;
       }
+      verification = { ok: true, info: testRes.info };
     }
 
     try {
-      const status = credentialVault.setSecret(scopeKey, provider, apiKey);
+      credentialVault.setSecret(scopeKey, provider, apiKey);
       if (body?.skipTest !== true) {
         credentialVault.recordVerification(scopeKey, provider, true);
-      }
-
-      if (provider === 'elevenlabs' && typeof body?.voiceId === 'string' && body.voiceId.trim()) {
-        updateUserAiPreferences(scopeKey, { elevenLabsVoiceId: body.voiceId.trim() });
       }
 
       res.json({
@@ -393,53 +416,27 @@ async function startServer() {
       return;
     }
 
-    if (provider === 'openrouter') {
-      const testRes = await testOpenRouterConnection(keyToTest);
-      if (!suppliedKey) {
-        credentialVault.recordVerification(
-          scopeKey,
-          'openrouter',
-          testRes.ok,
-          testRes.ok ? null : testRes.error.message,
-        );
-      }
-      if (!testRes.ok) {
-        res.status(testRes.error.status).json({
-          code: testRes.error.code,
-          error: testRes.error.message,
-        });
-        return;
-      }
-      res.json({
-        ok: true,
-        provider: 'openrouter',
-        info: testRes.info,
-        status: credentialVault.getStatus(scopeKey, 'openrouter'),
-      });
-      return;
-    }
-
-    const testRes = await testElevenLabsConnection(keyToTest);
+    const testRes = await testOpenRouterConnection(keyToTest);
     if (!suppliedKey) {
       credentialVault.recordVerification(
         scopeKey,
-        'elevenlabs',
+        'openrouter',
         testRes.ok,
-        testRes.ok ? null : testRes.error,
+        testRes.ok ? null : testRes.error.message,
       );
     }
     if (!testRes.ok) {
-      res.status(testRes.status).json({
-        code: testRes.code,
-        error: testRes.error,
+      res.status(testRes.error.status).json({
+        code: testRes.error.code,
+        error: testRes.error.message,
       });
       return;
     }
     res.json({
       ok: true,
-      provider: 'elevenlabs',
-      subscription: testRes.subscription,
-      status: credentialVault.getStatus(scopeKey, 'elevenlabs'),
+      provider: 'openrouter',
+      info: testRes.info,
+      status: credentialVault.getStatus(scopeKey, 'openrouter'),
     });
   });
 
@@ -503,10 +500,10 @@ async function startServer() {
           body.taskModels && typeof body.taskModels === 'object'
             ? (body.taskModels as Record<string, string>)
             : undefined,
-        elevenLabsVoiceId:
-          typeof body.elevenLabsVoiceId === 'string' ? body.elevenLabsVoiceId : undefined,
-        elevenLabsModelId:
-          typeof body.elevenLabsModelId === 'string' ? body.elevenLabsModelId : undefined,
+        nativeVoiceProfileId:
+          typeof body.nativeVoiceProfileId === 'string' ? body.nativeVoiceProfileId : undefined,
+        defaultSpeakingStyle:
+          typeof body.defaultSpeakingStyle === 'string' ? body.defaultSpeakingStyle : undefined,
       });
       res.json({ ok: true, preferences: updated, validationWarnings });
     } catch (err) {
@@ -557,7 +554,7 @@ async function startServer() {
     }
     if (needCoding) {
       models = models.filter((m) =>
-        /\b(code|coder|codestral|devstral|programming|swe|starcoder|deepseek|claude|gpt-4|gpt-5|gemini|qwen)\b/i.test(
+        /\b(code|coder|codestral|devstral|programming|swe|starcoder|deepseek|claude|gpt-4|gpt-5|glm|flint|qwen)\b/i.test(
           `${m.id} ${m.name} ${m.description}`,
         ),
       );
@@ -578,7 +575,7 @@ async function startServer() {
       accountScoped: result.accountScoped,
       total: result.models.length,
       filteredTotal: models.length,
-      models: models.slice(0, 250),
+      models: models.slice(0, 500),
     });
   });
 
@@ -609,72 +606,275 @@ async function startServer() {
     });
   });
 
-  // --- ElevenLabs Voice Library, Usage & TTS ---
-  app.get('/api/voice/elevenlabs/voices', optionalAuth, async (req: AuthRequest, res) => {
-    const scopeKey = getScopeFromReq(req);
-    const apiKey = credentialVault.getSecret(scopeKey, 'elevenlabs');
-    const prefs = getUserAiPreferences(scopeKey);
-    const result = await listElevenLabsVoices(apiKey, prefs.elevenLabsVoiceId);
-    if (!result.ok) {
-      res.status(result.status).json({ code: result.code, error: result.error });
-      return;
-    }
+  // --- Original Local Native JARVIS Voice Engine (Kokoro-82M ONNX) ---
+  app.get('/api/voice/profiles', (_req, res) => {
     res.json({
       ok: true,
-      voices: result.voices,
-      defaultVoiceId: result.defaultVoiceId,
+      profiles: NATIVE_VOICE_PROFILES,
+      styles: SPEAKING_STYLES,
+      emotionStyleMap: EMOTION_TO_SPEAKING_STYLE,
     });
   });
 
-  app.get('/api/voice/elevenlabs/usage', optionalAuth, async (req: AuthRequest, res) => {
-    const scopeKey = getScopeFromReq(req);
-    const apiKey = credentialVault.getSecret(scopeKey, 'elevenlabs');
-    if (!apiKey) {
-      res.json({ ok: true, configured: false, subscription: null });
-      return;
+  app.get('/api/voice/engine/status', async (_req, res) => {
+    try {
+      const status = await localTtsEngine.getStatus();
+      res.json({ ok: true, status });
+    } catch (err) {
+      res.status(500).json({
+        code: 'ENGINE_STATUS_ERROR',
+        error: err instanceof Error ? err.message : 'Unable to inspect local voice engine.',
+      });
     }
-    const result = await testElevenLabsConnection(apiKey);
-    if (!result.ok) {
-      res.json({ ok: true, configured: true, subscription: null, error: result.error });
-      return;
+  });
+
+  app.post('/api/voice/engine/install', async (_req, res) => {
+    try {
+      const status = await localTtsEngine.installModel();
+      res.json({ ok: true, status });
+    } catch (err) {
+      res.status(500).json({
+        code: 'MODEL_INSTALL_ERROR',
+        error: err instanceof Error ? err.message : 'Failed to install local voice model.',
+      });
     }
-    res.json({ ok: true, configured: true, subscription: result.subscription });
+  });
+
+  app.post('/api/voice/engine/warmup', async (_req, res) => {
+    try {
+      const initMs = await localTtsEngine.ensureLoaded();
+      const status = await localTtsEngine.getStatus();
+      res.json({ ok: true, initMs, status });
+    } catch (err) {
+      res.status(500).json({
+        code: 'MODEL_LOAD_ERROR',
+        error: err instanceof Error ? err.message : 'Failed to load local voice model.',
+      });
+    }
+  });
+
+  app.post('/api/voice/engine/unload', async (_req, res) => {
+    localTtsEngine.unload();
+    const status = await localTtsEngine.getStatus();
+    res.json({ ok: true, status });
+  });
+
+  app.delete('/api/voice/engine/model', async (_req, res) => {
+    try {
+      const status = await localTtsEngine.deleteModelCache();
+      res.json({ ok: true, status });
+    } catch (err) {
+      res.status(500).json({
+        code: 'MODEL_DELETE_ERROR',
+        error: err instanceof Error ? err.message : 'Failed to delete local voice model cache.',
+      });
+    }
+  });
+
+  app.post('/api/voice/engine/benchmark', async (_req, res) => {
+    try {
+      const benchmark = await localTtsEngine.runBenchmark();
+      const status = await localTtsEngine.getStatus();
+      res.json({ ok: true, benchmark, status });
+    } catch (err) {
+      res.status(500).json({
+        code: 'BENCHMARK_ERROR',
+        error: err instanceof Error ? err.message : 'Local voice benchmark failed.',
+      });
+    }
+  });
+
+  // --- Fast Local Python Piper ONNX Voice Engine ---
+  app.get('/api/voice/python/status', async (_req, res) => {
+    try {
+      const status = await pythonTtsEngine.getStatus();
+      res.json({ ok: true, status });
+    } catch (err) {
+      res.status(500).json({
+        code: 'PYTHON_TTS_STATUS_ERROR',
+        error: err instanceof Error ? err.message : 'Unable to inspect Python TTS engine.',
+      });
+    }
+  });
+
+  app.post('/api/voice/python/warmup', async (_req, res) => {
+    try {
+      const initMs = await pythonTtsEngine.ensureLoaded();
+      const status = await pythonTtsEngine.getStatus();
+      res.json({ ok: true, initMs, status });
+    } catch (err) {
+      res.status(500).json({
+        code: 'PYTHON_TTS_LOAD_ERROR',
+        error: err instanceof Error ? err.message : 'Failed to load Python Piper models.',
+      });
+    }
+  });
+
+  app.post('/api/voice/python/unload', async (_req, res) => {
+    await pythonTtsEngine.unload();
+    const status = await pythonTtsEngine.getStatus();
+    res.json({ ok: true, status });
+  });
+
+  app.post('/api/voice/python/benchmark', async (_req, res) => {
+    try {
+      const benchmark = await pythonTtsEngine.runBenchmark();
+      const status = await pythonTtsEngine.getStatus();
+      res.json({ ok: true, benchmark, status });
+    } catch (err) {
+      res.status(500).json({
+        code: 'PYTHON_TTS_BENCHMARK_ERROR',
+        error: err instanceof Error ? err.message : 'Python Piper TTS benchmark failed.',
+      });
+    }
   });
 
   app.post('/api/voice/tts', optionalAuth, async (req: AuthRequest, res) => {
     const body = req.body as Record<string, unknown> | undefined;
-    if (!body || typeof body.text !== 'string') {
+    if (!body || typeof body.text !== 'string' || !body.text.trim()) {
       res.status(400).json({ code: 'INVALID_REQUEST', error: 'text string is required.' });
+      return;
+    }
+    if (body.text.length > MAX_NATIVE_TTS_LENGTH) {
+      res.status(400).json({
+        code: 'INVALID_REQUEST',
+        error: `Text exceeds maximum synthesis length (${MAX_NATIVE_TTS_LENGTH} chars).`,
+      });
       return;
     }
 
     const scopeKey = getScopeFromReq(req);
-    const apiKey = credentialVault.getSecret(scopeKey, 'elevenlabs');
     const prefs = getUserAiPreferences(scopeKey);
+    const abortController = new AbortController();
+    const onClose = () => {
+      if (!res.writableEnded) abortController.abort();
+    };
+    res.on('close', onClose);
 
-    const result = await synthesizeElevenLabsSpeech({
-      apiKey,
-      text: body.text,
-      voiceId: typeof body.voiceId === 'string' ? body.voiceId : undefined,
-      defaultVoiceId: prefs.elevenLabsVoiceId,
-      modelId: prefs.elevenLabsModelId,
-      emotion: typeof body.emotion === 'string' ? (body.emotion as EmotionKey) : undefined,
-      speed: typeof body.speed === 'number' ? body.speed : undefined,
-      stability: typeof body.stability === 'number' ? body.stability : undefined,
-      similarityBoost:
-        typeof body.similarityBoost === 'number' ? body.similarityBoost : undefined,
-      style: typeof body.style === 'number' ? body.style : undefined,
-    });
+    try {
+      const styleParam =
+        typeof body.style === 'string' && isValidSpeakingStyle(body.style)
+          ? (body.style as SpeakingStyleKey)
+          : undefined;
+      const langPref: NativeLanguagePref =
+        body.language === 'en-GB' || body.language === 'en-IN' || body.language === 'hi-IN'
+          ? body.language
+          : 'auto';
 
-    if (!result.ok) {
-      res.status(result.status).json({ code: result.code, error: result.error });
-      return;
+      const requestedProvider =
+        body.provider === 'native' || body.provider === 'python-piper'
+          ? body.provider
+          : 'python-piper';
+      const pythonStatus = await pythonTtsEngine.getStatus();
+      const usePythonPiper = requestedProvider === 'python-piper' && pythonStatus.offlineReady;
+
+      const synthParams = {
+        text: body.text,
+        profileId:
+          typeof body.profileId === 'string' && body.profileId.trim()
+            ? body.profileId.trim()
+            : prefs.nativeVoiceProfileId,
+        style: styleParam,
+        emotion: typeof body.emotion === 'string' ? (body.emotion as EmotionKey) : undefined,
+        userEmotion:
+          typeof body.userEmotion === 'string' ? (body.userEmotion as EmotionKey) : undefined,
+        emotionalDeliveryEnabled:
+          typeof body.emotionalDeliveryEnabled === 'boolean'
+            ? body.emotionalDeliveryEnabled
+            : true,
+        languagePref: langPref,
+        hinglishSwitching: body.hinglishSwitching !== false,
+        speed: typeof body.speed === 'number' ? body.speed : undefined,
+        expressiveness: typeof body.expressiveness === 'number' ? body.expressiveness : undefined,
+        intensity: typeof body.intensity === 'number' ? body.intensity : undefined,
+        abortSignal: abortController.signal,
+      };
+
+      const result = usePythonPiper
+        ? await pythonTtsEngine.synthesizeSpeech(synthParams)
+        : await localTtsEngine.synthesizeSpeech(synthParams);
+
+      if (abortController.signal.aborted || res.writableEnded) return;
+
+      res.setHeader('Content-Type', 'audio/wav');
+      res.setHeader('Cache-Control', 'no-store');
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      res.setHeader('X-Jarvis-Engine', usePythonPiper ? 'piper-python-onnx' : 'kokoro-onnx');
+      res.setHeader('X-Jarvis-Voice', result.profileId);
+      res.setHeader('X-Jarvis-Style', result.styleUsed);
+      res.setHeader('X-Jarvis-Lang', result.detectedLang);
+      res.setHeader('X-Jarvis-Code-Switched', String(result.isCodeSwitched));
+      res.setHeader('X-Jarvis-Synth-Ms', String(result.synthMs));
+      res.setHeader('X-Jarvis-Init-Ms', String(result.initMs));
+      res.setHeader('X-Jarvis-Duration-Ms', String(result.audioDurationMs));
+      res.setHeader('X-Jarvis-Rtf', String(result.rtf));
+      res.setHeader('X-Jarvis-Phoneme-Engine', result.phonemeEngine);
+      res.send(result.wav);
+    } catch (err) {
+      if (abortController.signal.aborted || res.writableEnded) return;
+      res.status(500).json({
+        code: 'TTS_SYNTHESIS_ERROR',
+        error: err instanceof Error ? err.message : 'Local native voice synthesis failed.',
+      });
+    } finally {
+      res.off('close', onClose);
     }
+  });
 
-    res.setHeader('Content-Type', result.contentType);
-    res.setHeader('Cache-Control', 'no-store');
-    res.setHeader('X-Content-Type-Options', 'nosniff');
-    res.send(Buffer.from(result.audio));
+  // --- Consent-Gated Local Custom Voice Adaptation Vault ---
+  app.get('/api/voice/custom-voice/status', async (_req, res) => {
+    try {
+      const status = await getCustomVoiceStatus();
+      res.json({ ok: true, status });
+    } catch (err) {
+      res.status(500).json({
+        code: 'CUSTOM_VOICE_ERROR',
+        error: err instanceof Error ? err.message : 'Unable to read custom voice vault.',
+      });
+    }
+  });
+
+  app.post(
+    '/api/voice/custom-voice/recordings',
+    express.json({ limit: '22mb' }),
+    async (req, res) => {
+      try {
+        const body = (req.body ?? {}) as Record<string, unknown>;
+        const meta = await saveAuthorizedVoiceRecording({
+          label: typeof body.label === 'string' ? body.label : '',
+          mimeType: typeof body.mimeType === 'string' ? body.mimeType : '',
+          audioBase64: typeof body.audioBase64 === 'string' ? body.audioBase64 : '',
+          rightsConfirmed: body.rightsConfirmed === true,
+          consentStatement:
+            typeof body.consentStatement === 'string' ? body.consentStatement : '',
+        });
+        const status = await getCustomVoiceStatus();
+        res.status(201).json({ ok: true, recording: meta, status });
+      } catch (err) {
+        res.status(400).json({
+          code: 'CUSTOM_VOICE_UPLOAD_ERROR',
+          error: err instanceof Error ? err.message : 'Unable to save authorized voice sample.',
+        });
+      }
+    },
+  );
+
+  app.delete('/api/voice/custom-voice/recordings/:id', async (req, res) => {
+    try {
+      const id = String(req.params.id ?? '').trim();
+      const deleted = await deleteAuthorizedVoiceRecording(id);
+      if (!deleted) {
+        res.status(404).json({ code: 'NOT_FOUND', error: 'Recording not found.' });
+        return;
+      }
+      const status = await getCustomVoiceStatus();
+      res.json({ ok: true, status });
+    } catch (err) {
+      res.status(500).json({
+        code: 'CUSTOM_VOICE_DELETE_ERROR',
+        error: err instanceof Error ? err.message : 'Unable to delete recording.',
+      });
+    }
   });
 
   // --- Authenticated Memory Settings ---
@@ -1606,6 +1806,7 @@ async function startServer() {
       qualityReview: result.qualityReview,
       transparency: result.transparency,
       multiBrain: result.multiBrain,
+      failoverNotice: result.failoverNotice ?? null,
     });
   });
 
@@ -1691,25 +1892,27 @@ async function startServer() {
       qualityReview: result.qualityReview,
       transparency: result.transparency,
       multiBrain: result.multiBrain,
+      failoverNotice: result.failoverNotice ?? null,
     });
     res.end();
   });
 
   // --- Autonomous Intelligence Status & Session Background Tasks ---
-  app.post('/api/intelligence/status', optionalAuth, (req: AuthRequest, res) => {
+  app.post('/api/intelligence/status', optionalAuth, async (req: AuthRequest, res) => {
     const scopeKey = getScopeFromReq(req);
     const bodyObj = req.body && typeof req.body === 'object' ? (req.body as Record<string, unknown>) : {};
     const clientState = sanitizeClientState(bodyObj.clientState);
     const prefs = getUserAiPreferences(scopeKey);
     const openRouterConfigured = Boolean(credentialVault.getSecret(scopeKey, 'openrouter'));
-    const elevenLabsConfigured = Boolean(credentialVault.getSecret(scopeKey, 'elevenlabs'));
+    const ttsStatus = await localTtsEngine.getStatus();
     const tasks = listTasksForScope(scopeKey);
 
     const snapshot = buildSelfAwarenessSnapshot({
       openRouterConfigured,
       connectedModel: prefs.primaryModel || 'openrouter/free',
       fallbackModel: prefs.fallbackModel || null,
-      elevenLabsConfigured,
+      localTtsReady: ttsStatus.offlineReady,
+      localTtsEngine: ttsStatus.engine,
       clientState,
       tasks,
     });
@@ -2069,24 +2272,6 @@ async function startServer() {
       }
 
       const apiKey = credentialVault.getSecret(scopeKey, 'openrouter');
-      const prefs = getUserAiPreferences(scopeKey);
-      const modelToUse = requestedModel || prefs.primaryModel;
-
-      // Verify vision capability before calling OpenRouter; never silently downgrade to text-only
-      let modelInfo = getCachedModelInfo(modelToUse, scopeKey);
-      if (!modelInfo) {
-        await fetchOpenRouterModels(false, { apiKey, scopeKey }).catch(() => null);
-        modelInfo = getCachedModelInfo(modelToUse, scopeKey);
-      }
-
-      if (modelInfo && !modelInfo.supportsVision) {
-        res.status(400).json({
-          code: 'MODEL_NO_VISION',
-          error: `Selected model "${modelToUse}" does not support image input. Choose a vision-capable model in Settings → AI Connections (filter by Vision).`,
-        });
-        return;
-      }
-
       if (!apiKey) {
         res.status(503).json({
           code: 'MISSING_API_KEY',
@@ -2096,35 +2281,253 @@ async function startServer() {
         return;
       }
 
-      const result = await createOpenRouterVisionCompletion({
+      const prefs = getUserAiPreferences(scopeKey);
+      const freeOnly = prefs.multiBrain.freeOnly !== false && !prefs.multiBrain.allowPaidFallback;
+      const visionChain = getAssignedModelChain(scopeKey, 'vision', { freeOnly });
+
+      // Ensure live catalog is hydrated if vision assignment is missing
+      const catalogRes =
+        !visionChain.primary || requestedModel
+          ? await fetchOpenRouterModels(false, { apiKey, scopeKey }).catch(() => null)
+          : null;
+      const liveCatalog = catalogRes && catalogRes.ok ? catalogRes.models : [];
+
+      let modelToUse = requestedModel || visionChain.primary;
+      let fallbackModels = visionChain.fallbacks.filter((id) => id !== modelToUse);
+
+      if (!modelToUse && liveCatalog.length > 0) {
+        const visionCandidates = liveCatalog
+          .filter((m) => !m.isAlias && m.supportsVision && (!freeOnly || m.isFree))
+          .map((m) => m.id);
+        modelToUse = visionCandidates[0] ?? null;
+        fallbackModels = visionCandidates.slice(1, 3);
+      }
+
+      // Filter requested/fallback models to verified vision-capable candidates only
+      if (requestedModel) {
+        const info = getCachedModelInfo(requestedModel, scopeKey) ?? liveCatalog.find((m) => m.id === requestedModel);
+        if (info && !info.supportsVision) {
+          res.status(400).json({
+            code: 'MODEL_NO_VISION',
+            error: `Model "${requestedModel}" does not support image input. Leave model blank so JARVIS routes automatically to the Vision Brain.`,
+          });
+          return;
+        }
+      }
+
+      if (!modelToUse) {
+        res.status(400).json({
+          code: 'NO_VISION_MODEL',
+          error: 'No vision-capable free model is currently assigned. Run Reconfigure AI System in Settings → Model Intelligence.',
+        });
+        return;
+      }
+
+      const verifiedFallbacks = fallbackModels.filter((id) => {
+        const info = getCachedModelInfo(id, scopeKey);
+        return !info || info.supportsVision;
+      });
+
+      const visionStartMs = Date.now();
+      const result = await neuralRequestManager.execute({
+        mode: 'vision',
+        scopeKey,
+        brainId: 'vision',
         apiKey,
-        model: modelToUse,
+        candidateModels: [modelToUse, ...verifiedFallbacks],
+        catalog: liveCatalog.length > 0 ? liveCatalog : undefined,
+        freeOnly,
+        allowPaidFallback: Boolean(prefs.multiBrain.allowPaidFallback) && !freeOnly,
+        requireVision: true,
+        complexityLevel: 2,
+        systemInstruction: 'Vision analysis',
         prompt,
         imageDataUrl,
         localContext,
         appName: prefs.openRouterAppName,
         siteUrl: prefs.openRouterSiteUrl,
+        purpose: 'vision_analyze',
       });
+      const elapsedMs = Date.now() - visionStartMs;
 
       if (!result.ok) {
+        recordModelOutcome({
+          brainId: 'vision',
+          model: modelToUse,
+          reason: 'vision_analyze',
+          ok: false,
+          elapsedMs,
+          errorCode: result.error.code,
+          complexityLevel: 2,
+        });
         const status = result.error.status >= 400 && result.error.status < 600 ? result.error.status : 502;
         res.status(status).json({
           code: result.error.code,
           error: result.error.message,
+          failoverNotice: result.failoverNotice,
         });
         return;
       }
+
+      recordModelOutcome({
+        brainId: 'vision',
+        model: result.model,
+        previousModel: result.usedFallback ? modelToUse : null,
+        reason: 'vision_analyze',
+        ok: true,
+        elapsedMs,
+        usedFallback: result.usedFallback,
+        promptTokens: result.usage?.promptTokens,
+        completionTokens: result.usage?.completionTokens,
+        complexityLevel: 2,
+      });
 
       res.json({
         ok: true,
         text: result.text,
         model: result.model,
+        visionBrainModel: modelToUse,
+        elapsedMs,
         usedFallback: result.usedFallback,
         usage: result.usage,
         timestampIso: new Date().toISOString(),
       });
     },
   );
+
+  // --- JARVIS 3.0 Creative Studio & Real Local FFmpeg Editing Pipeline ---
+  app.get('/api/creative/status', optionalAuth, (req: AuthRequest, res) => {
+    const scopeKey = getScopeFromReq(req);
+    const reg = getAiSystemRegistry(scopeKey);
+    res.json({
+      ok: true,
+      ffmpeg: detectFfmpegStatus(),
+      mediaCapabilities: reg.mediaCapabilities ?? null,
+      creativeBrainModel: reg.assignments.creative?.primaryModel ?? reg.fastModel ?? null,
+      audioBrainModel: reg.assignments.audio?.primaryModel ?? reg.fastModel ?? null,
+      freeOnlyEnforced: reg.freeOnlyEnforced,
+    });
+  });
+
+  app.get('/api/creative/projects', optionalAuth, (_req: AuthRequest, res) => {
+    res.json({ ok: true, projects: listCreativeProjects() });
+  });
+
+  app.post('/api/creative/projects', optionalAuth, (req: AuthRequest, res) => {
+    const body = req.body && typeof req.body === 'object' ? (req.body as Record<string, unknown>) : {};
+    const name = typeof body.name === 'string' ? body.name.trim() : '';
+    if (!name) {
+      res.status(400).json({ code: 'INVALID_NAME', error: 'Project name is required.' });
+      return;
+    }
+    const project = createCreativeProject({
+      name,
+      brief: typeof body.brief === 'string' ? body.brief : '',
+      script: typeof body.script === 'string' ? body.script : '',
+      visualPrompt: typeof body.visualPrompt === 'string' ? body.visualPrompt : '',
+      storyboard: Array.isArray(body.storyboard) ? (body.storyboard as string[]) : [],
+      aspectRatio:
+        typeof body.aspectRatio === 'string' && ['16:9', '9:16', '1:1', 'original'].includes(body.aspectRatio)
+          ? (body.aspectRatio as '16:9' | '9:16' | '1:1' | 'original')
+          : '16:9',
+    });
+    res.status(201).json({ ok: true, project });
+  });
+
+  app.patch('/api/creative/projects/:id', optionalAuth, (req: AuthRequest, res) => {
+    const body = req.body && typeof req.body === 'object' ? (req.body as Record<string, unknown>) : {};
+    const updated = updateCreativeProject(req.params.id, {
+      name: typeof body.name === 'string' ? body.name : undefined,
+      brief: typeof body.brief === 'string' ? body.brief : undefined,
+      script: typeof body.script === 'string' ? body.script : undefined,
+      visualPrompt: typeof body.visualPrompt === 'string' ? body.visualPrompt : undefined,
+      storyboard: Array.isArray(body.storyboard) ? (body.storyboard as string[]) : undefined,
+      aspectRatio:
+        typeof body.aspectRatio === 'string' && ['16:9', '9:16', '1:1', 'original'].includes(body.aspectRatio)
+          ? (body.aspectRatio as '16:9' | '9:16' | '1:1' | 'original')
+          : undefined,
+    });
+    if (!updated) {
+      res.status(404).json({ code: 'NOT_FOUND', error: 'Creative project not found.' });
+      return;
+    }
+    res.json({ ok: true, project: updated });
+  });
+
+  app.post(
+    '/api/creative/projects/:id/assets',
+    express.json({ limit: '36mb' }),
+    optionalAuth,
+    async (req: AuthRequest, res) => {
+      try {
+        const body = req.body && typeof req.body === 'object' ? (req.body as Record<string, unknown>) : {};
+        const filename = typeof body.filename === 'string' ? body.filename : '';
+        const dataBase64 = typeof body.dataBase64 === 'string' ? body.dataBase64 : '';
+        const kind =
+          body.kind === 'video' || body.kind === 'audio' || body.kind === 'image' || body.kind === 'subtitle'
+            ? body.kind
+            : 'video';
+        const asset = await saveUploadedProjectAsset(req.params.id, { filename, dataBase64, kind });
+        res.status(201).json({ ok: true, asset, project: getCreativeProject(req.params.id) });
+      } catch (err) {
+        res.status(400).json({
+          code: 'UPLOAD_FAILED',
+          error: err instanceof Error ? err.message : 'Unable to save media asset.',
+        });
+      }
+    },
+  );
+
+  app.post('/api/creative/projects/:id/generate-sample', optionalAuth, async (req: AuthRequest, res) => {
+    try {
+      const body = req.body && typeof req.body === 'object' ? (req.body as Record<string, unknown>) : {};
+      const asset = await generateSampleMediaClip(req.params.id, {
+        durationSec: typeof body.durationSec === 'number' ? body.durationSec : 3,
+        width: typeof body.width === 'number' ? body.width : 640,
+        height: typeof body.height === 'number' ? body.height : 360,
+      });
+      res.status(201).json({ ok: true, asset, project: getCreativeProject(req.params.id) });
+    } catch (err) {
+      res.status(500).json({
+        code: 'FFMPEG_FAILED',
+        error: err instanceof Error ? err.message : 'Sample clip generation failed.',
+      });
+    }
+  });
+
+  app.post('/api/creative/projects/:id/edit', optionalAuth, async (req: AuthRequest, res) => {
+    try {
+      const op = req.body as FfmpegEditOperation;
+      if (!op || typeof op !== 'object' || typeof op.type !== 'string') {
+        res.status(400).json({ code: 'INVALID_EDIT', error: 'A valid FFmpeg edit operation is required.' });
+        return;
+      }
+      const result = await runFfmpegEdit(req.params.id, op);
+      res.json({
+        ok: true,
+        ...result,
+        project: getCreativeProject(req.params.id),
+      });
+    } catch (err) {
+      res.status(400).json({
+        code: 'FFMPEG_EDIT_FAILED',
+        error: err instanceof Error ? err.message : 'FFmpeg edit failed.',
+      });
+    }
+  });
+
+  app.get('/api/creative/projects/:id/media/:filename', optionalAuth, (req: AuthRequest, res) => {
+    try {
+      const filePath = resolveProjectAssetPath(req.params.id, req.params.filename);
+      if (!fs.existsSync(filePath)) {
+        res.status(404).json({ code: 'NOT_FOUND', error: 'Media asset not found.' });
+        return;
+      }
+      res.sendFile(filePath);
+    } catch {
+      res.status(400).json({ code: 'INVALID_PATH', error: 'Invalid media asset path.' });
+    }
+  });
 
   // --- JARVIS 2.0 Multi-Brain Intelligence System ---
   const VALID_BRAIN_ID_SET = new Set<BrainId>(BRAIN_LIST.map((b) => b.id));
@@ -2152,6 +2555,7 @@ async function startServer() {
       browserAutomationConnected: osBridge.playwrightBrowser.connected,
       gmailConnected: osBridge.gmailOAuth.connected,
       whatsappConnected: osBridge.whatsappBusiness.connected,
+      ffmpegAvailable: detectFfmpegStatus().available,
     });
 
     res.json({
@@ -2182,7 +2586,7 @@ async function startServer() {
     });
   });
 
-  // --- Autonomous AI System Registry & One-Click Reconfiguration ---
+  // --- Autonomous AI System Registry & Central Neural Request Manager ---
   app.get('/api/ai-system/status', optionalAuth, (req: AuthRequest, res) => {
     const scopeKey = getScopeFromReq(req);
     const registry = getAiSystemRegistry(scopeKey);
@@ -2191,6 +2595,7 @@ async function startServer() {
       ok: true,
       registry,
       osBridge,
+      neuralManager: neuralRequestManager.getSnapshot(),
       switchHistory: getSwitchHistory(25),
       reliability: getModelReliabilitySnapshot(),
       activeTasks: getActiveOrchestrationTasks(),
@@ -2211,6 +2616,7 @@ async function startServer() {
       res.json({
         ok: true,
         registry,
+        neuralManager: neuralRequestManager.getSnapshot(),
       });
     } catch (err) {
       res.status(502).json({
@@ -2221,11 +2627,49 @@ async function startServer() {
     }
   });
 
+  app.post('/api/ai-system/select-model', optionalAuth, async (req: AuthRequest, res) => {
+    const scopeKey = getScopeFromReq(req);
+    const body = req.body && typeof req.body === 'object' ? (req.body as Record<string, unknown>) : {};
+    const modelId = typeof body.modelId === 'string' ? body.modelId : '';
+    const result = await setManualPrimaryModel(scopeKey, modelId);
+    if (!result.ok) {
+      res.status(result.status).json({ ok: false, error: result.error });
+      return;
+    }
+    res.json({
+      ok: true,
+      registry: result.registry,
+      neuralManager: neuralRequestManager.getSnapshot(),
+    });
+  });
+
+  app.post('/api/ai-system/restore-recommended', optionalAuth, async (req: AuthRequest, res) => {
+    const scopeKey = getScopeFromReq(req);
+    try {
+      const registry = await restoreRecommendedConfiguration(scopeKey);
+      res.json({
+        ok: true,
+        registry,
+        neuralManager: neuralRequestManager.getSnapshot(),
+      });
+    } catch (err) {
+      res.status(502).json({
+        ok: false,
+        code: 'RESTORE_FAILED',
+        error: err instanceof Error ? err.message : 'Failed to restore recommended configuration.',
+      });
+    }
+  });
+
   app.post('/api/ai-system/health-check', optionalAuth, async (req: AuthRequest, res) => {
     const scopeKey = getScopeFromReq(req);
     try {
       const registry = await runModelHealthCheck(scopeKey);
-      res.json({ ok: true, registry });
+      res.json({
+        ok: true,
+        registry,
+        neuralManager: neuralRequestManager.getSnapshot(),
+      });
     } catch (err) {
       res.status(502).json({
         ok: false,

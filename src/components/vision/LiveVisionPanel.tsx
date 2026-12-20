@@ -53,6 +53,8 @@ export const LiveVisionPanel: React.FC<LiveVisionPanelProps> = ({
     const el = primaryVideoRef.current;
     if (!el) return;
     if (state.primaryStream) {
+      el.muted = true;
+      el.playsInline = true;
       if (el.srcObject !== state.primaryStream) {
         el.srcObject = state.primaryStream;
       }
@@ -60,9 +62,11 @@ export const LiveVisionPanel: React.FC<LiveVisionPanelProps> = ({
       void el.play().catch(() => {});
     } else {
       el.srcObject = null;
+      visionOrchestrator.detachVideoElement(el);
     }
     return () => {
       el.srcObject = null;
+      visionOrchestrator.detachVideoElement(el);
     };
   }, [state.primaryStream]);
 
@@ -399,8 +403,21 @@ export const LiveVisionPanel: React.FC<LiveVisionPanelProps> = ({
             </div>
 
             {state.error && (
-              <div className="rounded-xl border border-red-500/30 bg-red-500/10 px-4 py-2.5 text-[12px] text-red-200">
-                {state.error}
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-red-500/30 bg-red-500/10 px-4 py-2.5 text-[12px] text-red-200">
+                <span>{state.error}</span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    visionOrchestrator.updateCameraSettings({
+                      primaryDeviceId: '',
+                      resolution: 'auto',
+                    });
+                    void visionOrchestrator.startCamera('');
+                  }}
+                  className="shrink-0 rounded-lg border border-red-400/40 bg-red-500/20 px-2.5 py-1 text-[11px] font-medium text-red-100 hover:bg-red-500/30"
+                >
+                  Reset &amp; try default camera
+                </button>
               </div>
             )}
 

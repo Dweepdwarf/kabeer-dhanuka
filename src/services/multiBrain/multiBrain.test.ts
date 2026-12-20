@@ -56,6 +56,26 @@ function makeModel(overrides: Partial<OpenRouterModelInfo>): OpenRouterModelInfo
 
 const SAMPLE_CATALOG: OpenRouterModelInfo[] = [
   makeModel({
+    id: 'nvidia/nemotron-3-ultra-550b-a55b:free',
+    name: 'Nemotron 3 Ultra 550B Free',
+    provider: 'nvidia',
+    isFree: true,
+    contextLength: 1_000_000,
+    supportsReasoning: true,
+    supportsTools: true,
+    supportsStructuredOutput: true,
+  }),
+  makeModel({
+    id: 'z-ai/glm-5.3:free',
+    name: 'GLM 5.3 Free',
+    provider: 'z-ai',
+    isFree: true,
+    contextLength: 1_048_576,
+    supportsReasoning: true,
+    supportsTools: true,
+    supportsStructuredOutput: true,
+  }),
+  makeModel({
     id: 'prime-intellect/intellect-4:free',
     name: 'INTELLECT-4 Free',
     provider: 'prime-intellect',
@@ -111,6 +131,7 @@ const SAMPLE_CATALOG: OpenRouterModelInfo[] = [
     isFree: true,
     supportsAudio: true,
     supportsTextOutput: false,
+    supportsAudioOutput: true,
   }),
   makeModel({
     id: '~recursive/flint-latest:free',
@@ -118,18 +139,6 @@ const SAMPLE_CATALOG: OpenRouterModelInfo[] = [
     provider: 'recursive',
     isFree: true,
     isAlias: true,
-  }),
-  makeModel({
-    id: 'google/gemini-2.5-flash',
-    name: 'Gemini 2.5 Flash',
-    provider: 'google',
-    isFree: false,
-    promptPricePerMillion: 0.15,
-    completionPricePerMillion: 0.6,
-    contextLength: 1_000_000,
-    supportsVision: true,
-    supportsTools: true,
-    supportsReasoning: true,
   }),
   makeModel({
     id: 'anthropic/claude-3.7-sonnet',
@@ -145,24 +154,32 @@ const SAMPLE_CATALOG: OpenRouterModelInfo[] = [
   }),
 ];
 
-test('Registry declares all 12 specialized brains with honest statuses', () => {
-  assert.equal(BRAIN_LIST.length, 12);
+test('Registry declares all 14 specialized brains with honest statuses and zero Gemini hints', () => {
+  assert.equal(BRAIN_LIST.length, 14);
   assert.equal(getBrainDefinition('reasoning').status, 'live');
   assert.equal(getBrainDefinition('fast').status, 'live');
+  assert.equal(getBrainDefinition('creative').status, 'live');
+  assert.equal(getBrainDefinition('audio').status, 'live');
   assert.equal(getBrainDefinition('research').status, 'partial');
   assert.equal(getBrainDefinition('coding').status, 'partial');
   assert.equal(getBrainDefinition('computer').status, 'requires-config');
   assert.equal(getBrainDefinition('communication').status, 'requires-config');
   assert.equal(getBrainDefinition('vision').status, 'live');
   assert.equal(getBrainDefinition('memory').status, 'live');
+  for (const brain of BRAIN_LIST) {
+    assert.ok(!brain.preferredKeywords.some((k) => k.toLowerCase().includes('gemini')));
+    assert.ok(!brain.preferredCandidateHints.some((h) => h.toLowerCase().includes('gemini')));
+  }
 });
 
-test('Classifier routes fast voice turns, communication, coding, vision, OS actions, and multi-brain tasks', () => {
+test('Classifier routes fast voice turns, communication, coding, creative, audio, vision, OS actions, complexity levels, and multi-brain tasks', () => {
   const quick = classifyBrainsForPrompt('Hey JARVIS, how are you?', { viaVoice: true });
   assert.equal(quick.primaryBrain, 'fast');
+  assert.equal(quick.complexityLevel, 1);
 
   const comm = classifyBrainsForPrompt('Summarize my unread Gmail emails');
   assert.equal(comm.primaryBrain, 'communication');
+  assert.equal(comm.complexityLevel, 2);
 
   const code = classifyBrainsForPrompt('Debug this TypeScript React error in my API');
   assert.equal(code.primaryBrain, 'coding');
@@ -172,8 +189,11 @@ test('Classifier routes fast voice turns, communication, coding, vision, OS acti
   assert.equal(vis.requiresVisionModel, true);
 
   const imgGen = classifyBrainsForPrompt('Paint a futuristic poster and make a logo');
-  assert.equal(imgGen.primaryBrain, 'writing');
+  assert.equal(imgGen.primaryBrain, 'creative');
   assert.equal(imgGen.requiresImageProvider, true);
+
+  const aud = classifyBrainsForPrompt('Normalize audio loudness for my podcast edit');
+  assert.equal(aud.primaryBrain, 'audio');
 
   const webRes = classifyBrainsForPrompt('Search the web for latest AI news today');
   assert.equal(webRes.requiresWebSearch, true);
@@ -184,10 +204,11 @@ test('Classifier routes fast voice turns, communication, coding, vision, OS acti
 
   const multi = classifyBrainsForPrompt('Research quantum computing and create a presentation with slides');
   assert.equal(multi.multiBrain, true);
+  assert.equal(multi.complexityLevel, 4);
   assert.ok(multi.collaboratingBrains.length >= 2);
 });
 
-test('Autonomous model intelligence engine filters non-chat/alias/paid models and assigns all 12 brains', () => {
+test('Autonomous model intelligence engine filters non-chat/alias/paid models and assigns all 14 JARVIS 3.0 brains', () => {
   const filtered = filterChatCompatibleModels(SAMPLE_CATALOG, true);
   assert.ok(!filtered.some((m) => m.id === 'google/lyria-3-pro-preview'));
   assert.ok(!filtered.some((m) => m.id === '~recursive/flint-latest:free'));
@@ -197,8 +218,9 @@ test('Autonomous model intelligence engine filters non-chat/alias/paid models an
   const built = buildAutonomousAssignments({ catalog: SAMPLE_CATALOG, freeOnly: true });
   assert.equal(built.primaryModel, 'prime-intellect/intellect-4:free');
   assert.equal(built.fastModel, 'nvidia/nemotron-3.5-lightning:free');
+  assert.equal(built.reasoningModel, 'prime-intellect/intellect-4:free');
+  assert.equal(built.codingModel, 'z-ai/glm-5.3:free');
   assert.equal(built.visionModel, 'nvidia/nemotron-3.5-super-vl:free');
-  assert.equal(built.assignments.coding.primaryModel, 'recursive/flint-v1.1:free');
   for (const brain of BRAIN_LIST) {
     const a = built.assignments[brain.id];
     assert.ok(a.primaryModel, `Missing primary model for ${brain.id}`);
@@ -298,7 +320,7 @@ test('Voice latency tracker measures stages, ranks bottlenecks, and splits speak
   markVoiceBackendRouted('nvidia/nemotron-3.5-lightning:free');
   markVoiceFirstToken(420, 'nvidia/nemotron-3.5-lightning:free');
   markVoiceModelDone('nvidia/nemotron-3.5-lightning:free');
-  markVoiceTtsRequest('elevenlabs');
+  markVoiceTtsRequest('native');
   markVoiceTtsChunkReady();
   markVoiceAudioDecoded();
   markVoicePlaybackStart();
@@ -371,6 +393,24 @@ test('Voice command interpreter covers safe controls and blocks risky actions', 
   const ext = interpretVoiceControlCommand('Send an email to my manager');
   assert.equal(ext.requiresConfirmation, true);
   assert.equal(ext.safetyLevel, 'external_communication');
+
+  // JARVIS 3.0 fast L0 OS navigation & speech controls
+  const navCreative = interpretVoiceControlCommand('Open Creative Studio');
+  assert.equal(navCreative.complexityLevel, 0);
+  assert.deepEqual(navCreative.uiAction, { type: 'navigate', section: 'creative' });
+
+  const navVoice = interpretVoiceControlCommand('Open Voice Studio');
+  assert.deepEqual(navVoice.uiAction, { type: 'open_settings_tab', tab: 'voice-intel' });
+
+  const stopTalk = interpretVoiceControlCommand('Stop speaking');
+  assert.equal(stopTalk.uiAction?.type, 'stop_speaking');
+  assert.equal(stopTalk.complexityLevel, 0);
+
+  const snap = interpretVoiceControlCommand('Take a screenshot');
+  assert.equal(snap.uiAction?.type, 'take_screenshot');
+
+  const creativeMode = interpretVoiceControlCommand('Switch to creative mode');
+  assert.equal(creativeMode.brainOverride, 'creative');
 });
 
 test('Unified tool registry declares 7 honest categories and unified personality prompt', () => {
@@ -386,6 +426,7 @@ test('Unified tool registry declares 7 honest categories and unified personality
   const grouped = groupToolsByCategory(tools);
   assert.equal(Object.keys(grouped).length, 7);
   assert.equal(tools.find((t) => t.id === 'creative.storyboard')?.available, true);
+  assert.equal(tools.find((t) => t.id === 'creative.ffmpeg_edit')?.available, true);
   assert.equal(tools.find((t) => t.id === 'research.web_search')?.available, false);
   assert.equal(tools.find((t) => t.id === 'computer.windows_shell')?.available, false);
   assert.equal(tools.find((t) => t.id === 'computer.browser_automation')?.available, false);

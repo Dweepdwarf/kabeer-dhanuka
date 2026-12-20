@@ -14,7 +14,7 @@ import {
   runQualityReview,
 } from './intelligenceEngine.ts';
 import { buildModelRoutingPlan, classifyPromptTask } from './modelManager.ts';
-import { createOpenRouterCompletion } from './openRouterService.ts';
+import { neuralRequestManager } from './multiBrain/neuralRequestManager.ts';
 
 interface RuntimeTaskEntry {
   record: AutonomousTaskRecord;
@@ -117,15 +117,20 @@ function startTaskExecution(entry: RuntimeTaskEntry): void {
 
   void (async () => {
     try {
-      const completion = await createOpenRouterCompletion({
+      const completion = await neuralRequestManager.execute({
+        mode: 'chat',
+        scopeKey,
+        brainId: 'planning',
         apiKey,
-        model: routing.primary,
-        fallbackModel: routing.fallback,
+        freeOnly: prefs.multiBrain.freeOnly !== false && !prefs.multiBrain.allowPaidFallback,
+        allowPaidFallback: Boolean(prefs.multiBrain.allowPaidFallback) && prefs.multiBrain.freeOnly === false,
+        candidateModels: [routing.primary, routing.fallback].filter((id): id is string => Boolean(id)),
         systemInstruction: buildTaskSystemPrompt(record.kind, record.collaborators),
         prompt: record.prompt,
         history: [],
         signal: controller.signal,
         jsonMode: false,
+        purpose: 'background_task',
       });
 
       if (record.status !== 'running' || controller.signal.aborted) {

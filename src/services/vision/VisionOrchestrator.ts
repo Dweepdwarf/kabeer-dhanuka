@@ -268,11 +268,32 @@ class VisionOrchestratorImpl {
 
   attachVideoElement(video: HTMLVideoElement | null): void {
     this.attachedVideo = video;
+    if (video && this.cameraManager.getStatus() === 'active' && !this.loopRunning) {
+      this.startLoop();
+    }
+  }
+
+  detachVideoElement(video: HTMLVideoElement): void {
+    if (this.attachedVideo === video) {
+      this.attachedVideo = null;
+    }
   }
 
   async refreshDevices(): Promise<CameraDeviceInfo[]> {
     this.permissionState = await this.cameraManager.queryPermissionState();
     const list = await this.cameraManager.enumerateCameras();
+    // Clear stale saved primaryDeviceId when cameras are visible and saved ID no longer exists
+    if (
+      this.settings.camera.primaryDeviceId &&
+      list.length > 0 &&
+      !list.some((d) => d.deviceId === this.settings.camera.primaryDeviceId)
+    ) {
+      this.settings = {
+        ...this.settings,
+        camera: { ...this.settings.camera, primaryDeviceId: '' },
+      };
+      saveSettings(this.settings);
+    }
     this.emit();
     return list;
   }
@@ -296,6 +317,16 @@ class VisionOrchestratorImpl {
     const result = await this.cameraManager.startPrimary(this.settings.camera);
     this.permissionState = await this.cameraManager.queryPermissionState();
     if (result.ok) {
+      if (result.usedFallbackDevice) {
+        this.settings = {
+          ...this.settings,
+          camera: {
+            ...this.settings.camera,
+            primaryDeviceId: result.actualDeviceId || '',
+          },
+        };
+        saveSettings(this.settings);
+      }
       this.syncPeriodicCloudTimer();
       this.emit();
       return true;

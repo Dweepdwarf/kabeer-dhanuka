@@ -5,7 +5,7 @@ import {
   normalizeCategory,
   type ExtractedMemoryCandidate,
 } from './memoryHelpers.ts';
-import { createOpenRouterCompletion } from './openRouterService.ts';
+import { neuralRequestManager } from './multiBrain/neuralRequestManager.ts';
 import type { MemoryItem } from '../types/jarvis.ts';
 
 export interface StructuredExtractionResult {
@@ -267,10 +267,14 @@ export async function extractStructuredIntelligenceWithOpenRouter(params: {
   ].join('\n');
 
   try {
-    const result = await createOpenRouterCompletion({
+    const result = await neuralRequestManager.execute({
+      mode: 'chat',
+      scopeKey: 'memory-extractor',
+      brainId: 'memory',
       apiKey: params.apiKey,
-      model: params.model,
-      fallbackModel: params.fallbackModel,
+      freeOnly: true,
+      allowPaidFallback: false,
+      candidateModels: [params.model, params.fallbackModel].filter((id): id is string => Boolean(id)),
       systemInstruction: STRUCTURED_EXTRACTION_INSTRUCTION,
       prompt: input,
       jsonMode: true,
@@ -278,6 +282,8 @@ export async function extractStructuredIntelligenceWithOpenRouter(params: {
       timeoutMs: 14_000,
       appName: params.appName,
       siteUrl: params.siteUrl,
+      cacheable: true,
+      purpose: 'memory_extraction',
     });
     if (!result.ok) return EMPTY_EXTRACTION;
     return parseStructuredIntelligence(result.text, params.emotionalMemoryEnabled);
@@ -318,15 +324,21 @@ export async function extractMemoryCandidatesWithOpenRouter(
   ].join('\n');
 
   try {
-    const result = await createOpenRouterCompletion({
+    const result = await neuralRequestManager.execute({
+      mode: 'chat',
+      scopeKey: 'memory-extractor',
+      brainId: 'memory',
       apiKey,
-      model,
-      fallbackModel,
+      freeOnly: true,
+      allowPaidFallback: false,
+      candidateModels: [model, fallbackModel].filter((id): id is string => Boolean(id)),
       systemInstruction: LEGACY_EXTRACTION_INSTRUCTION,
       prompt: extractionInput,
       jsonMode: true,
       temperature: 0.1,
       timeoutMs: 15_000,
+      cacheable: true,
+      purpose: 'legacy_memory_extraction',
     });
     if (!result.ok) return [];
     const raw = stripFences(result.text ?? '');

@@ -21,19 +21,83 @@ function classifyCameraKind(label: string): CameraDeviceInfo['kind'] {
   return 'unknown';
 }
 
+function isCameraBlockedByPermissionsPolicy(): boolean {
+  if (typeof document === 'undefined') return false;
+  const policy = (document as unknown as {
+    permissionsPolicy?: { allowsFeature?: (name: string) => boolean };
+    featurePolicy?: { allowsFeature?: (name: string) => boolean };
+  }).permissionsPolicy ?? (document as unknown as {
+    featurePolicy?: { allowsFeature?: (name: string) => boolean };
+  }).featurePolicy;
+  if (!policy || typeof policy.allowsFeature !== 'function') return false;
+  try {
+    return policy.allowsFeature('camera') === false;
+  } catch {
+    return false;
+  }
+}
+
+export function buildCameraConstraintAttempts(
+  controls: Pick<CameraControlValues, 'primaryDeviceId' | 'resolution' | 'frameRate'>,
+): MediaStreamConstraints[] {
+  const attempts: MediaStreamConstraints[] = [];
+  const primary: MediaTrackConstraints = {};
+  if (controls.primaryDeviceId) {
+    primary.deviceId = { exact: controls.primaryDeviceId };
+  } else {
+    primary.facingMode = 'user';
+  }
+  if (controls.resolution === 'max') {
+    primary.width = { ideal: 3840 };
+    primary.height = { ideal: 2160 };
+  } else if (controls.resolution !== 'auto') {
+    const target = RESOLUTION_MAP[controls.resolution];
+    primary.width = { ideal: target.width };
+    primary.height = { ideal: target.height };
+  }
+  if (controls.frameRate > 0) {
+    primary.frameRate = { ideal: controls.frameRate, max: Math.max(controls.frameRate, 30) };
+  }
+  attempts.push({ audio: false, video: primary });
+
+  // Attempt 2: ideal deviceId (no facingMode, no strict resolution/fps)
+  if (controls.primaryDeviceId) {
+    attempts.push({ audio: false, video: { deviceId: { ideal: controls.primaryDeviceId } } });
+  }
+
+  // Attempt 3: plain video: true (fixes USB/virtual webcams rejecting facingMode or stale deviceId)
+  attempts.push({ audio: false, video: true });
+  return attempts;
+}
+
+function shouldRetryWithLooserConstraints(err: unknown): boolean {
+  if (!err || typeof err !== 'object' || !('name' in err)) return false;
+  const name = String((err as { name?: string }).name);
+  return (
+    name === 'OverconstrainedError' ||
+    name === 'ConstraintNotSatisfiedError' ||
+    name === 'NotFoundError' ||
+    name === 'DevicesNotFoundError' ||
+    name === 'AbortError'
+  );
+}
+
 function mapMediaError(err: unknown): { code: string; message: string } {
+  const blockedByPolicy = isCameraBlockedByPermissionsPolicy();
   if (err && typeof err === 'object' && 'name' in err) {
     const name = String((err as { name: string }).name);
     if (name === 'NotAllowedError' || name === 'PermissionDeniedError') {
       return {
         code: 'PERMISSION_DENIED',
-        message: 'Camera permission was denied. Allow camera access in your browser site settings and try again.',
+        message: blockedByPolicy
+          ? 'Camera is blocked by the preview iframe Permissions-Policy. Open the app in its own browser tab and allow camera permission.'
+          : 'Camera permission was denied. Allow camera access in your browser site settings (click the lock/camera icon in the address bar) and retry.',
       };
     }
     if (name === 'NotFoundError' || name === 'DevicesNotFoundError') {
       return {
         code: 'NO_CAMERA',
-        message: 'No webcam was found. Connect a camera and click Refresh devices.',
+        message: 'No webcam was detected by this browser. Connect a camera (or check OS privacy settings) and click Refresh.',
       };
     }
     if (name === 'NotReadableError' || name === 'TrackStartError') {
@@ -45,13 +109,15 @@ function mapMediaError(err: unknown): { code: string; message: string } {
     if (name === 'OverconstrainedError' || name === 'ConstraintNotSatisfiedError') {
       return {
         code: 'OVERCONSTRAINED',
-        message: 'Selected resolution or frame rate is not supported by this camera. Try Auto or 720p.',
+        message: 'Selected camera or resolution could not be matched. Click Reset & try default camera.',
       };
     }
     if (name === 'SecurityError') {
       return {
         code: 'INSECURE_CONTEXT',
-        message: 'Camera access requires HTTPS or localhost.',
+        message: blockedByPolicy
+          ? 'Camera is blocked inside this embedded frame. Open the app directly in a new tab over HTTPS.'
+          : 'Camera access requires HTTPS or localhost.',
       };
     }
   }
@@ -204,7 +270,10 @@ export class CameraManager {
 
   async startPrimary(
     controls: CameraControlValues,
-  ): Promise<{ ok: true; stream: MediaStream } | { ok: false; code: string; error: string }> {
+  ): Promise<
+    | { ok: true; stream: MediaStream; usedFallbackDevice?: boolean; actualDeviceId?: string }
+    | { ok: false; code: string; error: string }
+  > {
     if (!this.isSupported()) {
       const error = 'This browser does not support webcam capture (getUserMedia unavailable).';
       this.setStatus('error', error);
@@ -214,69 +283,52 @@ export class CameraManager {
     this.stopPrimaryOnly();
     this.setStatus('requesting', null);
 
-    try {
-      const constraints: MediaStreamConstraints = {
-        audio: false,
-        video: this.buildVideoConstraints(controls, controls.primaryDeviceId),
-      };
-      const stream = await navigator.mediaDevices.getUserMedia(constraints);
-      this.primaryStream = stream;
+    const attempts = buildCameraConstraintAttempts(controls);
+    let lastErr: unknown = null;
 
-      const track = stream.getVideoTracks()[0];
-      if (track) {
-        const settings = track.getSettings();
-        this.activePrimaryId = settings.deviceId ?? controls.primaryDeviceId;
-        track.addEventListener('ended', () => {
-          if (this.primaryStream === stream) {
-            this.primaryStream = null;
-            this.setStatus('disconnected', 'Camera disconnected unexpectedly.');
-            this.emitStreams();
-          }
-        });
-        this.readCapabilities(track);
-        void this.applyHardwareAdjustments(controls);
-      }
+    for (let i = 0; i < attempts.length; i++) {
+      try {
+        const stream = await navigator.mediaDevices.getUserMedia(attempts[i]);
+        this.primaryStream = stream;
 
-      await this.enumerateCameras();
-      this.setStatus('active', null);
-      this.emitStreams();
-      return { ok: true, stream };
-    } catch (err) {
-      // Retry once with looser constraints if exact deviceId/resolution failed
-      if (
-        controls.resolution !== 'auto' &&
-        err &&
-        typeof err === 'object' &&
-        (err as { name?: string }).name === 'OverconstrainedError'
-      ) {
-        try {
-          const fallbackStream = await navigator.mediaDevices.getUserMedia({
-            audio: false,
-            video: controls.primaryDeviceId
-              ? { deviceId: { ideal: controls.primaryDeviceId } }
-              : true,
+        const track = stream.getVideoTracks()[0];
+        let actualDeviceId = '';
+        if (track) {
+          const settings = track.getSettings();
+          actualDeviceId = settings.deviceId ?? '';
+          this.activePrimaryId = actualDeviceId || controls.primaryDeviceId;
+          track.addEventListener('ended', () => {
+            if (this.primaryStream === stream) {
+              this.primaryStream = null;
+              this.setStatus('disconnected', 'Camera disconnected unexpectedly.');
+              this.emitStreams();
+            }
           });
-          this.primaryStream = fallbackStream;
-          const track = fallbackStream.getVideoTracks()[0];
-          if (track) {
-            this.activePrimaryId = track.getSettings().deviceId ?? '';
-            this.readCapabilities(track);
-          }
-          await this.enumerateCameras();
-          this.setStatus('active', null);
-          this.emitStreams();
-          return { ok: true, stream: fallbackStream };
-        } catch (fallbackErr) {
-          const mapped = mapMediaError(fallbackErr);
-          this.setStatus('error', mapped.message);
-          return { ok: false, code: mapped.code, error: mapped.message };
+          this.readCapabilities(track);
+          void this.applyHardwareAdjustments(controls);
         }
-      }
 
-      const mapped = mapMediaError(err);
-      this.setStatus('error', mapped.message);
-      return { ok: false, code: mapped.code, error: mapped.message };
+        await this.enumerateCameras();
+        this.setStatus('active', null);
+        this.emitStreams();
+        const usedFallbackDevice =
+          i > 0 &&
+          Boolean(controls.primaryDeviceId) &&
+          actualDeviceId !== controls.primaryDeviceId;
+        return { ok: true, stream, usedFallbackDevice, actualDeviceId };
+      } catch (err) {
+        lastErr = err;
+        // Stop retrying immediately on permission denial or occupied hardware
+        if (i < attempts.length - 1 && shouldRetryWithLooserConstraints(err)) {
+          continue;
+        }
+        break;
+      }
     }
+
+    const mapped = mapMediaError(lastErr);
+    this.setStatus('error', mapped.message);
+    return { ok: false, code: mapped.code, error: mapped.message };
   }
 
   async startSecondary(

@@ -6,9 +6,9 @@ import type {
   OrchestrationStage,
 } from '../../types/multiBrain.ts';
 import type { OpenRouterModelInfo } from '../modelManager.ts';
-import { createOpenRouterCompletion } from '../openRouterService.ts';
 import { getBrainDefinition } from './brainRegistry.ts';
 import { recordModelOutcome, resolveDynamicRoute } from './dynamicRouter.ts';
+import { createCallBudget, neuralRequestManager } from './neuralRequestManager.ts';
 import { buildUnifiedPersonalityPrompt } from './personalityLayer.ts';
 
 interface ActiveTaskEntry {
@@ -146,6 +146,9 @@ export async function executeMultiBrainTask(params: {
 
   try {
     const maxSteps = Math.max(1, Math.min(4, params.prefs.maxCollaborationSteps));
+    const freeOnly = params.prefs.freeOnly !== false && !params.prefs.allowPaidFallback;
+    const budget = createCallBudget(maxSteps + 3);
+    const scopeKey = `mb:${requestId}`;
 
     // Mode A: Two-model comparison requested explicitly
     if (params.compareTwoModels) {
@@ -158,10 +161,15 @@ export async function executeMultiBrainTask(params: {
       const results = await Promise.all(
         targets.map(async (modelId, idx) => {
           const stepStart = Date.now();
-          const res = await createOpenRouterCompletion({
+          const res = await neuralRequestManager.execute({
+            mode: 'chat',
+            scopeKey,
+            brainId: route.primaryBrain,
             apiKey: params.apiKey,
-            model: modelId,
-            fallbackModel: null,
+            catalog: params.catalog,
+            freeOnly,
+            allowPaidFallback: Boolean(params.prefs.allowPaidFallback) && !freeOnly,
+            candidateModels: [modelId],
             systemInstruction: buildUnifiedPersonalityPrompt({ primaryBrain: route.primaryBrain }),
             prompt: params.sharedContext
               ? `${params.prompt}\n\nAuthorized context:\n${params.sharedContext.slice(0, 1200)}`
@@ -171,6 +179,8 @@ export async function executeMultiBrainTask(params: {
             appName: params.appName,
             siteUrl: params.siteUrl,
             signal: controller.signal,
+            budget,
+            purpose: `compare-slot-${idx + 1}`,
           });
           const elapsed = Date.now() - stepStart;
           const mInfo = params.catalog.find((m) => m.id === modelId);
@@ -290,11 +300,19 @@ export async function executeMultiBrainTask(params: {
           ? `${params.prompt}${params.sharedContext ? `\n\nAuthorized context:\n${params.sharedContext.slice(0, 1400)}` : ''}`
           : `User goal: ${params.prompt}\n\nPrevious specialist findings:\n${intermediateOutputs.join('\n\n').slice(0, 2200)}\n\nContribute your ${brainDef.name} perspective cleanly and concisely.`;
 
-      const res = await createOpenRouterCompletion({
+      const res = await neuralRequestManager.execute({
+        mode: 'chat',
+        scopeKey,
+        brainId,
         apiKey: params.apiKey,
-        model: stepModel,
-        fallbackModel: stepRoute.fallbackModel,
-        fallbackModels: stepRoute.fallbackModels,
+        catalog: params.catalog,
+        freeOnly,
+        allowPaidFallback: Boolean(params.prefs.allowPaidFallback) && !freeOnly,
+        candidateModels: [
+          stepModel,
+          ...(stepRoute.fallbackModels ?? []),
+          ...(stepRoute.fallbackModel ? [stepRoute.fallbackModel] : []),
+        ],
         systemInstruction: buildUnifiedPersonalityPrompt({
           primaryBrain: brainId,
           collaboratingBrains: planBrains.filter((b) => b !== brainId),
@@ -305,6 +323,8 @@ export async function executeMultiBrainTask(params: {
         appName: params.appName,
         siteUrl: params.siteUrl,
         signal: controller.signal,
+        budget,
+        purpose: `specialist_${brainId}`,
       });
 
       const elapsed = Date.now() - stepStart;
@@ -384,11 +404,19 @@ export async function executeMultiBrainTask(params: {
     let finalText = envelopes.find((e) => e.resultText)?.resultText ?? '';
     if (intermediateOutputs.length > 1) {
       entry.stage = 'verifying';
-      const synth = await createOpenRouterCompletion({
+      const synth = await neuralRequestManager.execute({
+        mode: 'chat',
+        scopeKey,
+        brainId: route.primaryBrain,
         apiKey: params.apiKey,
-        model: route.selectedModel,
-        fallbackModel: route.fallbackModel,
-        fallbackModels: route.fallbackModels,
+        catalog: params.catalog,
+        freeOnly,
+        allowPaidFallback: Boolean(params.prefs.allowPaidFallback) && !freeOnly,
+        candidateModels: [
+          route.selectedModel,
+          ...(route.fallbackModels ?? []),
+          ...(route.fallbackModel ? [route.fallbackModel] : []),
+        ],
         systemInstruction: buildUnifiedPersonalityPrompt({
           primaryBrain: route.primaryBrain,
           collaboratingBrains: planBrains.slice(1),
@@ -399,6 +427,8 @@ export async function executeMultiBrainTask(params: {
         appName: params.appName,
         siteUrl: params.siteUrl,
         signal: controller.signal,
+        budget,
+        purpose: 'core_synthesis',
       });
       if (synth.ok) {
         finalText = synth.text;

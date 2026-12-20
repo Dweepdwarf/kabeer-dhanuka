@@ -40,7 +40,7 @@ export const SYSTEM_LIMITATIONS: string[] = [
 
 export function buildCapabilityCatalog(params: {
   openRouterConfigured: boolean;
-  elevenLabsConfigured: boolean;
+  localTtsReady: boolean;
   online: boolean;
 }): CapabilityItem[] {
   return [
@@ -70,13 +70,13 @@ export function buildCapabilityCatalog(params: {
       detail: 'Natural language palette, harmony, lock, and layer controls.',
     },
     {
-      key: 'browser_voice',
-      label: 'In-tab voice & wake-word standby',
+      key: 'local_voice',
+      label: 'In-tab voice & local native TTS',
       available: true,
-      runtime: 'browser',
-      detail: params.elevenLabsConfigured
-        ? 'Browser STT + ElevenLabs neural TTS (with browser fallback).'
-        : 'Browser STT + local browser TTS.',
+      runtime: 'server',
+      detail: params.localTtsReady
+        ? 'Browser STT + local Kokoro-82M ONNX neural voice (JARVIS Core).'
+        : 'Browser STT active; local Kokoro-82M model not installed/loaded yet (install in Settings → Voice Studio).',
     },
     {
       key: 'background_tasks',
@@ -120,7 +120,8 @@ export function buildSelfAwarenessSnapshot(params: {
   openRouterConfigured: boolean;
   connectedModel: string;
   fallbackModel: string | null;
-  elevenLabsConfigured: boolean;
+  localTtsReady: boolean;
+  localTtsEngine?: string;
   clientState?: Partial<ClientSituationalState>;
   tasks?: AutonomousTaskRecord[];
 }): SelfAwarenessSnapshot {
@@ -136,7 +137,8 @@ export function buildSelfAwarenessSnapshot(params: {
     openRouterConfigured: params.openRouterConfigured,
     connectedModel: params.connectedModel,
     fallbackModel: params.fallbackModel,
-    elevenLabsConfigured: params.elevenLabsConfigured,
+    localTtsReady: params.localTtsReady,
+    localTtsEngine: params.localTtsEngine ?? 'kokoro-onnx',
     micPrivacyState: cs?.micPrivacyState ?? 'disabled',
     micActive: cs?.micActive === true,
     wakeStandbyActive: cs?.wakeStandbyActive === true,
@@ -147,7 +149,7 @@ export function buildSelfAwarenessSnapshot(params: {
     unavailableAgents: [...UNAVAILABLE_AGENT_NAMES],
     availableTools: buildCapabilityCatalog({
       openRouterConfigured: params.openRouterConfigured,
-      elevenLabsConfigured: params.elevenLabsConfigured,
+      localTtsReady: params.localTtsReady,
       online,
     }),
     runningTasksCount,
@@ -448,7 +450,7 @@ export function buildSelfAwarenessInstruction(snapshot: SelfAwarenessSnapshot): 
     'LIVE SYSTEM SELF-AWARENESS (use these exact facts; never invent capabilities or pretend unavailable tools ran):',
     `- Network: ${snapshot.online ? 'Online' : 'Offline'}`,
     `- OpenRouter: ${snapshot.openRouterConfigured ? `Connected (model: ${snapshot.connectedModel}${snapshot.fallbackModel ? `, fallback: ${snapshot.fallbackModel}` : ''})` : 'Not configured'}`,
-    `- Voice output: ${snapshot.elevenLabsConfigured ? 'ElevenLabs configured (with browser fallback)' : 'Local browser TTS only'}`,
+    `- Voice output: ${snapshot.localTtsReady ? `Local native TTS (${snapshot.localTtsEngine}) ready` : 'Local Kokoro-82M voice model not installed yet'}`,
     `- Microphone state: ${snapshot.micPrivacyState} (master switch: ${snapshot.masterMicEnabled ? 'ON' : 'OFF'}, wake-word standby: ${snapshot.wakeStandbyActive ? 'active' : 'off'}, mic open: ${snapshot.micActive ? 'yes' : 'no'})`,
     `- Sphere state: ${snapshot.sphereState} · expression: ${snapshot.emotion}`,
     `- Background tasks: ${snapshot.runningTasksCount} running/queued, ${snapshot.awaitingApprovalCount} awaiting approval, ${snapshot.failedTasksCount} failed`,
@@ -712,13 +714,13 @@ export function analyzePerformanceForImprovements(params: {
     });
   }
 
-  if (!params.snapshot.elevenLabsConfigured) {
+  if (!params.snapshot.localTtsReady) {
     proposals.push({
       id: 'imp-voice-upgrade',
       category: 'integration',
-      title: 'Optional neural voice synthesis upgrade',
-      evidence: 'ElevenLabs is currently not configured; voice uses local browser TTS.',
-      recommendation: 'Add an optional ElevenLabs key in Settings → AI Connections for consistent neural voice delivery.',
+      title: 'Install local JARVIS voice model',
+      evidence: 'The local Kokoro-82M ONNX neural voice model is not yet installed in cache.',
+      recommendation: 'Download the local Kokoro-82M model in Settings → Voice Studio for offline native JARVIS speech.',
       approvalRequired: true,
       requiresBackupAndTests: true,
       createdAtIso: now,

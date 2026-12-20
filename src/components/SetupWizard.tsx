@@ -22,23 +22,29 @@ import {
 import {
   fetchCredentialsOverview,
   fetchDatabaseStatus,
+  fetchNativeVoiceEngineStatus,
   fetchOpenRouterCatalog,
+  installNativeVoiceModel,
   saveNeonCredentials,
   saveProviderApiKey,
   testNeonConnection,
   testProviderConnection,
   updateAiPreferencesWithWarnings,
   type DatabaseStatusResponse,
+  type NativeVoiceEngineStatus,
 } from '../services/aiClient';
 import type { OpenRouterModelInfo } from '../services/modelManager';
 import { reconfigureAiSystemClient } from '../services/multiBrainClient';
 import type { AiSystemRegistry } from '../types/multiBrain';
 import {
   browserTtsPreviewService,
-  elevenLabsPreviewPlayer,
-  fetchElevenLabsVoices,
-  type ElevenLabsVoiceOption,
+  nativeVoicePreviewPlayer,
 } from '../services/voiceOrchestrator';
+import {
+  DEFAULT_NATIVE_VOICE_PROFILE_ID,
+  getNativeVoiceProfile,
+  NATIVE_VOICE_PROFILES,
+} from '../services/voiceProfiles';
 import type { EmotionKey, JarvisSettings } from '../types/jarvis';
 
 interface SetupWizardProps {
@@ -56,14 +62,8 @@ const STEP_LABELS = [
   'OpenRouter Key',
   'Autonomous Setup',
   'Neon Database',
-  'Voice Setup',
+  'Native Voice',
   'Summary',
-];
-
-const ELEVENLABS_MODELS = [
-  { id: 'eleven_flash_v2_5', label: 'eleven_flash_v2_5 — Fast & low latency' },
-  { id: 'eleven_multilingual_v2', label: 'eleven_multilingual_v2 — Rich multilingual' },
-  { id: 'eleven_turbo_v2_5', label: 'eleven_turbo_v2_5 — Balanced quality & speed' },
 ];
 
 function formatPrice(val: number | null): string {
@@ -118,23 +118,22 @@ export const SetupWizard: React.FC<SetupWizardProps> = ({
   const [neonBusy, setNeonBusy] = useState(false);
   const [neonMessage, setNeonMessage] = useState<{ ok: boolean; text: string } | null>(null);
 
-  // Step 4: ElevenLabs Voice (optional)
-  const [elKey, setElKey] = useState('');
-  const [showElKey, setShowElKey] = useState(false);
-  const [elConfigured, setElConfigured] = useState(false);
-  const [elMasked, setElMasked] = useState<string | null>(null);
-  const [elVoiceId, setElVoiceId] = useState(settings.elevenLabsVoiceId || '');
-  const [elModelId, setElModelId] = useState('eleven_flash_v2_5');
-  const [elVoices, setElVoices] = useState<ElevenLabsVoiceOption[]>([]);
-  const [elBusy, setElBusy] = useState(false);
-  const [elMessage, setElMessage] = useState<{ ok: boolean; text: string } | null>(null);
+  // Step 4: Local Native Voice Engine
+  const [nativeStatus, setNativeStatus] = useState<NativeVoiceEngineStatus | null>(null);
+  const [selectedProfileId, setSelectedProfileId] = useState(
+    settings.nativeVoiceProfileId || DEFAULT_NATIVE_VOICE_PROFILE_ID,
+  );
+  const [voiceBusy, setVoiceBusy] = useState(false);
+  const [voiceMessage, setVoiceMessage] = useState<{ ok: boolean; text: string } | null>(null);
   const [previewing, setPreviewing] = useState(false);
+  const [previewingBrowser, setPreviewingBrowser] = useState(false);
 
   const loadInitialState = useCallback(async () => {
     try {
-      const [creds, db] = await Promise.all([
+      const [creds, db, voiceStatus] = await Promise.all([
         fetchCredentialsOverview(),
         fetchDatabaseStatus().catch(() => null),
+        fetchNativeVoiceEngineStatus().catch(() => null),
       ]);
       setOrConfigured(creds.providers.openrouter.configured);
       setOrMasked(creds.providers.openrouter.maskedKey);
@@ -142,20 +141,11 @@ export const SetupWizard: React.FC<SetupWizardProps> = ({
       setSelectedPrimary(creds.preferences.primaryModel || 'openrouter/free');
       setSelectedFallback(creds.preferences.fallbackModel || 'openrouter/free');
       setAllowPaidFallback(Boolean(creds.preferences.allowPaidFallback));
-      setElConfigured(creds.providers.elevenlabs.configured);
-      setElMasked(creds.providers.elevenlabs.maskedKey);
-      setElVoiceId(creds.preferences.elevenLabsVoiceId || '');
-      setElModelId(creds.preferences.elevenLabsModelId || 'eleven_flash_v2_5');
-      if (db) setDbStatus(db);
-      if (creds.providers.elevenlabs.configured) {
-        void fetchElevenLabsVoices()
-          .then((res) => {
-            if (res?.voices) setElVoices(res.voices);
-          })
-          .catch(() => null);
-      } else {
-        setElVoices([]);
+      if (creds.preferences.nativeVoiceProfileId) {
+        setSelectedProfileId(creds.preferences.nativeVoiceProfileId);
       }
+      if (db) setDbStatus(db);
+      if (voiceStatus) setNativeStatus(voiceStatus);
     } catch {
       // Keep default state cleanly
     }
@@ -194,11 +184,10 @@ export const SetupWizard: React.FC<SetupWizardProps> = ({
     setStep(0);
     setOrKey('');
     setNeonUrl('');
-    setElKey('');
     setOrMessage(null);
     setModelMessage(null);
     setNeonMessage(null);
-    setElMessage(null);
+    setVoiceMessage(null);
     void loadInitialState();
   }, [open, loadInitialState]);
 
@@ -212,7 +201,7 @@ export const SetupWizard: React.FC<SetupWizardProps> = ({
 
   useEffect(() => {
     return () => {
-      elevenLabsPreviewPlayer.cancel();
+      nativeVoicePreviewPlayer.cancel();
       browserTtsPreviewService.cancel();
     };
   }, []);
@@ -228,6 +217,33 @@ export const SetupWizard: React.FC<SetupWizardProps> = ({
     const match = catalog.find((m) => m.id === selectedFallback);
     return match ? match.isFree : false;
   }, [selectedFallback, catalog]);
+
+  const runAutonomousSetup = useCallback(async () => {
+    setSavingModel(true);
+    setModelMessage(null);
+    try {
+      const res = await reconfigureAiSystemClient(true);
+      setAiSystemReg(res.registry);
+      if (res.registry.primaryModel) setSelectedPrimary(res.registry.primaryModel);
+      if (res.registry.assignments.reasoning.fallback1) {
+        setSelectedFallback(res.registry.assignments.reasoning.fallback1);
+      }
+      setAllowPaidFallback(!res.registry.freeOnlyEnforced);
+      setModelMessage({
+        ok: res.registry.modelIntelligenceActive,
+        text:
+          res.registry.lastHealthNote ||
+          `Configured ${res.registry.catalogFreeChatCount} free chat models across all 14 specialist brains.`,
+      });
+    } catch (err) {
+      setModelMessage({
+        ok: false,
+        text: err instanceof Error ? err.message : 'Autonomous model configuration failed.',
+      });
+    } finally {
+      setSavingModel(false);
+    }
+  }, []);
 
   if (!open) return null;
 
@@ -254,33 +270,6 @@ export const SetupWizard: React.FC<SetupWizardProps> = ({
       setOrBusy(false);
     }
   };
-
-  const runAutonomousSetup = useCallback(async () => {
-    setSavingModel(true);
-    setModelMessage(null);
-    try {
-      const res = await reconfigureAiSystemClient(true);
-      setAiSystemReg(res.registry);
-      if (res.registry.primaryModel) setSelectedPrimary(res.registry.primaryModel);
-      if (res.registry.assignments.reasoning.fallback1) {
-        setSelectedFallback(res.registry.assignments.reasoning.fallback1);
-      }
-      setAllowPaidFallback(!res.registry.freeOnlyEnforced);
-      setModelMessage({
-        ok: res.registry.modelIntelligenceActive,
-        text:
-          res.registry.lastHealthNote ||
-          `Configured ${res.registry.catalogFreeChatCount} free chat models across all 12 specialist brains.`,
-      });
-    } catch (err) {
-      setModelMessage({
-        ok: false,
-        text: err instanceof Error ? err.message : 'Autonomous model configuration failed.',
-      });
-    } finally {
-      setSavingModel(false);
-    }
-  }, []);
 
   const handleSaveOpenRouter = async () => {
     if (!orKey.trim()) return;
@@ -394,92 +383,98 @@ export const SetupWizard: React.FC<SetupWizardProps> = ({
     }
   };
 
-  // Step 4 handlers (ElevenLabs)
-  const handleSaveElevenLabs = async () => {
-    if (!elKey.trim()) return;
-    setElBusy(true);
-    setElMessage(null);
+  // Step 4 handlers (Local Native Voice Engine)
+  const handleInstallNativeVoice = async () => {
+    setVoiceBusy(true);
+    setVoiceMessage(null);
     try {
-      const res = await saveProviderApiKey('elevenlabs', elKey.trim(), {
-        voiceId: elVoiceId.trim() || undefined,
+      const updated = await installNativeVoiceModel();
+      setNativeStatus(updated);
+      setVoiceMessage({
+        ok: updated.offlineReady,
+        text: updated.offlineReady
+          ? `Kokoro-82M model and all ${updated.voicesCached.length} voice vectors cached locally for offline playback.`
+          : `Model cached (${updated.voicesMissing.length} voice files still missing).`,
       });
+    } catch (err) {
+      setVoiceMessage({
+        ok: false,
+        text: err instanceof Error ? err.message : 'Unable to download local voice model.',
+      });
+    } finally {
+      setVoiceBusy(false);
+    }
+  };
+
+  const handleSelectProfile = async (profileId: string) => {
+    setSelectedProfileId(profileId);
+    onUpdateSettings({ nativeVoiceProfileId: profileId, voiceOutputProvider: 'native' });
+    try {
       await updateAiPreferencesWithWarnings({
-        elevenLabsVoiceId: elVoiceId.trim() || undefined,
-        elevenLabsModelId: elModelId.trim() || 'eleven_flash_v2_5',
+        nativeVoiceProfileId: profileId,
         skipValidation: true,
       });
-      setElKey('');
-      setElConfigured(true);
-      setElMasked(res.status.maskedKey);
-      if (elVoiceId.trim()) onUpdateSettings({ elevenLabsVoiceId: elVoiceId.trim() });
-      setElMessage({
-        ok: true,
-        text: `ElevenLabs connected securely (${res.status.maskedKey ?? 'masked'}).`,
-      });
-      void fetchElevenLabsVoices()
-        .then((v) => {
-          if (v?.voices) setElVoices(v.voices);
-        })
-        .catch(() => null);
-    } catch (err) {
-      setElMessage({
-        ok: false,
-        text: err instanceof Error ? err.message : 'Unable to save ElevenLabs key.',
-      });
-    } finally {
-      setElBusy(false);
+    } catch {
+      // Preference persistence failure is non-fatal in wizard preview
     }
   };
 
-  const handleSaveVoiceSettings = async () => {
-    setElBusy(true);
-    setElMessage(null);
-    try {
-      const { preferences } = await updateAiPreferencesWithWarnings({
-        elevenLabsVoiceId: elVoiceId.trim() || undefined,
-        elevenLabsModelId: elModelId.trim() || 'eleven_flash_v2_5',
-        skipValidation: true,
-      });
-      onUpdateSettings({ elevenLabsVoiceId: preferences.elevenLabsVoiceId });
-      setElMessage({ ok: true, text: 'Voice ID and model preferences saved.' });
-    } catch (err) {
-      setElMessage({
-        ok: false,
-        text: err instanceof Error ? err.message : 'Could not save voice settings.',
-      });
-    } finally {
-      setElBusy(false);
-    }
-  };
-
-  const handlePreviewVoice = async () => {
+  const handlePreviewNativeVoice = async () => {
     if (previewing) {
-      elevenLabsPreviewPlayer.cancel();
-      browserTtsPreviewService.cancel();
+      nativeVoicePreviewPlayer.cancel();
       setPreviewing(false);
       return;
     }
+    browserTtsPreviewService.cancel();
+    setPreviewingBrowser(false);
     setPreviewing(true);
-    const sample = 'Good evening. I am JARVIS. Your voice configuration is working cleanly.';
-    if (elConfigured) {
-      const ok = await elevenLabsPreviewPlayer.speak(sample, {
-        voiceId: elVoiceId.trim() || undefined,
-        emotion: currentEmotion,
-        speed: Math.max(0.7, Math.min(1.2, settings.speechPace)),
+    setVoiceMessage(null);
+    const result = await nativeVoicePreviewPlayer.speak(
+      'Good evening. I am JARVIS. My local neural voice engine is ready.',
+      {
+        profileId: selectedProfileId,
+        emotion: settings.emotionalVoiceDelivery ? currentEmotion : 'neutral',
+        emotionalDeliveryEnabled: settings.emotionalVoiceDelivery,
+        language: settings.preferredLanguage,
+        hinglishSwitching: settings.hinglishSwitching,
+        speed: settings.speechPace,
+        pitchSemitones: settings.voicePitchSemitones,
+        expressiveness: settings.voiceExpressiveness,
+        intensity: settings.voiceIntensity,
         volume: settings.voiceVolume,
-      });
-      if (ok) {
-        setPreviewing(false);
-        return;
-      }
-    }
-    await browserTtsPreviewService.speak(sample, {
-      rate: settings.speechPace,
-      pitch: 0.96,
-      volume: settings.voiceVolume,
-      lang: settings.preferredLanguage === 'auto' ? 'en-GB' : settings.preferredLanguage,
-    });
+        effects: settings.voiceEffects,
+      },
+    );
     setPreviewing(false);
+    if (!result.ok && result.error && result.error !== 'Cancelled.' && result.error !== 'Superseded.') {
+      setVoiceMessage({ ok: false, text: result.error });
+    } else if (result.ok && result.meta) {
+      setVoiceMessage({
+        ok: true,
+        text: `Synthesized locally in ${result.meta.synthMs} ms (${(result.meta.durationMs / 1000).toFixed(2)}s audio, ${result.meta.rtf.toFixed(2)}x RTF).`,
+      });
+    }
+  };
+
+  const handlePreviewBrowserFallback = async () => {
+    if (previewingBrowser) {
+      browserTtsPreviewService.cancel();
+      setPreviewingBrowser(false);
+      return;
+    }
+    nativeVoicePreviewPlayer.cancel();
+    setPreviewing(false);
+    setPreviewingBrowser(true);
+    await browserTtsPreviewService.speak(
+      'This is your browser speech synthesis manual fallback.',
+      {
+        rate: settings.speechPace,
+        pitch: 0.96,
+        volume: settings.voiceVolume,
+        lang: settings.preferredLanguage === 'auto' ? 'en-GB' : settings.preferredLanguage,
+      },
+    );
+    setPreviewingBrowser(false);
   };
 
   const localDbReady = Boolean(dbStatus?.local?.persistent);
@@ -659,7 +654,7 @@ export const SetupWizard: React.FC<SetupWizardProps> = ({
                     Autonomous AI configuration
                   </h2>
                   <p className="mt-1 text-[12px] text-[#8B8B96]">
-                    No manual model selection needed. JARVIS discovers live free OpenRouter models, assigns all 12 specialist brains, sets up backups, and keeps Free-Only mode ON by default.
+                    No manual model selection needed. JARVIS discovers live free OpenRouter models, assigns all 14 specialist brains, sets up backups, and keeps Free-Only mode ON by default.
                   </p>
                 </div>
                 <button
@@ -689,19 +684,25 @@ export const SetupWizard: React.FC<SetupWizardProps> = ({
                   <span className="text-emerald-300 font-medium">Enabled (zero silent paid fallbacks)</span>
                 </div>
                 <div className="flex items-center justify-between py-3 text-[12px]">
-                  <span className="text-[#8B8B96]">Primary Reasoning Model</span>
+                  <span className="text-[#8B8B96]">Fast Primary Brain</span>
                   <span className="font-mono text-[11px] text-[#F2F2F5]">
-                    {aiSystemReg?.primaryModel || selectedPrimary}
+                    {aiSystemReg?.fastModel || aiSystemReg?.primaryModel || 'Auto-assigned'}
                   </span>
                 </div>
                 <div className="flex items-center justify-between py-3 text-[12px]">
-                  <span className="text-[#8B8B96]">Fast Voice Model</span>
+                  <span className="text-[#8B8B96]">Advanced Reasoning Brain</span>
                   <span className="font-mono text-[11px] text-[#F2F2F5]">
-                    {aiSystemReg?.fastModel || 'Auto-assigned'}
+                    {aiSystemReg?.reasoningModel || aiSystemReg?.assignments?.reasoning?.primaryModel || 'Auto-assigned'}
                   </span>
                 </div>
                 <div className="flex items-center justify-between py-3 text-[12px]">
-                  <span className="text-[#8B8B96]">Vision Model</span>
+                  <span className="text-[#8B8B96]">Coding Brain</span>
+                  <span className="font-mono text-[11px] text-[#F2F2F5]">
+                    {aiSystemReg?.codingModel || aiSystemReg?.assignments?.coding?.primaryModel || 'Auto-assigned'}
+                  </span>
+                </div>
+                <div className="flex items-center justify-between py-3 text-[12px]">
+                  <span className="text-[#8B8B96]">Vision Brain</span>
                   <span className="font-mono text-[11px] text-[#F2F2F5]">
                     {aiSystemReg?.visionModel || 'Auto-assigned'}
                   </span>
@@ -734,7 +735,7 @@ export const SetupWizard: React.FC<SetupWizardProps> = ({
               )}
 
               <p className="text-[11px] text-[#6E6E78]">
-                You can inspect all 12 specialist brain assignments, failover logs, voice latency diagnostics, and bridge statuses anytime under Settings → Model Intelligence.
+                Inspect all 14 specialist brain assignments, media capabilities, failover logs, and latency stats anytime under Settings → Model Intelligence.
               </p>
             </div>
           )}
@@ -854,7 +855,7 @@ export const SetupWizard: React.FC<SetupWizardProps> = ({
             </div>
           )}
 
-          {/* STEP 4: Optional ElevenLabs Voice */}
+          {/* STEP 4: Local Native Voice Engine */}
           {step === 3 && (
             <div className="space-y-4">
               <div className="flex items-start justify-between gap-3">
@@ -862,120 +863,94 @@ export const SetupWizard: React.FC<SetupWizardProps> = ({
                   <AudioLines className="h-5 w-5 text-[#A78BFA]" />
                   <div>
                     <h2 className="text-[18px] font-medium text-[#F2F2F5]">
-                      Optional: Voice setup (ElevenLabs)
+                      Local Native Voice Engine
                     </h2>
                     <p className="text-[12px] text-[#8B8B96]">
-                      Skip to use your browser&apos;s built-in TTS voice for free, or connect ElevenLabs for neural speech synthesis.
+                      No API key or subscription required. Runs Kokoro-82M ONNX (Apache 2.0) directly on your machine with an original synthetic JARVIS voice identity.
                     </p>
                   </div>
                 </div>
                 <span
                   className={`shrink-0 rounded-md px-2.5 py-1 text-[11px] font-medium ${
-                    elConfigured
+                    nativeStatus?.offlineReady
                       ? 'bg-emerald-500/15 text-emerald-300'
-                      : 'bg-white/[0.06] text-[#8B8B96]'
+                      : nativeStatus?.installed
+                        ? 'bg-amber-500/15 text-amber-300'
+                        : 'bg-white/[0.06] text-[#8B8B96]'
                   }`}
                 >
-                  {elConfigured ? 'Connected' : 'Local TTS'}
+                  {nativeStatus?.offlineReady
+                    ? 'Offline Ready'
+                    : nativeStatus?.installed
+                      ? 'Partial Cache'
+                      : 'Not Installed'}
                 </span>
               </div>
 
-              {elConfigured && (
-                <div className="rounded-xl border border-emerald-500/20 bg-emerald-950/15 px-4 py-2.5 text-[12px] text-emerald-200">
-                  ElevenLabs connected: <span className="font-mono">{elMasked ?? 'active'}</span>
+              <div className="divide-y divide-white/[0.06] rounded-xl border border-white/[0.06] bg-[#08080B] px-4 text-[12px]">
+                <div className="flex items-center justify-between py-2.5">
+                  <span className="text-[#8B8B96]">Engine</span>
+                  <span className="text-[#F2F2F5]">
+                    {nativeStatus?.engineLabel ?? 'Kokoro-82M ONNX'} ({nativeStatus?.dtype ?? 'q8'})
+                  </span>
                 </div>
-              )}
+                <div className="flex items-center justify-between py-2.5">
+                  <span className="text-[#8B8B96]">Compute device</span>
+                  <span className="font-mono text-[11px] text-[#D1D1DA]">
+                    {nativeStatus?.device?.toUpperCase() ?? 'CPU'}
+                    {nativeStatus && !nativeStatus.gpuDetected ? ' (no GPU detected)' : ''}
+                  </span>
+                </div>
+                <div className="flex items-center justify-between py-2.5">
+                  <span className="text-[#8B8B96]">Cached voices</span>
+                  <span className="font-mono text-[11px] text-[#D1D1DA]">
+                    {nativeStatus?.voicesCached.length ?? 0} cached
+                    {nativeStatus && nativeStatus.voicesMissing.length > 0
+                      ? ` · ${nativeStatus.voicesMissing.length} missing`
+                      : ''}
+                  </span>
+                </div>
+                <div className="flex items-center justify-between py-2.5">
+                  <span className="text-[#8B8B96]">Hindi G2P</span>
+                  <span className="text-[#D1D1DA]">
+                    {nativeStatus?.phonemeEngineHindi === 'espeak-ng'
+                      ? 'espeak-ng'
+                      : 'Built-in Devanagari G2P'}
+                  </span>
+                </div>
+              </div>
 
-              <div className="relative">
-                <input
-                  type={showElKey ? 'text' : 'password'}
-                  autoComplete="off"
-                  value={elKey}
-                  onChange={(e) => setElKey(e.target.value)}
-                  placeholder="ElevenLabs API key (optional)"
-                  className="w-full rounded-xl border border-white/[0.1] bg-[#14141B] py-2.5 pl-3.5 pr-10 font-mono text-[13px] text-[#F2F2F5] placeholder-[#5C5C66] outline-none focus:border-[#7C3AED]/60"
-                />
-                <button
-                  type="button"
-                  onClick={() => setShowElKey((v) => !v)}
-                  aria-label={showElKey ? 'Hide ElevenLabs key' : 'Show ElevenLabs key'}
-                  className="absolute inset-y-0 right-2 flex items-center px-1.5 text-[#6E6E7A] hover:text-[#F2F2F5]"
+              <label className="block space-y-1.5">
+                <span className="text-[12px] text-[#A1A1AA]">JARVIS synthetic voice identity</span>
+                <select
+                  value={selectedProfileId}
+                  onChange={(e) => void handleSelectProfile(e.target.value)}
+                  className="w-full rounded-lg border border-white/[0.1] bg-[#14141B] px-3 py-2 text-[12px] text-[#F2F2F5] outline-none focus:border-[#7C3AED]/60"
                 >
-                  {showElKey ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
-                </button>
-              </div>
-
-              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                <label className="block space-y-1">
-                  <span className="text-[11px] text-[#A1A1AA]">Voice ID</span>
-                  {elVoices.length > 0 ? (
-                    <select
-                      value={elVoiceId}
-                      onChange={(e) => setElVoiceId(e.target.value)}
-                      className="w-full rounded-lg border border-white/[0.1] bg-[#14141B] px-3 py-2 text-[12px] text-[#F2F2F5] outline-none focus:border-[#7C3AED]/60"
-                    >
-                      {elVoices.map((v) => (
-                        <option key={v.voiceId} value={v.voiceId}>
-                          {v.name}
-                        </option>
-                      ))}
-                    </select>
-                  ) : (
-                    <input
-                      type="text"
-                      value={elVoiceId}
-                      onChange={(e) =>
-                        setElVoiceId(e.target.value.replace(/[^a-zA-Z0-9]/g, '').slice(0, 48))
-                      }
-                      placeholder="Optional (default Daniel)"
-                      className="w-full rounded-lg border border-white/[0.1] bg-[#14141B] px-3 py-2 font-mono text-[12px] text-[#F2F2F5] placeholder-[#5C5C66] outline-none focus:border-[#7C3AED]/60"
-                    />
-                  )}
-                </label>
-
-                <label className="block space-y-1">
-                  <span className="text-[11px] text-[#A1A1AA]">Model ID</span>
-                  <select
-                    value={elModelId}
-                    onChange={(e) => setElModelId(e.target.value)}
-                    className="w-full rounded-lg border border-white/[0.1] bg-[#14141B] px-3 py-2 text-[12px] text-[#F2F2F5] outline-none focus:border-[#7C3AED]/60"
-                  >
-                    {ELEVENLABS_MODELS.map((m) => (
-                      <option key={m.id} value={m.id}>
-                        {m.label}
-                      </option>
-                    ))}
-                  </select>
-                </label>
-              </div>
+                  {NATIVE_VOICE_PROFILES.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.name} — {p.tagline}
+                    </option>
+                  ))}
+                </select>
+              </label>
 
               <div className="flex flex-wrap gap-2">
-                {elKey.trim() ? (
-                  <button
-                    type="button"
-                    disabled={elBusy}
-                    onClick={() => void handleSaveElevenLabs()}
-                    className="inline-flex items-center gap-2 rounded-lg bg-[#F2F2F5] px-4 py-2 text-[12px] font-medium text-[#050507] hover:bg-white disabled:opacity-40"
-                  >
-                    {elBusy && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
-                    Save ElevenLabs key
-                  </button>
-                ) : elConfigured ? (
-                  <button
-                    type="button"
-                    disabled={elBusy}
-                    onClick={() => void handleSaveVoiceSettings()}
-                    className="inline-flex items-center gap-2 rounded-lg border border-white/[0.12] bg-[#14141B] px-4 py-2 text-[12px] font-medium text-[#F2F2F5] hover:border-white/[0.25] disabled:opacity-40"
-                  >
-                    {elBusy && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
-                    Save voice settings
-                  </button>
-                ) : null}
+                <button
+                  type="button"
+                  disabled={voiceBusy}
+                  onClick={() => void handleInstallNativeVoice()}
+                  className="inline-flex items-center gap-2 rounded-lg bg-[#F2F2F5] px-4 py-2 text-[12px] font-medium text-[#050507] hover:bg-white disabled:opacity-40"
+                >
+                  {voiceBusy && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                  {nativeStatus?.offlineReady ? 'Verify / Refresh Cache' : 'Download Model & Voices'}
+                </button>
 
                 <button
                   type="button"
-                  onClick={() => void handlePreviewVoice()}
-                  className="inline-flex items-center gap-2 rounded-lg border border-white/[0.12] bg-[#14141B] px-4 py-2 text-[12px] font-medium text-[#F2F2F5] hover:border-white/[0.25]"
+                  disabled={!nativeStatus?.installed}
+                  onClick={() => void handlePreviewNativeVoice()}
+                  className="inline-flex items-center gap-2 rounded-lg border border-white/[0.12] bg-[#14141B] px-4 py-2 text-[12px] font-medium text-[#F2F2F5] hover:border-white/[0.25] disabled:opacity-40"
                 >
                   {previewing ? (
                     <>
@@ -985,28 +960,45 @@ export const SetupWizard: React.FC<SetupWizardProps> = ({
                   ) : (
                     <>
                       <Play className="h-3.5 w-3.5" />
-                      Test Voice
+                      Test Native Voice
                     </>
                   )}
                 </button>
+
+                <button
+                  type="button"
+                  onClick={() => void handlePreviewBrowserFallback()}
+                  className="inline-flex items-center gap-2 rounded-lg border border-white/[0.08] px-3.5 py-2 text-[12px] text-[#A1A1AA] hover:text-[#F2F2F5]"
+                >
+                  {previewingBrowser ? (
+                    <Square className="h-3 w-3 fill-current" />
+                  ) : (
+                    <Play className="h-3 w-3" />
+                  )}
+                  Test Browser Fallback
+                </button>
               </div>
 
-              {elMessage && (
+              {voiceMessage && (
                 <div
                   className={`flex items-start gap-2 rounded-xl border px-3.5 py-2.5 text-[12px] ${
-                    elMessage.ok
+                    voiceMessage.ok
                       ? 'border-emerald-500/25 bg-emerald-950/20 text-emerald-200'
                       : 'border-red-500/25 bg-red-950/20 text-red-200'
                   }`}
                 >
-                  {elMessage.ok ? (
+                  {voiceMessage.ok ? (
                     <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0" />
                   ) : (
                     <XCircle className="mt-0.5 h-4 w-4 shrink-0" />
                   )}
-                  <span>{elMessage.text}</span>
+                  <span>{voiceMessage.text}</span>
                 </div>
               )}
+
+              <p className="text-[11px] text-[#6E6E78]">
+                Fine-tune 15 speaking styles, pitch, expressiveness, subtle metallic DSP FX, Hinglish switching, and consent-gated custom voice recordings anytime under Settings → Voice Intelligence.
+              </p>
             </div>
           )}
 
@@ -1086,9 +1078,11 @@ export const SetupWizard: React.FC<SetupWizardProps> = ({
                         Voice Provider
                       </div>
                       <div className="mt-1 text-[13px] font-medium text-[#F2F2F5]">
-                        {elConfigured
-                          ? `ElevenLabs (${elModelId}) + local browser fallback`
-                          : 'Built-in local browser TTS (zero cost)'}
+                        {nativeStatus?.offlineReady
+                          ? `Kokoro-82M ONNX (${getNativeVoiceProfile(selectedProfileId).name}) · Offline ready`
+                          : nativeStatus?.installed
+                            ? `Kokoro-82M ONNX (${getNativeVoiceProfile(selectedProfileId).name}) · Partial cache`
+                            : 'Local Kokoro-82M not installed yet (download in Voice Studio)'}
                       </div>
                     </div>
                     <span

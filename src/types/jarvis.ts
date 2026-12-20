@@ -1,6 +1,7 @@
 export type NavSection =
   | 'home'
   | 'vision'
+  | 'creative'
   | 'conversations'
   | 'memory'
   | 'intelligence'
@@ -171,7 +172,37 @@ export type MicPrivacyState =
   | 'permission-denied'
   | 'unavailable';
 
-export type VoiceOutputProvider = 'auto' | 'elevenlabs' | 'browser';
+export type VoiceOutputProvider = 'python-piper' | 'native' | 'browser';
+
+export type SpeakingStyleId =
+  | 'neutral'
+  | 'calm'
+  | 'confident'
+  | 'analytical'
+  | 'curious'
+  | 'excited'
+  | 'empathetic'
+  | 'concerned'
+  | 'serious'
+  | 'frustrated'
+  | 'playful'
+  | 'reassuring'
+  | 'authoritative'
+  | 'urgent'
+  | 'cinematic';
+
+export interface VoiceEffectsSettings {
+  enabled: boolean;
+  rawBypass: boolean;
+  lowShelfDb: number;
+  lowMidDb: number;
+  presenceDb: number;
+  metallicTexture: number;
+  deEssAmount: number;
+  compressionAmount: number;
+  spatialMix: number;
+  normalizeLoudness: boolean;
+}
 
 export interface EmotionalVoiceModulation {
   /** Signal A: User's detected emotional context (separate from JARVIS's response and sphere) */
@@ -348,8 +379,15 @@ export interface JarvisSettings {
   emotionalVoiceDelivery: boolean;
   selectedMicId: string;
   selectedVoiceUri: string;
+  voiceEnabled: boolean;
   voiceOutputProvider: VoiceOutputProvider;
-  elevenLabsVoiceId: string;
+  nativeVoiceProfileId: string;
+  defaultSpeakingStyle: SpeakingStyleId;
+  voicePitchSemitones: number; // -3 to +3 semitones
+  voiceExpressiveness: number; // 0.0 to 1.0
+  voiceIntensity: number; // 0.75 to 1.2
+  hinglishSwitching: boolean;
+  voiceEffects: VoiceEffectsSettings;
   // Floating & Startup
   floatingCompactSize: number; // 110 to 210 px
   launchOnStartupPlaceholder: boolean;
@@ -814,7 +852,8 @@ export interface SelfAwarenessSnapshot {
   openRouterConfigured: boolean;
   connectedModel: string;
   fallbackModel: string | null;
-  elevenLabsConfigured: boolean;
+  localTtsReady: boolean;
+  localTtsEngine: string;
   micPrivacyState: MicPrivacyState;
   micActive: boolean;
   wakeStandbyActive: boolean;

@@ -14,7 +14,7 @@
  * 4. Deleting credentials MUST preserve conversations, memory, and projects.
  */
 
-export type CredentialProviderId = 'openrouter' | 'elevenlabs' | 'neon';
+export type CredentialProviderId = 'openrouter' | 'neon';
 
 export type CredentialSource = 'vault' | 'env' | 'none';
 

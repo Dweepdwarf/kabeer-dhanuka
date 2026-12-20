@@ -12,6 +12,7 @@ export function getUnifiedToolRegistry(context?: {
   browserAutomationConnected?: boolean;
   gmailConnected?: boolean;
   whatsappConnected?: boolean;
+  ffmpegAvailable?: boolean;
 }): ToolDefinition[] {
   const orReady = Boolean(context?.openRouterConfigured);
   const visionReady = Boolean(context?.visionModelAvailable);
@@ -97,14 +98,29 @@ export function getUnifiedToolRegistry(context?: {
       id: 'creative.storyboard',
       name: 'Creative direction & storyboards',
       category: 'creative',
-      purpose: 'Produces visual concepts, palettes, layouts, and refined prompts.',
+      purpose: 'Produces visual concepts, palettes, layouts, scripts, and refined prompts.',
       requiredPermissions: [],
       inputSummary: 'Creative brief',
       outputSummary: 'Structured creative plan & prompt',
       dependencies: ['OpenRouter API key'],
       available: orReady,
       requiresConfirmation: false,
-      statusNote: orReady ? 'Available via Writing & Reasoning Brains.' : 'Requires OpenRouter API key.',
+      statusNote: orReady ? 'Available via Creative Director Brain.' : 'Requires OpenRouter API key.',
+    },
+    {
+      id: 'creative.ffmpeg_edit',
+      name: 'Local FFmpeg video & audio editor',
+      category: 'creative',
+      purpose: 'Trims, concatenates, reframes (16:9 / 9:16 / 1:1), normalizes audio, compresses, and verifies output media locally.',
+      requiredPermissions: ['local_media_workspace'],
+      inputSummary: 'Project media clip + edit recipe',
+      outputSummary: 'Verified MP4/MP3/WAV export with ffprobe metadata',
+      dependencies: ['Local FFmpeg / ffprobe'],
+      available: Boolean(context?.ffmpegAvailable ?? true),
+      requiresConfirmation: false,
+      statusNote: context?.ffmpegAvailable === false
+        ? 'FFmpeg binary not detected on host.'
+        : 'Live locally via FFmpeg & ffprobe (no cloud rendering fees).',
     },
 
     // Development tools

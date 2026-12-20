@@ -1,9 +1,11 @@
 import React, { useEffect, useState } from 'react';
 import {
+  AudioLines,
   BookOpen,
   Briefcase,
   CheckSquare,
   ChevronDown,
+  Clapperboard,
   Code2,
   Database,
   Eye,
@@ -54,6 +56,8 @@ const BRAIN_ICON_MAP: Record<BrainId, React.ComponentType<{ className?: string }
   vision: Eye,
   writing: BookOpen,
   planning: CheckSquare,
+  creative: Clapperboard,
+  audio: AudioLines,
   computer: Monitor,
   communication: MessageSquare,
   memory: Database,
@@ -93,7 +97,7 @@ export const AgentPanel: React.FC<AgentPanelProps> = ({ agents, onOpenModelSetti
               Specialist Brains
             </h1>
             <p className="mt-1.5 max-w-[70ch] text-[14px] text-[#8B8B96]">
-              JARVIS operates as one unified assistant backed by 12 specialized brains autonomously assigned through your own OpenRouter account. Live, partial, and unconfigured integrations are labelled honestly.
+              JARVIS operates as one unified assistant backed by 14 specialized brains autonomously assigned through your own OpenRouter account. Live, partial, and unconfigured integrations are labelled honestly.
             </p>
           </div>
           <div className="flex items-center gap-2">

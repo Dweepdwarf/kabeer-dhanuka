@@ -147,7 +147,7 @@ test('buildSelfAwarenessSnapshot and buildTransparencyBlock reflect live counts 
     openRouterConfigured: true,
     connectedModel: 'openrouter/free',
     fallbackModel: null,
-    elevenLabsConfigured: false,
+    localTtsReady: false,
     clientState: { online: true, micPrivacyState: 'wake-standby', wakeStandbyActive: true },
     tasks,
   });

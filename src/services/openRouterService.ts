@@ -37,6 +37,7 @@ export interface OpenRouterDiagnostics {
   refusal?: boolean;
   attempts: number;
   retryNotes: string[];
+  retryAfterMs?: number | null;
 }
 
 export interface OpenRouterKeyInfo {
@@ -316,16 +317,28 @@ function extractErrorMessage(payload: unknown): string {
 }
 
 function parseRetryAfterMs(headers: Headers): number | null {
+  const MAX_COOLDOWN_MS = 24 * 60 * 60 * 1000;
   const raw = headers.get('retry-after');
-  if (!raw) return null;
-  const num = Number(raw);
-  if (Number.isFinite(num) && num > 0) {
-    return Math.min(MAX_RETRY_AFTER_MS, Math.round(num * 1000));
+  if (raw) {
+    const num = Number(raw);
+    if (Number.isFinite(num) && num > 0) {
+      return Math.min(MAX_COOLDOWN_MS, Math.round(num * 1000));
+    }
+    const dateMs = Date.parse(raw);
+    if (Number.isFinite(dateMs)) {
+      const delta = dateMs - Date.now();
+      if (delta > 0) return Math.min(MAX_COOLDOWN_MS, delta);
+    }
   }
-  const dateMs = Date.parse(raw);
-  if (Number.isFinite(dateMs)) {
-    const delta = dateMs - Date.now();
-    if (delta > 0) return Math.min(MAX_RETRY_AFTER_MS, delta);
+  const resetRaw = headers.get('x-ratelimit-reset');
+  if (resetRaw) {
+    const num = Number(resetRaw);
+    if (Number.isFinite(num) && num > 0) {
+      // Handle epoch milliseconds vs epoch seconds
+      const targetMs = num > 1e12 ? num : num * 1000;
+      const delta = targetMs - Date.now();
+      if (delta > 0) return Math.min(MAX_COOLDOWN_MS, Math.round(delta));
+    }
   }
   return null;
 }
@@ -805,7 +818,11 @@ export async function createOpenRouterCompletion(params: {
 
       if (lastError.code === 'INVALID_API_KEY') {
         recordError(lastError.code);
-        return { ok: false, error: lastError, diagnostics: { attempts, retryNotes } };
+        return {
+          ok: false,
+          error: lastError,
+          diagnostics: { attempts, retryNotes, retryAfterMs: result.retryAfterMs ?? null },
+        };
       }
 
       if (i < candidates.length - 1 && shouldFallbackToNextModel(result.status, lastError.code)) {
@@ -813,7 +830,11 @@ export async function createOpenRouterCompletion(params: {
       }
 
       recordError(lastError.code);
-      return { ok: false, error: lastError, diagnostics: { attempts, retryNotes } };
+      return {
+        ok: false,
+        error: lastError,
+        diagnostics: { attempts, retryNotes, retryAfterMs: result.retryAfterMs ?? null },
+      };
     }
   }
 
@@ -1089,6 +1110,7 @@ export async function streamOpenRouterCompletion(params: {
         } catch {
           errPayload = null;
         }
+        const retryAfterMs = parseRetryAfterMs(res.headers);
         lastError = classifyOpenRouterError(
           res.status,
           extractErrorMessage(errPayload) || `HTTP ${res.status}`,
@@ -1096,13 +1118,13 @@ export async function streamOpenRouterCompletion(params: {
         retryNotes.push(`${model}: stream HTTP ${res.status}`);
         if (lastError.code === 'INVALID_API_KEY') {
           recordError(lastError.code);
-          return { ok: false, error: lastError, diagnostics: { attempts, retryNotes } };
+          return { ok: false, error: lastError, diagnostics: { attempts, retryNotes, retryAfterMs } };
         }
         if (i < candidates.length - 1 && shouldFallbackToNextModel(res.status, lastError.code)) {
           continue;
         }
         recordError(lastError.code);
-        return { ok: false, error: lastError, diagnostics: { attempts, retryNotes } };
+        return { ok: false, error: lastError, diagnostics: { attempts, retryNotes, retryAfterMs } };
       }
 
       if (!res.body) {
@@ -1258,6 +1280,7 @@ export async function streamOpenRouterCompletion(params: {
 export async function createOpenRouterVisionCompletion(params: {
   apiKey: string | null;
   model: string;
+  fallbackModels?: string[];
   prompt: string;
   imageDataUrl: string;
   localContext?: string;
@@ -1299,93 +1322,131 @@ export async function createOpenRouterVisionCompletion(params: {
     },
   ];
 
-  const controller = new AbortController();
-  const timer = setTimeout(
-    () => controller.abort(new Error('OpenRouter vision TIMEOUT')),
-    params.timeoutMs ?? 45_000,
+  const candidates = Array.from(
+    new Set([params.model, ...(params.fallbackModels ?? [])].filter((m) => Boolean(m && m.trim()))),
   );
+  const retryNotes: string[] = [];
+  let lastError: ClassifiedApiError = {
+    status: 502,
+    code: 'UPSTREAM_ERROR',
+    message: 'No vision model could analyze the image.',
+    retryable: true,
+  };
 
-  try {
-    const res = await fetch(OPENROUTER_CHAT_URL, {
-      method: 'POST',
-      headers: buildHeaders(apiKey, {
-        appName: params.appName,
-        siteUrl: params.siteUrl,
-      }),
-      body: JSON.stringify({
-        model: params.model,
-        messages: [
-          { role: 'system', content: systemPrompt },
-          { role: 'user', content: userParts },
-        ],
-        max_tokens: params.maxTokens ?? 1024,
-        temperature: 0.25,
-      }),
-      signal: controller.signal,
-    });
+  for (let i = 0; i < candidates.length; i++) {
+    const candidateModel = candidates[i];
+    const usedFallback = i > 0;
+    const controller = new AbortController();
+    const timer = setTimeout(
+      () => controller.abort(new Error('OpenRouter vision TIMEOUT')),
+      params.timeoutMs ?? 45_000,
+    );
 
-    let payload: unknown = null;
     try {
-      payload = await res.json();
-    } catch {
-      payload = null;
-    }
+      const res = await fetch(OPENROUTER_CHAT_URL, {
+        method: 'POST',
+        headers: buildHeaders(apiKey, {
+          appName: params.appName,
+          siteUrl: params.siteUrl,
+        }),
+        body: JSON.stringify({
+          model: candidateModel,
+          messages: [
+            { role: 'system', content: systemPrompt },
+            { role: 'user', content: userParts },
+          ],
+          max_tokens: params.maxTokens ?? 1024,
+          temperature: 0.25,
+        }),
+        signal: controller.signal,
+      });
 
-    if (!res.ok) {
+      let payload: unknown = null;
+      try {
+        payload = await res.json();
+      } catch {
+        payload = null;
+      }
+
+      if (!res.ok) {
+        const retryAfterMs = parseRetryAfterMs(res.headers);
+        const classified = classifyOpenRouterError(
+          res.status,
+          extractErrorMessage(payload) || `HTTP ${res.status}`,
+        );
+        recordError(classified.code);
+        lastError = classified;
+        retryNotes.push(`${candidateModel}: ${classified.code}`);
+        if (!classified.retryable && classified.code !== 'MODEL_NOT_FOUND' && classified.code !== 'RATE_LIMITED') {
+          return {
+            ok: false,
+            error: lastError,
+            diagnostics: { attempts: i + 1, retryNotes, retryAfterMs },
+          };
+        }
+        if (i === candidates.length - 1) {
+          return {
+            ok: false,
+            error: lastError,
+            diagnostics: { attempts: i + 1, retryNotes, retryAfterMs },
+          };
+        }
+        continue;
+      }
+
+      const inspected = inspectChatCompletionPayload(payload);
+      if (inspected.errorMessage) {
+        const classified = classifyOpenRouterError(502, inspected.errorMessage);
+        recordError(classified.code);
+        lastError = classified;
+        retryNotes.push(`${candidateModel}: ${classified.code}`);
+        continue;
+      }
+
+      const finalText = inspected.text || inspected.refusal || '';
+      if (!finalText) {
+        lastError = {
+          status: 502,
+          code: 'EMPTY_RESPONSE',
+          message: 'The vision model returned an empty description. Try again with clearer lighting.',
+          retryable: true,
+        };
+        recordError(lastError.code);
+        retryNotes.push(`${candidateModel}: EMPTY_RESPONSE`);
+        continue;
+      }
+
+      const resolvedModel = inspected.model || candidateModel;
+      const usage = extractUsage(payload);
+      recordUsage(resolvedModel, usage, usedFallback);
+      return {
+        ok: true,
+        text: finalText,
+        model: resolvedModel,
+        usage,
+        usedFallback,
+        refusal: Boolean(inspected.refusal && !inspected.text),
+        diagnostics: {
+          responseId: inspected.responseId,
+          provider: inspected.provider,
+          finishReason: inspected.finishReason,
+          hadReasoningTokens: inspected.hadReasoningTokens,
+          attempts: i + 1,
+          retryNotes,
+        },
+      };
+    } catch (err) {
       const classified = classifyOpenRouterError(
-        res.status,
-        extractErrorMessage(payload) || `HTTP ${res.status}`,
+        undefined,
+        err instanceof Error ? err.message : String(err ?? ''),
       );
       recordError(classified.code);
-      return { ok: false, error: classified };
+      lastError = classified;
+      retryNotes.push(`${candidateModel}: ${classified.code}`);
+    } finally {
+      clearTimeout(timer);
     }
-
-    const inspected = inspectChatCompletionPayload(payload);
-    if (inspected.errorMessage) {
-      const classified = classifyOpenRouterError(502, inspected.errorMessage);
-      recordError(classified.code);
-      return { ok: false, error: classified };
-    }
-
-    const finalText = inspected.text || inspected.refusal || '';
-    if (!finalText) {
-      const emptyErr: ClassifiedApiError = {
-        status: 502,
-        code: 'EMPTY_RESPONSE',
-        message: 'The vision model returned an empty description. Try again with clearer lighting.',
-        retryable: true,
-      };
-      recordError(emptyErr.code);
-      return { ok: false, error: emptyErr };
-    }
-
-    const resolvedModel = inspected.model || params.model;
-    const usage = extractUsage(payload);
-    recordUsage(resolvedModel, usage, false);
-    return {
-      ok: true,
-      text: finalText,
-      model: resolvedModel,
-      usage,
-      usedFallback: false,
-      refusal: Boolean(inspected.refusal && !inspected.text),
-      diagnostics: {
-        responseId: inspected.responseId,
-        provider: inspected.provider,
-        finishReason: inspected.finishReason,
-        hadReasoningTokens: inspected.hadReasoningTokens,
-        attempts: 1,
-        retryNotes: [],
-      },
-    };
-  } catch (err) {
-    const classified = classifyOpenRouterError(
-      undefined,
-      err instanceof Error ? err.message : String(err ?? ''),
-    );
-    recordError(classified.code);
-    return { ok: false, error: classified };
-  } finally {
-    clearTimeout(timer);
   }
+
+  return { ok: false, error: lastError };
 }

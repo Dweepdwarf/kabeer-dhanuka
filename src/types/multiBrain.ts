@@ -10,7 +10,39 @@ export type BrainId =
   | 'communication'
   | 'memory'
   | 'teaching'
-  | 'business';
+  | 'business'
+  | 'creative'
+  | 'audio';
+
+/**
+ * JARVIS 3.0 Complexity Routing Levels:
+ * L0 = Local deterministic command (zero LLM call)
+ * L1 = Fast Primary Brain only (low-latency everyday turn)
+ * L2 = Single specialist brain
+ * L3 = Primary Brain + selected specialist(s)
+ * L4 = Multi-brain orchestrated project workflow
+ */
+export type ComplexityLevel = 0 | 1 | 2 | 3 | 4;
+
+export interface MediaModelEntry {
+  id: string;
+  name: string;
+  isFree: boolean;
+  outputModalities: string[];
+}
+
+export interface MediaCapabilitySummary {
+  imageModels: MediaModelEntry[];
+  videoModels: MediaModelEntry[];
+  audioModels: MediaModelEntry[];
+  missingRequestedIds: Array<{
+    id: string;
+    modality: 'image' | 'video' | 'audio';
+    reason: string;
+  }>;
+  ffmpegAvailable: boolean;
+  ffmpegVersion: string | null;
+}
 
 export type RoutingMode = 'auto' | 'manual';
 
@@ -40,6 +72,7 @@ export type OrchestrationStage =
   | 'error';
 
 export type VoiceCommandCategory =
+  | 'navigation'
   | 'model_switching'
   | 'agent_selection'
   | 'task_execution'
@@ -75,7 +108,7 @@ export interface BrainDefinition {
     | 'emotion'
     | 'agent';
   requiredCapabilities: Array<
-    'vision' | 'tools' | 'reasoning' | 'structured_output' | 'image_gen' | 'web_search' | 'os_bridge' | 'communication_auth'
+    'vision' | 'tools' | 'reasoning' | 'structured_output' | 'image_gen' | 'audio_gen' | 'video_gen' | 'web_search' | 'os_bridge' | 'communication_auth'
   >;
   preferredKeywords: string[];
   /** Soft candidate hints validated live against OpenRouter catalog — never hardcoded blindly. */
@@ -112,7 +145,9 @@ export interface AiSystemRegistry {
   freeOnlyEnforced: boolean;
   fallbackSystemActive: boolean;
   primaryModel: string | null;
+  reasoningModel?: string | null;
   fastModel: string | null;
+  codingModel?: string | null;
   visionModel: string | null;
   catalogTotal: number;
   catalogFreeCount: number;
@@ -122,10 +157,68 @@ export interface AiSystemRegistry {
   lastHealthStatus: 'healthy' | 'degraded' | 'unavailable' | 'unconfigured';
   lastHealthNote: string | null;
   assignments: Record<BrainId, BrainModelAssignment>;
+  mediaCapabilities?: MediaCapabilitySummary;
+  manualPrimaryOverride?: string | null;
   probeLatencyMs: number | null;
   probeModel: string | null;
   probeOk: boolean | null;
   probeError: string | null;
+}
+
+export type FailureKind =
+  | 'rate_limit'
+  | 'daily_quota'
+  | 'provider_outage'
+  | 'timeout'
+  | 'stream_error'
+  | 'model_unavailable'
+  | 'invalid_key'
+  | 'cancelled'
+  | 'paid_blocked'
+  | 'other';
+
+export interface ModelRuntimeMetrics {
+  model: string;
+  provider: string;
+  isFree: boolean | null;
+  attempts: number;
+  successes: number;
+  failures: number;
+  rateLimits: number;
+  dailyQuotaHits: number;
+  failoversFrom: number;
+  failoversTo: number;
+  avgLatencyMs: number | null;
+  lastLatencyMs: number | null;
+  avgTtftMs: number | null;
+  lastTtftMs: number | null;
+  lastFullResponseMs: number | null;
+  lastSuccessAtIso: string | null;
+  lastErrorAtIso: string | null;
+  lastErrorCode: string | null;
+  lastErrorMessage: string | null;
+  cooldownUntilMs: number | null;
+  cooldownReason: FailureKind | null;
+  status: 'available' | 'cooldown' | 'daily_quota' | 'unavailable';
+}
+
+export interface NeuralManagerSnapshot {
+  primaryModel: string | null;
+  currentlyActiveModel: string | null;
+  queueDepth: number;
+  inFlight: number;
+  maxConcurrency: number;
+  totalRequests: number;
+  succeededRequests: number;
+  failedRequests: number;
+  deduplicatedRequests: number;
+  cacheHits: number;
+  totalFailovers: number;
+  paidRejections: number;
+  lastFailoverNotice: string | null;
+  lastFailoverAtIso: string | null;
+  lastErrorMessage: string | null;
+  models: ModelRuntimeMetrics[];
 }
 
 export interface ToolDefinition {
@@ -202,6 +295,7 @@ export interface DynamicRoutingDecision {
   primaryBrain: BrainId;
   collaboratingBrains: BrainId[];
   multiBrain: boolean;
+  complexityLevel?: ComplexityLevel;
   selectedModel: string | null;
   fallbackModel: string | null;
   fallbackModels?: string[];
@@ -243,6 +337,7 @@ export interface SwitchHistoryEntry {
   usedFallback: boolean;
   elapsedMs: number;
   ok: boolean;
+  complexityLevel?: ComplexityLevel;
   promptTokens?: number;
   completionTokens?: number;
   estimatedCostUsd?: number | null;
@@ -269,15 +364,20 @@ export interface MultiBrainTrace {
 
 export interface VoiceCommandResult {
   matched: boolean;
+  complexityLevel?: ComplexityLevel;
   category?: VoiceCommandCategory;
   safetyLevel?: VoiceSafetyLevel;
   requiresConfirmation?: boolean;
   reply?: string;
   settingsPatch?: Partial<MultiBrainPreferences>;
   uiAction?:
+    | { type: 'navigate'; section: 'home' | 'vision' | 'creative' | 'conversations' | 'memory' | 'agents' | 'intelligence' | 'activity' | 'settings' }
+    | { type: 'open_settings_tab'; tab: string }
     | { type: 'open_vision' }
     | { type: 'start_camera' }
     | { type: 'stop_camera' }
+    | { type: 'take_screenshot' }
+    | { type: 'stop_speaking' }
     | { type: 'cancel_task' }
     | { type: 'open_settings_models' }
     | { type: 'compare_models'; prompt: string }

@@ -6,6 +6,7 @@ import type {
   DynamicRoutingDecision,
   MultiBrainPreferences,
   MultiBrainTrace,
+  NeuralManagerSnapshot,
   OrchestrationStage,
   SwitchHistoryEntry,
   ToolDefinition,
@@ -188,6 +189,7 @@ export interface AiSystemStatusResponse {
   ok: boolean;
   registry: AiSystemRegistry;
   osBridge: OsBridgeStatus;
+  neuralManager?: NeuralManagerSnapshot;
   switchHistory: SwitchHistoryEntry[];
   reliability: MultiBrainOverviewResponse['reliability'];
   activeTasks: MultiBrainOverviewResponse['activeTasks'];
@@ -207,7 +209,7 @@ export async function fetchAiSystemStatus(): Promise<AiSystemStatusResponse> {
 
 export async function reconfigureAiSystemClient(
   runProbe = true,
-): Promise<{ ok: boolean; registry: AiSystemRegistry }> {
+): Promise<{ ok: boolean; registry: AiSystemRegistry; neuralManager?: NeuralManagerSnapshot }> {
   const headers = await getHeaders();
   const res = await fetch('/api/ai-system/reconfigure', {
     method: 'POST',
@@ -220,10 +222,63 @@ export async function reconfigureAiSystemClient(
       typeof payload.error === 'string' ? payload.error : 'Failed to reconfigure AI system.',
     );
   }
-  return payload as unknown as { ok: boolean; registry: AiSystemRegistry };
+  return payload as unknown as {
+    ok: boolean;
+    registry: AiSystemRegistry;
+    neuralManager?: NeuralManagerSnapshot;
+  };
 }
 
-export async function runAiHealthCheckClient(): Promise<{ ok: boolean; registry: AiSystemRegistry }> {
+export async function selectPrimaryModelClient(
+  modelId: string,
+): Promise<{ ok: boolean; registry: AiSystemRegistry; neuralManager?: NeuralManagerSnapshot }> {
+  const headers = await getHeaders();
+  const res = await fetch('/api/ai-system/select-model', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...headers },
+    body: JSON.stringify({ modelId }),
+  });
+  const payload = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+  if (!res.ok) {
+    throw new Error(
+      typeof payload.error === 'string' ? payload.error : 'Failed to select primary model.',
+    );
+  }
+  return payload as unknown as {
+    ok: boolean;
+    registry: AiSystemRegistry;
+    neuralManager?: NeuralManagerSnapshot;
+  };
+}
+
+export async function restoreRecommendedAiSystemClient(): Promise<{
+  ok: boolean;
+  registry: AiSystemRegistry;
+  neuralManager?: NeuralManagerSnapshot;
+}> {
+  const headers = await getHeaders();
+  const res = await fetch('/api/ai-system/restore-recommended', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...headers },
+  });
+  const payload = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+  if (!res.ok) {
+    throw new Error(
+      typeof payload.error === 'string' ? payload.error : 'Failed to restore recommended configuration.',
+    );
+  }
+  return payload as unknown as {
+    ok: boolean;
+    registry: AiSystemRegistry;
+    neuralManager?: NeuralManagerSnapshot;
+  };
+}
+
+export async function runAiHealthCheckClient(): Promise<{
+  ok: boolean;
+  registry: AiSystemRegistry;
+  neuralManager?: NeuralManagerSnapshot;
+}> {
   const headers = await getHeaders();
   const res = await fetch('/api/ai-system/health-check', {
     method: 'POST',
@@ -235,7 +290,11 @@ export async function runAiHealthCheckClient(): Promise<{ ok: boolean; registry:
       typeof payload.error === 'string' ? payload.error : 'Health check failed.',
     );
   }
-  return payload as unknown as { ok: boolean; registry: AiSystemRegistry };
+  return payload as unknown as {
+    ok: boolean;
+    registry: AiSystemRegistry;
+    neuralManager?: NeuralManagerSnapshot;
+  };
 }
 
 export async function fetchOsBridgeStatus(gmailConnected = false): Promise<OsBridgeStatus> {

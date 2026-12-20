@@ -134,7 +134,7 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
   onRunSphereCommand,
   initialTab,
 }) => {
-  const [activeTab, setActiveTab] = useState<SettingsTab>(initialTab ?? 'studio');
+  const [activeTab, setActiveTab] = useState<SettingsTab>(initialTab ?? 'models');
   const [previewEmotion, setPreviewEmotion] = useState<EmotionKey>(emotion);
   const [resetNote, setResetNote] = useState<string | null>(null);
   const previewCardRef = useRef<HTMLDivElement | null>(null);
@@ -753,14 +753,12 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
                   <div className="rounded-xl border border-white/[0.06] bg-[#07070B] p-4">
                     <div className="text-[11px] uppercase tracking-[0.06em] text-[#6E6E7A]">Speech Output</div>
                     <div className="mt-1.5 text-[#F2F2F5] font-medium">
-                      {settings.voiceOutputProvider === 'elevenlabs'
-                        ? 'ElevenLabs (with fallback)'
-                        : settings.voiceOutputProvider === 'browser'
-                          ? 'Local Browser TTS'
-                          : 'Auto (ElevenLabs → Local)'}
+                      {settings.voiceOutputProvider === 'browser'
+                        ? 'Browser Speech Synthesis'
+                        : 'JARVIS Native (Local Kokoro-82M)'}
                     </div>
                     <p className="mt-1 text-[11px] text-[#8B8B96]">
-                      Optional server-side ElevenLabs synthesis falls back cleanly to browser TTS.
+                      Original synthetic voice runs locally via Kokoro-82M ONNX with optional Web Audio DSP effects.
                     </p>
                   </div>
                 </div>
@@ -1169,7 +1167,7 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
                   Privacy &amp; integration boundaries
                 </h2>
                 <p className="mt-1.5 max-w-[65ch] text-[13px] leading-relaxed text-[#8B8B96]">
-                  Text chat and voice reasoning route through the server to OpenRouter using your configured API key (encrypted server-side with AES-256-GCM; never exposed to the browser or localStorage). Optional ElevenLabs voice synthesis runs server-side with automatic local browser TTS fallback. Standby wake-word detection stays local in the browser, microphone access only opens on explicit action with a live indicator, and raw audio is never recorded by default. Local camera vision (object detection, hand gestures, face/pose cues, OCR, QR/barcode decoding, colour analysis) runs on-device only when you start the camera and releases immediately when stopped; OpenRouter Vision receives a single snapshot only on explicit action or opt-in periodic checks. Long-term memories save offline immediately to local SQLite; connecting your own personal Neon PostgreSQL database enables optional cloud backup and sync.
+                  Text chat and voice reasoning route through the server to OpenRouter using your configured API key (encrypted server-side with AES-256-GCM; never exposed to the browser or localStorage). Voice synthesis runs locally via the Kokoro-82M ONNX engine with no external TTS API or subscription required. Standby wake-word detection stays local in the browser, microphone access only opens on explicit action with a live indicator, and raw audio is never recorded by default. Local camera vision (object detection, hand gestures, face/pose cues, OCR, QR/barcode decoding, colour analysis) runs on-device only when you start the camera and releases immediately when stopped; OpenRouter Vision receives a single snapshot only on explicit action or opt-in periodic checks. Long-term memories save offline immediately to local SQLite; connecting your own personal Neon PostgreSQL database enables optional cloud backup and sync.
                 </p>
                 <button
                   type="button"
@@ -1182,8 +1180,10 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
             </div>
           )}
 
-          {/* MODEL INTELLIGENCE (11-Brain Dynamic Router & Tool Registry) */}
-          {activeTab === 'models' && <ModelIntelligenceSection />}
+          {/* MODEL INTELLIGENCE (JARVIS 3.0 Autonomous 14-Brain Centre) */}
+          {activeTab === 'models' && (
+            <ModelIntelligenceSection onCredentialsChanged={onCredentialsChanged} />
+          )}
 
           {/* 9. AI CONNECTIONS (OpenRouter only) */}
           {activeTab === 'integrations' && (

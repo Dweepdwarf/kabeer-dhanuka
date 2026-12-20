@@ -1,5 +1,6 @@
 import type {
   BrainId,
+  ComplexityLevel,
   DynamicRoutingDecision,
   ModelScoreBreakdown,
   MultiBrainPreferences,
@@ -36,6 +37,7 @@ export function recordModelOutcome(params: {
   promptPricePerMillion?: number | null;
   completionPricePerMillion?: number | null;
   errorCode?: string;
+  complexityLevel?: ComplexityLevel;
 }): void {
   const prev = reliabilityStats.get(params.model) ?? {
     attempts: 0,
@@ -83,6 +85,7 @@ export function recordModelOutcome(params: {
     completionTokens: params.completionTokens,
     estimatedCostUsd,
     errorCode: params.errorCode,
+    complexityLevel: params.complexityLevel,
   });
   if (switchHistory.length > MAX_SWITCH_HISTORY) {
     switchHistory.length = MAX_SWITCH_HISTORY;
@@ -112,6 +115,7 @@ export function classifyBrainsForPrompt(
   primaryBrain: BrainId;
   collaboratingBrains: BrainId[];
   multiBrain: boolean;
+  complexityLevel: ComplexityLevel;
   requiresImageProvider: boolean;
   requiresWebSearch: boolean;
   requiresOsBridge: boolean;
@@ -120,7 +124,16 @@ export function classifyBrainsForPrompt(
   const lower = prompt.toLowerCase().trim();
 
   const wantsImageGen =
-    /\b(paint|draw|generate an? image|create an? image|make a logo|design a poster|illustrate|digital painting|create artwork|render a picture)\b/.test(
+    /\b(paint|draw|generate an? image|create an? image|make a logo|design a poster|illustrate|digital painting|create artwork|render a picture|thumbnail)\b/.test(
+      lower,
+    );
+  const wantsVideoOrCreative =
+    wantsImageGen ||
+    /\b(video edit|edit video|storyboard|shot list|creative brief|campaign|youtube script|reel|short film|ffmpeg|trim clip|subtitle|caption video)\b/.test(
+      lower,
+    );
+  const wantsAudio =
+    /\b(music track|sound effect|sfx|voiceover|podcast edit|normalize audio|loudness|mix audio|audio track|voice profile|kokoro|tts)\b/.test(
       lower,
     );
   const wantsCameraOrVision =
@@ -169,11 +182,12 @@ export function classifyBrainsForPrompt(
       lower,
     );
   const wantsReasoning =
-    /\b(why|prove|derive|calculate|logic|trade-?off|solve|equation|paradox|analyse|analyze)\b/.test(
+    /\b(why|prove|derive|calculate|logic|trade-?off|solve|equation|paradox|analyse|analyze|architect|complex)\b/.test(
       lower,
     );
   const isQuickEveryday =
-    !wantsImageGen &&
+    !wantsVideoOrCreative &&
+    !wantsAudio &&
     !wantsCameraOrVision &&
     !wantsLiveWeb &&
     !wantsCommunication &&
@@ -185,35 +199,40 @@ export function classifyBrainsForPrompt(
     !wantsPlanning &&
     !wantsReasoning &&
     (Boolean(options?.viaVoice) ||
-      prompt.trim().length <= 80 ||
+      prompt.trim().length <= 100 ||
       /^(hi|hello|hey|good morning|good evening|good afternoon|how are you|thanks|thank you|ok|okay|what time|tell me a joke|who are you|namaste|kya haal)\b/.test(
         lower,
       ));
 
-  // Determine primary brain (12 specialist brains under JARVIS Core)
-  let primaryBrain: BrainId = options?.explicitBrain ?? 'reasoning';
+  // Determine primary brain (14 specialist brains under JARVIS Core)
+  // Everyday conversation defaults to the Fast Primary Brain (nvidia/nemotron-3.5-lightning:free)
+  let primaryBrain: BrainId = options?.explicitBrain ?? 'fast';
   if (!options?.explicitBrain) {
     if (wantsCameraOrVision) primaryBrain = 'vision';
     else if (wantsCommunication) primaryBrain = 'communication';
     else if (wantsOsAction) primaryBrain = 'computer';
     else if (wantsCode) primaryBrain = 'coding';
+    else if (wantsVideoOrCreative) primaryBrain = 'creative';
+    else if (wantsAudio) primaryBrain = 'audio';
     else if (wantsMemory && !wantsCode && !wantsWriting) primaryBrain = 'memory';
     else if (wantsBusiness) primaryBrain = 'business';
     else if (wantsTeaching && !wantsResearch) primaryBrain = 'teaching';
     else if (wantsResearch) primaryBrain = 'research';
-    else if (wantsWriting || wantsImageGen) primaryBrain = 'writing';
+    else if (wantsWriting) primaryBrain = 'writing';
     else if (wantsPlanning) primaryBrain = 'planning';
     else if (wantsReasoning) primaryBrain = 'reasoning';
     else if (isQuickEveryday) primaryBrain = 'fast';
-    else primaryBrain = 'reasoning';
+    else primaryBrain = 'fast';
   }
 
   // Genuine multi-brain collaboration only when distinct specialties meaningfully combine
   const collabSet = new Set<BrainId>();
   if (primaryBrain === 'research' && wantsWriting) collabSet.add('writing');
-  if (primaryBrain === 'research' && (wantsImageGen || /\bpresentation|slides|visual\b/.test(lower))) {
-    collabSet.add('writing');
+  if (primaryBrain === 'research' && (wantsVideoOrCreative || /\bpresentation|slides|visual\b/.test(lower))) {
+    collabSet.add('creative');
   }
+  if (primaryBrain === 'creative' && wantsWriting) collabSet.add('writing');
+  if (primaryBrain === 'creative' && wantsAudio) collabSet.add('audio');
   if (primaryBrain === 'coding' && wantsPlanning) collabSet.add('planning');
   if (primaryBrain === 'coding' && wantsReasoning) collabSet.add('reasoning');
   if (primaryBrain === 'vision' && wantsResearch) collabSet.add('research');
@@ -231,14 +250,31 @@ export function classifyBrainsForPrompt(
   collabSet.delete(primaryBrain);
   const collaboratingBrains = Array.from(collabSet).slice(0, 3);
 
+  // JARVIS 3.0 complexity levels:
+  // L1 = Fast Primary Brain only
+  // L2 = Single specialist brain
+  // L3 = Primary + 1 specialist
+  // L4 = Multi-brain orchestrated project (2+ collaborators)
+  let complexityLevel: ComplexityLevel = 1;
+  if (collaboratingBrains.length >= 2) {
+    complexityLevel = 4;
+  } else if (collaboratingBrains.length === 1) {
+    complexityLevel = 3;
+  } else if (primaryBrain !== 'fast') {
+    complexityLevel = 2;
+  }
+
   return {
     primaryBrain,
     collaboratingBrains,
     multiBrain: collaboratingBrains.length > 0,
+    complexityLevel,
     requiresImageProvider: wantsImageGen,
     requiresWebSearch: wantsLiveWeb,
     requiresOsBridge: wantsOsAction,
-    requiresVisionModel: Boolean(options?.hasImage) || (wantsCameraOrVision && !/\b(open|start|stop|close)\s+camera\b/.test(lower)),
+    requiresVisionModel:
+      Boolean(options?.hasImage) ||
+      (wantsCameraOrVision && !/\b(open|start|stop|close)\s+camera\b/.test(lower)),
   };
 }
 
@@ -251,10 +287,11 @@ function estimateSpeedScore(model: OpenRouterModelInfo): number {
 
 function estimateQualityScore(model: OpenRouterModelInfo): number {
   const lower = model.id.toLowerCase();
-  if (/claude-3\.7|claude-4|sonnet|opus|gpt-4o|gpt-4\.1|gpt-5|gemini-2\.5-pro|o3|o4|deepseek-r1|deepseek-v3/.test(lower)) {
+  if (/intellect-4/.test(lower)) return 24;
+  if (/nemotron-3-ultra|glm-5\.3|claude-3\.7|claude-4|sonnet|opus|gpt-4o|gpt-4\.1|gpt-5|o3|o4|deepseek-r1|deepseek-v3/.test(lower)) {
     return 20;
   }
-  if (/gemini-2\.5-flash|gemini-2\.0|llama-3\.3|qwen2\.5|mistral-large|codestral|devstral/.test(lower)) {
+  if (/nemotron-3\.5|gemma-4|llama-3\.3|qwen2\.5|mistral-large|codestral|devstral|flint/.test(lower)) {
     return 16;
   }
   if (model.id === 'openrouter/free') return 11;
@@ -532,6 +569,7 @@ export function resolveDynamicRoute(params: {
     primaryBrain: targetBrain,
     collaboratingBrains: cls.collaboratingBrains,
     multiBrain: cls.multiBrain,
+    complexityLevel: cls.complexityLevel,
     selectedModel,
     fallbackModel,
     fallbackModels,

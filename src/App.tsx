@@ -3,6 +3,7 @@ import {
   Activity,
   Bot,
   Brain,
+  Clapperboard,
   Cpu,
   Eye,
   Home,
@@ -20,6 +21,7 @@ import { onAuthStateChanged, type User } from 'firebase/auth';
 import { ActivityPanel } from './components/ActivityPanel';
 import { AgentPanel } from './components/AgentPanel';
 import { ChatInterface } from './components/ChatInterface';
+import { CreativeStudioPanel } from './components/CreativeStudioPanel';
 import { Dashboard } from './components/Dashboard';
 import { FloatingAssistant } from './components/FloatingAssistant';
 import { IntelligencePanel } from './components/IntelligencePanel';
@@ -96,6 +98,7 @@ const NAV_ITEMS: Array<{
 }> = [
   { key: 'home', label: 'Home', icon: Home },
   { key: 'vision', label: 'Vision', icon: Eye },
+  { key: 'creative', label: 'Creative Studio', icon: Clapperboard },
   { key: 'conversations', label: 'Conversations', icon: MessageSquare },
   { key: 'memory', label: 'Memory', icon: Brain },
   { key: 'agents', label: 'Agents', icon: Bot },
@@ -412,8 +415,15 @@ export default function App() {
           voiceVolume: next.voiceVolume,
           selectedMicId: next.selectedMicId,
           selectedVoiceUri: next.selectedVoiceUri,
+          voiceEnabled: next.voiceEnabled,
           voiceOutputProvider: next.voiceOutputProvider,
-          elevenLabsVoiceId: next.elevenLabsVoiceId,
+          nativeVoiceProfileId: next.nativeVoiceProfileId,
+          defaultSpeakingStyle: next.defaultSpeakingStyle,
+          voicePitchSemitones: next.voicePitchSemitones,
+          voiceExpressiveness: next.voiceExpressiveness,
+          voiceIntensity: next.voiceIntensity,
+          hinglishSwitching: next.hinglishSwitching,
+          voiceEffects: next.voiceEffects,
         });
       }
       return next;
@@ -714,6 +724,16 @@ export default function App() {
           setLiveTaskStatus(null);
           setActiveBrainCue(null);
           void cancelMultiBrainTask();
+        } else if (action.type === 'navigate') {
+          setSection(action.section);
+        } else if (action.type === 'open_settings_tab') {
+          setSettingsInitialTab(action.tab as SettingsTab);
+          setSection('settings');
+        } else if (action.type === 'stop_speaking') {
+          voiceOrchestrator.stopSpeaking();
+          setSphereState('idle');
+        } else if (action.type === 'take_screenshot') {
+          setSection('vision');
         } else if (action.type === 'open_vision' || action.type === 'analyze_camera') {
           setSection('vision');
         } else if (action.type === 'start_camera') {
@@ -1012,9 +1032,14 @@ export default function App() {
         }
 
         setLastAssistantReply(reply.text);
+        if (reply.failoverNotice) {
+          pushActivity('agent', 'Model failover active', reply.failoverNotice, nextEmotion);
+        }
         if (!options?.keepVoiceActive) {
           setSphereState('idle');
-          setVoiceCaption('');
+          setVoiceCaption(reply.failoverNotice || '');
+        } else if (reply.failoverNotice) {
+          setVoiceCaption(reply.failoverNotice);
         }
         if (settings.chimeEnabled && !options?.viaVoice) {
           playSubtleChime('reply');
@@ -1274,8 +1299,15 @@ export default function App() {
       voiceVolume: cur.voiceVolume,
       selectedMicId: cur.selectedMicId,
       selectedVoiceUri: cur.selectedVoiceUri,
+      voiceEnabled: cur.voiceEnabled,
       voiceOutputProvider: cur.voiceOutputProvider,
-      elevenLabsVoiceId: cur.elevenLabsVoiceId,
+      nativeVoiceProfileId: cur.nativeVoiceProfileId,
+      defaultSpeakingStyle: cur.defaultSpeakingStyle,
+      voicePitchSemitones: cur.voicePitchSemitones,
+      voiceExpressiveness: cur.voiceExpressiveness,
+      voiceIntensity: cur.voiceIntensity,
+      hinglishSwitching: cur.hinglishSwitching,
+      voiceEffects: cur.voiceEffects,
       currentEmotion: emotionRef.current,
       history,
       authToken,
@@ -1928,6 +1960,8 @@ export default function App() {
             }}
           />
         )}
+
+        {section === 'creative' && <CreativeStudioPanel />}
 
         {section === 'conversations' && (
           <ChatInterface

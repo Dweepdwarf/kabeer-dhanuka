@@ -90,7 +90,7 @@ export const EMOTIONAL_VOICE_PRESETS: Record<EmotionKey, VoiceDeliveryPreset> = 
     deliveryStyle: 'Warm, quietly upbeat, genuinely encouraging without hype.',
   },
   sadness: {
-    rateMultiplier: 0.88,
+    rateMultiplier: 0.94,
     pitch: 0.9,
     volumeMultiplier: 0.88,
     pauseAfterMs: 460,
@@ -162,7 +162,7 @@ export const EMOTIONAL_VOICE_PRESETS: Record<EmotionKey, VoiceDeliveryPreset> = 
     deliveryStyle: 'Dry, understated wit with light warmth in the phrasing.',
   },
   empathy: {
-    rateMultiplier: 0.89,
+    rateMultiplier: 0.95,
     pitch: 0.92,
     volumeMultiplier: 0.9,
     pauseAfterMs: 440,
@@ -180,7 +180,7 @@ export const EMOTIONAL_VOICE_PRESETS: Record<EmotionKey, VoiceDeliveryPreset> = 
     deliveryStyle: 'Resonant, assured, unhurried authority without arrogance.',
   },
   calmness: {
-    rateMultiplier: 0.91,
+    rateMultiplier: 0.96,
     pitch: 0.92,
     volumeMultiplier: 0.92,
     pauseAfterMs: 420,
@@ -198,7 +198,7 @@ export const EMOTIONAL_VOICE_PRESETS: Record<EmotionKey, VoiceDeliveryPreset> = 
     deliveryStyle: 'Patient, clear, step-by-step phrasing with extra room to process.',
   },
   frustration: {
-    rateMultiplier: 0.93,
+    rateMultiplier: 0.98,
     pitch: 0.93,
     volumeMultiplier: 0.95,
     pauseAfterMs: 400,
@@ -234,7 +234,7 @@ export const EMOTIONAL_VOICE_PRESETS: Record<EmotionKey, VoiceDeliveryPreset> = 
     deliveryStyle: 'Reflective, deliberate cadence with short contemplative pauses.',
   },
   concern: {
-    rateMultiplier: 0.91,
+    rateMultiplier: 0.96,
     pitch: 0.92,
     volumeMultiplier: 0.93,
     pauseAfterMs: 430,
@@ -243,7 +243,7 @@ export const EMOTIONAL_VOICE_PRESETS: Record<EmotionKey, VoiceDeliveryPreset> = 
     deliveryStyle: 'Careful, protective, quietly attentive without causing alarm.',
   },
   sleepiness: {
-    rateMultiplier: 0.84,
+    rateMultiplier: 0.91,
     pitch: 0.88,
     volumeMultiplier: 0.82,
     pauseAfterMs: 520,
@@ -282,7 +282,7 @@ export const EMOTIONAL_VOICE_PRESETS: Record<EmotionKey, VoiceDeliveryPreset> = 
 
 /**
  * Separates all 3 internal emotional signals cleanly and computes subtle
- * delivery modulation for ElevenLabs or local browser TTS.
+ * delivery modulation for the local native JARVIS voice engine or browser TTS.
  */
 export function getEmotionalVoiceModulation(params: {
   userEmotionalContext: EmotionKey;
@@ -292,7 +292,7 @@ export function getEmotionalVoiceModulation(params: {
   baseVolume: number;
   enabled: boolean;
 }): EmotionalVoiceModulation {
-  const safeRate = Math.min(1.4, Math.max(0.7, params.baseRate || 1.0));
+  const safeRate = Math.min(1.7, Math.max(0.7, params.baseRate || 1.15));
   const safeVolume = Math.min(1.0, Math.max(0.0, params.baseVolume ?? 0.9));
   const sphereExpression = params.sphereExpression ?? params.jarvisResponseIntention;
   const preset = EMOTIONAL_VOICE_PRESETS[params.jarvisResponseIntention] ?? EMOTIONAL_VOICE_PRESETS.neutral;
@@ -317,7 +317,7 @@ export function getEmotionalVoiceModulation(params: {
     userEmotionalContext: params.userEmotionalContext,
     jarvisResponseIntention: params.jarvisResponseIntention,
     sphereExpression,
-    rateMultiplier: Number(Math.min(1.5, Math.max(0.68, safeRate * preset.rateMultiplier)).toFixed(2)),
+    rateMultiplier: Number(Math.min(1.8, Math.max(0.68, safeRate * preset.rateMultiplier)).toFixed(2)),
     pitch: preset.pitch,
     volumeMultiplier: Number(Math.min(1.0, Math.max(0.1, safeVolume * preset.volumeMultiplier)).toFixed(2)),
     pauseAfterMs: preset.pauseAfterMs,
@@ -751,9 +751,9 @@ export class VadDetector {
   constructor(config?: Partial<VadConfig>) {
     this.config = {
       sensitivity: config?.sensitivity ?? 0.65,
-      minSpeechMs: config?.minSpeechMs ?? 110,
-      endSilenceMs: config?.endSilenceMs ?? 950,
-      bargeInHoldMs: config?.bargeInHoldMs ?? 240,
+      minSpeechMs: config?.minSpeechMs ?? 90,
+      endSilenceMs: config?.endSilenceMs ?? 520,
+      bargeInHoldMs: config?.bargeInHoldMs ?? 180,
     };
   }
 

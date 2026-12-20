@@ -119,7 +119,6 @@ export const SecuritySettingsSection: React.FC<SecuritySettingsSectionProps> = (
 
   const providerRows = [
     { label: 'OpenRouter API key', status: overview?.providers.openrouter },
-    { label: 'ElevenLabs API key', status: overview?.providers.elevenlabs },
     { label: 'Personal Neon PostgreSQL URL', status: overview?.providers.neon },
   ];
 

@@ -5,6 +5,7 @@ import type {
   AiSystemRegistry,
   BrainId,
   BrainModelAssignment,
+  MediaCapabilitySummary,
 } from '../../types/multiBrain.ts';
 import {
   credentialVault,
@@ -12,11 +13,12 @@ import {
   updateUserAiPreferences,
 } from '../credentialStore.ts';
 import { fetchOpenRouterModels, type OpenRouterModelInfo } from '../modelManager.ts';
+import { detectFfmpegStatus } from '../creativeStudioService.ts';
 import {
-  createOpenRouterCompletion,
   testOpenRouterConnection,
 } from '../openRouterService.ts';
 import { BRAIN_LIST, getBrainDefinition } from './brainRegistry.ts';
+import { neuralRequestManager } from './neuralRequestManager.ts';
 
 const DATA_DIR = path.resolve(process.cwd(), '.data');
 const REGISTRY_FILE = path.join(DATA_DIR, 'ai-system-registry.json');
@@ -123,7 +125,9 @@ export function getAiSystemRegistry(scopeKey: string): AiSystemRegistry {
     freeOnlyEnforced: true,
     fallbackSystemActive: false,
     primaryModel: null,
+    reasoningModel: null,
     fastModel: null,
+    codingModel: null,
     visionModel: null,
     catalogTotal: 0,
     catalogFreeCount: 0,
@@ -132,13 +136,70 @@ export function getAiSystemRegistry(scopeKey: string): AiSystemRegistry {
     lastHealthCheckAt: null,
     lastHealthStatus: hasKey ? 'degraded' : 'unconfigured',
     lastHealthNote: hasKey
-      ? 'Click Reconfigure AI System to discover live free models and assign all 12 specialist brains.'
+      ? `Click Reconfigure AI System to discover live free models and assign all ${BRAIN_LIST.length} specialist brains.`
       : 'Connect your OpenRouter API key to activate autonomous model configuration.',
     assignments: buildEmptyAssignments(),
     probeLatencyMs: null,
     probeModel: null,
     probeOk: null,
     probeError: null,
+  };
+}
+
+/** Requested JARVIS 3.0 media model IDs checked live against OpenRouter output_modalities. */
+const REQUESTED_MEDIA_IDS: Array<{ id: string; modality: 'image' | 'video' | 'audio' }> = [
+  { id: 'black-forest-labs/flux-3-image', modality: 'image' },
+  { id: 'bytedance-seed/seedream-5.5', modality: 'image' },
+  { id: 'alibaba/wan-3.0', modality: 'video' },
+  { id: 'bytedance/seedance-2.5-flash', modality: 'video' },
+  { id: 'bytedance/seedance-2.5', modality: 'video' },
+  { id: 'bytedance-seed/seed-audio-1.0', modality: 'audio' },
+];
+
+export function discoverMediaCapabilities(
+  catalog: OpenRouterModelInfo[],
+  ffmpegInfo?: { available: boolean; version: string | null },
+): MediaCapabilitySummary {
+  const byId = new Set(catalog.map((m) => m.id));
+  const imageModels = catalog
+    .filter((m) => !m.isAlias && m.supportsImageOutput)
+    .map((m) => ({
+      id: m.id,
+      name: m.name,
+      isFree: m.isFree,
+      outputModalities: m.outputModalities ?? ['image'],
+    }));
+  const videoModels = catalog
+    .filter((m) => !m.isAlias && m.supportsVideoOutput)
+    .map((m) => ({
+      id: m.id,
+      name: m.name,
+      isFree: m.isFree,
+      outputModalities: m.outputModalities ?? ['video'],
+    }));
+  const audioModels = catalog
+    .filter((m) => !m.isAlias && m.supportsAudioOutput)
+    .map((m) => ({
+      id: m.id,
+      name: m.name,
+      isFree: m.isFree,
+      outputModalities: m.outputModalities ?? ['audio'],
+    }));
+
+  const missingRequestedIds = REQUESTED_MEDIA_IDS.filter((r) => !byId.has(r.id)).map((r) => ({
+    id: r.id,
+    modality: r.modality,
+    reason: 'Not present in the live OpenRouter model catalog.',
+  }));
+
+  const ff = ffmpegInfo ?? detectFfmpegStatus();
+  return {
+    imageModels,
+    videoModels,
+    audioModels,
+    missingRequestedIds,
+    ffmpegAvailable: ff.available,
+    ffmpegVersion: ff.version,
   };
 }
 
@@ -246,7 +307,9 @@ export function buildAutonomousAssignments(params: {
 }): {
   assignments: Record<BrainId, BrainModelAssignment>;
   primaryModel: string | null;
+  reasoningModel: string | null;
   fastModel: string | null;
+  codingModel: string | null;
   visionModel: string | null;
   eligibleCount: number;
 } {
@@ -323,10 +386,24 @@ export function buildAutonomousAssignments(params: {
     };
   }
 
+  // Ensure INTELLECT-4 / reasoning fallback chain includes fast model as backup #1
+  if (
+    assignments.fast.primaryModel &&
+    assignments.reasoning.primaryModel &&
+    assignments.fast.primaryModel !== assignments.reasoning.primaryModel &&
+    assignments.reasoning.fallback1 !== assignments.fast.primaryModel
+  ) {
+    assignments.reasoning.fallback2 = assignments.reasoning.fallback1;
+    assignments.reasoning.fallback1 = assignments.fast.primaryModel;
+  }
+
   return {
     assignments,
-    primaryModel: assignments.reasoning.primaryModel,
+    // Primary brain priority: INTELLECT-4 / Reasoning Brain first, Fast Primary as low-latency fallback
+    primaryModel: assignments.reasoning.primaryModel ?? assignments.fast.primaryModel,
+    reasoningModel: assignments.reasoning.primaryModel,
     fastModel: assignments.fast.primaryModel ?? assignments.reasoning.primaryModel,
+    codingModel: assignments.coding.primaryModel,
     visionModel: assignments.vision.primaryModel,
     eligibleCount: eligible.length,
   };
@@ -334,7 +411,7 @@ export function buildAutonomousAssignments(params: {
 
 /**
  * Retrieves the ordered [primary, fallback1, fallback2] candidate chain for a brain
- * strictly respecting Free-Only enforcement.
+ * strictly respecting Free-Only enforcement per individual model ID.
  */
 export function getAssignedModelChain(
   scopeKey: string,
@@ -346,13 +423,14 @@ export function getAssignedModelChain(
   assignment: BrainModelAssignment;
 } {
   const reg = getAiSystemRegistry(scopeKey);
-  const assignment = reg.assignments[brainId] ?? reg.assignments.reasoning;
+  const assignment = reg.assignments[brainId] ?? reg.assignments.fast ?? reg.assignments.reasoning;
   const freeOnly = options?.freeOnly ?? reg.freeOnlyEnforced;
 
+  const isFreeId = (id: string) => id === 'openrouter/free' || id.endsWith(':free');
   const allow = (id: string | null): id is string => {
     if (!id) return false;
     if (!freeOnly) return true;
-    return id === 'openrouter/free' || id.endsWith(':free') || assignment.isFree;
+    return isFreeId(id);
   };
 
   const primary = allow(assignment.primaryModel) ? assignment.primaryModel : null;
@@ -447,6 +525,7 @@ export async function reconfigureAiSystem(
   const catalog = catalogRes.models;
   const freeAll = catalog.filter((m) => m.isFree);
   const built = buildAutonomousAssignments({ catalog, freeOnly, validatedAtIso: nowIso });
+  const mediaCapabilities = discoverMediaCapabilities(catalog);
 
   // Step 3: Optional single fast probe (respects key validity & rate limits)
   let probeLatencyMs: number | null = null;
@@ -456,16 +535,25 @@ export async function reconfigureAiSystem(
 
   if (options?.runProbe && apiKeyValid && probeModel) {
     const probeStart = Date.now();
-    const probeRes = await createOpenRouterCompletion({
+    const probeRes = await neuralRequestManager.execute({
+      mode: 'chat',
+      scopeKey,
+      brainId: 'fast',
       apiKey,
-      model: probeModel,
-      fallbackModels: built.assignments.fast.fallback1 ? [built.assignments.fast.fallback1] : [],
+      catalog,
+      freeOnly,
+      allowPaidFallback: false,
+      candidateModels: [
+        probeModel,
+        ...(built.assignments.fast.fallback1 ? [built.assignments.fast.fallback1] : []),
+      ],
       systemInstruction: 'Reply with OK only.',
       prompt: 'Health check',
       jsonMode: false,
       maxTokens: 24,
       reasoningEffort: 'none',
       timeoutMs: 12_000,
+      purpose: 'health_probe',
     });
     probeLatencyMs = Date.now() - probeStart;
     probeOk = probeRes.ok;
@@ -528,7 +616,9 @@ export async function reconfigureAiSystem(
     freeOnlyEnforced: freeOnly,
     fallbackSystemActive: fallbackReady,
     primaryModel: built.primaryModel,
+    reasoningModel: built.reasoningModel,
     fastModel: built.fastModel,
+    codingModel: built.codingModel,
     visionModel: built.visionModel,
     catalogTotal: catalog.length,
     catalogFreeCount: freeAll.length,
@@ -538,14 +628,124 @@ export async function reconfigureAiSystem(
     lastHealthStatus: healthStatus,
     lastHealthNote: healthNote,
     assignments: built.assignments,
+    mediaCapabilities,
+    manualPrimaryOverride: null,
     probeLatencyMs,
     probeModel,
     probeOk,
     probeError,
   };
 
+  neuralRequestManager.setPrimaryModel(registry.primaryModel);
   saveRegistryForScope(scopeKey, registry);
   return registry;
+}
+
+/**
+ * Validates and applies a user-selected manual primary model override.
+ * Enforces Free-Only lock strictly unless the user explicitly allowed paid models.
+ */
+export async function setManualPrimaryModel(
+  scopeKey: string,
+  modelId: string,
+): Promise<{ ok: true; registry: AiSystemRegistry } | { ok: false; status: number; error: string }> {
+  const cleanId = modelId.trim();
+  if (!cleanId) {
+    return { ok: false, status: 400, error: 'A valid model ID is required.' };
+  }
+  const apiKey = credentialVault.getSecret(scopeKey, 'openrouter');
+  if (!apiKey) {
+    return { ok: false, status: 503, error: 'OpenRouter API key is not configured.' };
+  }
+  const prefs = getUserAiPreferences(scopeKey);
+  const freeOnly = prefs.multiBrain.freeOnly !== false && !prefs.multiBrain.allowPaidFallback;
+  const catalogRes = await fetchOpenRouterModels(false, { apiKey, scopeKey });
+  if (!catalogRes.ok) {
+    return { ok: false, status: 502, error: catalogRes.error };
+  }
+  const found = catalogRes.models.find((m) => m.id === cleanId);
+  if (!found) {
+    return { ok: false, status: 404, error: `Model "${cleanId}" is not available in the live OpenRouter catalog.` };
+  }
+  if (found.supportsTextOutput === false) {
+    return { ok: false, status: 400, error: `Model "${cleanId}" does not produce chat text output.` };
+  }
+  if (freeOnly && !found.isFree) {
+    return {
+      ok: false,
+      status: 403,
+      error: `Model "${cleanId}" is paid and blocked while Free-Only mode is enabled.`,
+    };
+  }
+
+  const current = getAiSystemRegistry(scopeKey);
+  const updatedAssignments = { ...current.assignments };
+  if (updatedAssignments.reasoning) {
+    const prevPrimary = updatedAssignments.reasoning.primaryModel;
+    updatedAssignments.reasoning = {
+      ...updatedAssignments.reasoning,
+      primaryModel: found.id,
+      fallback1:
+        prevPrimary && prevPrimary !== found.id
+          ? prevPrimary
+          : updatedAssignments.reasoning.fallback1,
+      isFree: found.isFree,
+      supportsVision: found.supportsVision,
+      supportsTools: found.supportsTools,
+      supportsReasoning: found.supportsReasoning,
+      supportsStructuredOutput: found.supportsStructuredOutput,
+      status: 'configured',
+      selectionReason: `Manually selected by user (${found.isFree ? 'free' : 'paid'}).`,
+      lastValidatedAt: new Date().toISOString(),
+    };
+  }
+
+  const updated: AiSystemRegistry = {
+    ...current,
+    primaryModel: found.id,
+    reasoningModel: found.id,
+    manualPrimaryOverride: found.id,
+    assignments: updatedAssignments,
+    lastHealthCheckAt: new Date().toISOString(),
+    lastHealthNote: `Manual primary model active: ${found.id} (${found.isFree ? 'free' : 'paid'}).`,
+  };
+  neuralRequestManager.setPrimaryModel(found.id);
+  updateUserAiPreferences(scopeKey, {
+    primaryModel: found.id,
+    multiBrain: {
+      routingMode: 'manual',
+      autoRouting: false,
+      brainModels: { ...prefs.multiBrain.brainModels, reasoning: found.id },
+    },
+  });
+  saveRegistryForScope(scopeKey, updated);
+  return { ok: true, registry: updated };
+}
+
+/**
+ * Restores the recommended autonomous JARVIS configuration:
+ * clears manual overrides, locks Free-Only ON, disables paid fallback,
+ * and re-discovers live models prioritizing INTELLECT-4 free.
+ */
+export async function restoreRecommendedConfiguration(
+  scopeKey: string,
+): Promise<AiSystemRegistry> {
+  updateUserAiPreferences(scopeKey, {
+    allowPaidFallback: false,
+    multiBrain: {
+      autoRouting: true,
+      routingMode: 'auto',
+      routingPriority: 'free',
+      freeOnly: true,
+      allowPaidFallback: false,
+      brainModels: {},
+    },
+  });
+  return reconfigureAiSystem(scopeKey, {
+    runProbe: false,
+    forceCatalogRefresh: true,
+    freeOnly: true,
+  });
 }
 
 /**

@@ -7,7 +7,6 @@ interface ApiKeyModalProps {
   open: boolean;
   provider: CredentialProviderId;
   providerLabel: string;
-  initialVoiceId?: string;
   isReplacing?: boolean;
   onClose: () => void;
   onSaved: (result: {
@@ -21,13 +20,11 @@ export const ApiKeyModal: React.FC<ApiKeyModalProps> = ({
   open,
   provider,
   providerLabel,
-  initialVoiceId = '',
   isReplacing = false,
   onClose,
   onSaved,
 }) => {
   const [apiKey, setApiKey] = useState('');
-  const [voiceId, setVoiceId] = useState(initialVoiceId);
   const [showKey, setShowKey] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -35,12 +32,11 @@ export const ApiKeyModal: React.FC<ApiKeyModalProps> = ({
   useEffect(() => {
     if (open) {
       setApiKey('');
-      setVoiceId(initialVoiceId);
       setShowKey(false);
       setSaving(false);
       setError(null);
     }
-  }, [open, initialVoiceId, provider]);
+  }, [open, provider]);
 
   useEffect(() => {
     if (!open) return;
@@ -53,8 +49,6 @@ export const ApiKeyModal: React.FC<ApiKeyModalProps> = ({
 
   if (!open) return null;
 
-  const isElevenLabs = provider === 'elevenlabs';
-
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     const trimmed = apiKey.trim();
@@ -66,9 +60,7 @@ export const ApiKeyModal: React.FC<ApiKeyModalProps> = ({
     setSaving(true);
     setError(null);
     try {
-      const res = await saveProviderApiKey(provider, trimmed, {
-        voiceId: isElevenLabs && voiceId.trim() ? voiceId.trim() : undefined,
-      });
+      const res = await saveProviderApiKey(provider, trimmed);
       setApiKey('');
       onSaved({
         provider,
@@ -142,9 +134,7 @@ export const ApiKeyModal: React.FC<ApiKeyModalProps> = ({
                 disabled={saving}
                 value={apiKey}
                 onChange={(e) => setApiKey(e.target.value)}
-                placeholder={
-                  provider === 'openrouter' ? 'sk-or-v1-...' : 'sk_... or ElevenLabs key'
-                }
+                placeholder="sk-or-v1-..."
                 aria-label={`${providerLabel} API key`}
                 className="w-full rounded-xl border border-white/[0.1] bg-[#14141B] py-2.5 pl-3.5 pr-10 font-mono text-[13px] text-[#F2F2F5] placeholder-[#5C5C66] outline-none focus:border-[#7C3AED]/60 disabled:opacity-60"
               />
@@ -158,24 +148,6 @@ export const ApiKeyModal: React.FC<ApiKeyModalProps> = ({
               </button>
             </div>
           </label>
-
-          {isElevenLabs && (
-            <label className="block">
-              <span className="text-[12px] font-medium text-[#C4C4CE]">
-                Preferred Voice ID <span className="font-normal text-[#6E6E7A]">(optional)</span>
-              </span>
-              <input
-                type="text"
-                disabled={saving}
-                value={voiceId}
-                onChange={(e) =>
-                  setVoiceId(e.target.value.replace(/[^a-zA-Z0-9]/g, '').slice(0, 48))
-                }
-                placeholder="Leave blank for default deep British male voice"
-                className="mt-1.5 w-full rounded-xl border border-white/[0.1] bg-[#14141B] px-3.5 py-2 font-mono text-[12px] text-[#F2F2F5] placeholder-[#5C5C66] outline-none focus:border-[#7C3AED]/60 disabled:opacity-60"
-              />
-            </label>
-          )}
 
           <div className="flex items-start gap-2.5 rounded-xl border border-white/[0.06] bg-white/[0.02] px-3.5 py-2.5 text-[11px] leading-relaxed text-[#8B8B96]">
             <ShieldCheck className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[#A78BFA]" />

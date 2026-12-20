@@ -18,7 +18,7 @@ import type { BrainId } from '../types/multiBrain';
  * IAssistantModelService connects to the central server-side JARVIS orchestrator
  * powered by OpenRouter (/api/chat and /api/chat/stream).
  * IMemoryRepository connects to PostgreSQL (with in-memory dev fallback) via /api/memories.
- * Voice uses a provider-independent pipeline: Browser STT -> OpenRouter -> ElevenLabs or local TTS.
+ * Voice uses a local-first pipeline: Browser STT -> OpenRouter -> Local Kokoro-82M Native TTS (with optional Browser TTS mode).
  * All other service contracts remain boundaries for future desktop and connector stages.
  */
 
@@ -60,6 +60,7 @@ export interface AssistantModelResponse {
   qualityReview?: QualityReview;
   transparency?: TransparencyBlock;
   multiBrain?: MultiBrainResponseMeta;
+  failoverNotice?: string | null;
 }
 
 export interface IAssistantModelService {

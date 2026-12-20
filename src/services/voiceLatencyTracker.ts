@@ -8,7 +8,7 @@ export interface VoiceLatencyStageMetrics {
   timestampIso: string;
   transcriptPreview: string;
   model: string | null;
-  provider: 'elevenlabs' | 'browser' | 'none';
+  provider: 'native' | 'browser' | 'none';
   // 12 measured stage durations (ms), null when stage was skipped or unavailable
   wakeWordDetectionMs: number | null;
   speechStartToSttEndMs: number | null;
@@ -45,7 +45,7 @@ interface ActiveTurnMarks {
   turnId: string;
   transcriptPreview: string;
   model: string | null;
-  provider: 'elevenlabs' | 'browser' | 'none';
+  provider: 'native' | 'browser' | 'none';
   wakeWordDetectedAt?: number;
   speechStartAt?: number;
   sttEndAt?: number;
@@ -178,7 +178,7 @@ export function markVoiceModelDone(model?: string): void {
   if (model) active.model = model;
 }
 
-export function markVoiceTtsRequest(provider: 'elevenlabs' | 'browser'): void {
+export function markVoiceTtsRequest(provider: 'native' | 'browser'): void {
   if (!active) return;
   active.provider = provider;
   if (!active.ttsStartAt) active.ttsStartAt = Date.now();

@@ -64,13 +64,13 @@ import {
   cancelOrchestrationTask,
   getActiveOrchestrationTasks,
 } from './multiBrain/multiBrainOrchestrator.ts';
+import {
+  neuralRequestManager,
+  PREFERRED_PRIMARY_MODEL,
+} from './multiBrain/neuralRequestManager.ts';
 import { buildUnifiedPersonalityPrompt } from './multiBrain/personalityLayer.ts';
 import { interpretVoiceControlCommand } from './multiBrain/voiceCommandInterpreter.ts';
-import {
-  createOpenRouterCompletion,
-  streamOpenRouterCompletion,
-  type OpenRouterUsageSnapshot,
-} from './openRouterService.ts';
+import type { OpenRouterUsageSnapshot } from './openRouterService.ts';
 import { listTasksForScope } from './taskManager.ts';
 import type {
   AgentCollaborationPlan,
@@ -245,6 +245,7 @@ export interface OrchestratorResponse {
   qualityReview?: QualityReview;
   transparency?: TransparencyBlock;
   multiBrain?: MultiBrainTurnMeta;
+  failoverNotice?: string | null;
 }
 
 export interface OrchestratorError {
@@ -252,6 +253,7 @@ export interface OrchestratorError {
   status: number;
   code: string;
   error: string;
+  failoverNotice?: string | null;
 }
 
 export async function orchestrateJarvisTurn(
@@ -324,8 +326,9 @@ export async function orchestrateJarvisTurn(
             ? `Cancelled ${count} active orchestration task${count === 1 ? '' : 's'}.`
             : 'There are no active background orchestration tasks running right now.';
       } else if (voiceCmd.category === 'model_info') {
+        const reg = getAiSystemRegistry(req.scopeKey);
         const mb = prefs.multiBrain;
-        replyText = `I am currently using ${prefs.primaryModel} as my default model (routing mode: ${mb.autoRouting ? 'automatic' : 'manual'}, priority: ${mb.routingPriority}${mb.freeOnly ? ', free models only' : ''}, paid fallback: ${mb.allowPaidFallback ? 'enabled' : 'disabled'}).`;
+        replyText = `JARVIS 3.0 autonomous routing is active${mb.freeOnly ? ' (Free-Only mode)' : ''}. Fast Primary Brain: ${reg.fastModel || prefs.primaryModel}. Advanced Reasoning Brain: ${reg.reasoningModel || 'auto'}. Coding Brain: ${reg.codingModel || 'auto'}. Vision Brain: ${reg.visionModel || 'auto'}.`;
       } else if (voiceCmd.category === 'system_status') {
         const liveCount = BRAIN_LIST.filter((b) => b.status === 'live').length;
         const partialCount = BRAIN_LIST.filter((b) => b.status === 'partial').length;
@@ -333,7 +336,7 @@ export async function orchestrateJarvisTurn(
         const activeCount = getActiveOrchestrationTasks().length;
         const hasKey = Boolean(credentialVault.getSecret(req.scopeKey, 'openrouter'));
         const reg = getAiSystemRegistry(req.scopeKey);
-        replyText = `JARVIS AI Core is ${hasKey ? 'connected to OpenRouter' : 'waiting for an OpenRouter API key'}${reg.freeOnlyEnforced ? ' (Free-Only mode active)' : ''}. ${liveCount} of ${BRAIN_LIST.length} specialist brains are fully live, ${partialCount} work in partial mode (Research & Coding), and ${reqConfigCount} need external hosts or authorization (Windows control & Communication). Active background tasks: ${activeCount}.`;
+        replyText = `JARVIS Core is ${hasKey ? 'connected to OpenRouter' : 'waiting for an OpenRouter API key'}${reg.freeOnlyEnforced ? ' (Free-Only mode active)' : ''}. ${liveCount} of ${BRAIN_LIST.length} specialist brains are fully live (including Creative Director & Audio), ${partialCount} work in partial mode (Research & Coding), and ${reqConfigCount} need external hosts or authorization (Windows control & Communication). Active background tasks: ${activeCount}.`;
       }
 
       if (req.stream && req.onDelta) {
@@ -419,6 +422,7 @@ export async function orchestrateJarvisTurn(
         primaryBrain: preClass.primaryBrain,
         collaboratingBrains: preClass.collaboratingBrains,
         multiBrain: preClass.multiBrain,
+        complexityLevel: preClass.complexityLevel,
         selectedModel: assignedChain.primary,
         fallbackModel: assignedChain.fallbacks[0] ?? null,
         fallbackModels: assignedChain.fallbacks,
@@ -526,12 +530,13 @@ export async function orchestrateJarvisTurn(
   const collaboration = buildAgentCollaborationPlan(req.prompt, task, agent.name);
   const goalPlan = buildGoalPlan(req.prompt, collaboration, intent);
   const scopeTasks = listTasksForScope(req.scopeKey);
-  const elevenLabsConfigured = Boolean(credentialVault.getSecret(req.scopeKey, 'elevenlabs'));
+  const localTtsStatus = await (await import('./localTtsService.ts')).localTtsEngine.getStatus();
   const selfSnapshot = buildSelfAwarenessSnapshot({
     openRouterConfigured: true,
     connectedModel: routing.primary,
     fallbackModel: routing.fallback,
-    elevenLabsConfigured,
+    localTtsReady: localTtsStatus.offlineReady,
+    localTtsEngine: localTtsStatus.engine,
     clientState: req.clientState,
     tasks: scopeTasks,
   });
@@ -801,39 +806,47 @@ export async function orchestrateJarvisTurn(
   const completionMaxTokens = req.viaVoice ? (isStreaming ? 650 : 1024) : 2048;
   const reasoningEffort = req.viaVoice ? 'low' : undefined;
 
-  // Step 5: Execute OpenRouter request (streamed or structured JSON)
+  // Step 5: Execute request through the Central Neural Request Manager
   const llmStartMs = Date.now();
-  const completion = isStreaming
-    ? await streamOpenRouterCompletion({
-        apiKey,
-        model: routing.primary,
-        fallbackModel: routing.fallback,
-        fallbackModels: routing.fallbacks,
-        reasoningEffort,
-        systemInstruction,
-        prompt: req.prompt,
-        history: req.history,
-        maxTokens: completionMaxTokens,
-        appName: prefs.openRouterAppName,
-        siteUrl: prefs.openRouterSiteUrl,
-        signal: req.signal,
-        onFirstToken: req.onFirstToken,
-        onDelta: req.onDelta!,
-      })
-    : await createOpenRouterCompletion({
-        apiKey,
-        model: routing.primary,
-        fallbackModel: routing.fallback,
-        fallbackModels: routing.fallbacks,
-        reasoningEffort,
-        systemInstruction,
-        prompt: req.prompt,
-        history: req.history,
-        maxTokens: completionMaxTokens,
-        jsonMode: routing.supportsStructuredOutput,
-        appName: prefs.openRouterAppName,
-        siteUrl: prefs.openRouterSiteUrl,
-      });
+  const freeOnly =
+    prefs.multiBrain.freeOnly !== false && !prefs.multiBrain.allowPaidFallback;
+  const candidateModels = Array.from(
+    new Set(
+      [
+        routing.primary,
+        ...(routing.fallbacks ?? []),
+        ...(routing.fallback ? [routing.fallback] : []),
+        ...(dynamicRoute.primaryBrain === 'reasoning' || dynamicRoute.primaryBrain === 'planning'
+          ? [PREFERRED_PRIMARY_MODEL]
+          : []),
+      ].filter((id): id is string => Boolean(id && id.trim())),
+    ),
+  );
+  const completion = await neuralRequestManager.execute({
+    mode: isStreaming ? 'stream' : 'chat',
+    scopeKey: req.scopeKey,
+    brainId: dynamicRoute.primaryBrain,
+    apiKey,
+    candidateModels,
+    catalog,
+    freeOnly,
+    allowPaidFallback: Boolean(prefs.multiBrain.allowPaidFallback) && !freeOnly,
+    requireVision: Boolean(dynamicRoute.requiresVisionModel),
+    complexityLevel: dynamicRoute.complexityLevel ?? preClass.complexityLevel,
+    systemInstruction,
+    prompt: req.prompt,
+    history: req.history,
+    maxHistoryChars: req.viaVoice ? 4_500 : 9_500,
+    jsonMode: isStreaming ? false : routing.supportsStructuredOutput,
+    maxTokens: completionMaxTokens,
+    reasoningEffort,
+    appName: prefs.openRouterAppName,
+    siteUrl: prefs.openRouterSiteUrl,
+    signal: req.signal,
+    onFirstToken: req.onFirstToken,
+    onDelta: req.onDelta,
+    purpose: 'jarvis_turn',
+  });
   const llmElapsedMs = Date.now() - llmStartMs;
 
   if (!completion.ok) {
@@ -844,6 +857,7 @@ export async function orchestrateJarvisTurn(
       ok: false,
       elapsedMs: llmElapsedMs,
       errorCode: completion.error.code,
+      complexityLevel: dynamicRoute.complexityLevel ?? preClass.complexityLevel,
     });
     credentialVault.recordVerification(
       req.scopeKey,
@@ -856,6 +870,7 @@ export async function orchestrateJarvisTurn(
       status: completion.error.status,
       code: completion.error.code,
       error: completion.error.message,
+      failoverNotice: completion.failoverNotice,
     };
   }
 
@@ -872,6 +887,7 @@ export async function orchestrateJarvisTurn(
     completionTokens: completion.usage?.completionTokens,
     promptPricePerMillion: usedModelInfo?.promptPricePerMillion,
     completionPricePerMillion: usedModelInfo?.completionPricePerMillion,
+    complexityLevel: dynamicRoute.complexityLevel ?? preClass.complexityLevel,
   });
 
   credentialVault.recordVerification(req.scopeKey, 'openrouter', true);
@@ -1239,5 +1255,6 @@ export async function orchestrateJarvisTurn(
     qualityReview,
     transparency,
     multiBrain: multiBrainMeta,
+    failoverNotice: completion.failoverNotice,
   };
 }
