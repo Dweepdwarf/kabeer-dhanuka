@@ -9,7 +9,10 @@ import { inspectChatCompletionPayload, stripReasoningTags } from '../openRouterS
 import {
   beginVoiceTurn,
   clearVoiceLatencyHistory,
+  extractSpeakableChunks,
   extractSpeakableSentences,
+  SPEECH_PAUSE_COMMA_MS,
+  SPEECH_PAUSE_FULL_STOP_MS,
   finishVoiceTurn,
   getVoiceLatencySummary,
   markVoiceAudioDecoded,
@@ -337,6 +340,34 @@ test('Voice latency tracker measures stages, ranks bottlenecks, and splits speak
 
   const flushed = extractSpeakableSentences(split.remainder, true);
   assert.deepEqual(flushed.sentences, ['I am ready']);
+
+  // Eager streaming: comma/other = 0.6s, full stop/paragraph = 1.0s, unpunctuated long stream flushes immediately
+  const clauseSplit = extractSpeakableChunks(
+    'Sure thing, I am checking now; please hold on. Next paragraph\n\nStarting fresh',
+    false,
+  );
+  assert.equal(clauseSplit.chunks.length, 4);
+  assert.equal(clauseSplit.chunks[0].text, 'Sure thing,');
+  assert.equal(clauseSplit.chunks[0].boundary, 'comma');
+  assert.equal(clauseSplit.chunks[0].pauseAfterMs, SPEECH_PAUSE_COMMA_MS);
+  assert.equal(clauseSplit.chunks[1].text, 'I am checking now;');
+  assert.equal(clauseSplit.chunks[1].boundary, 'other');
+  assert.equal(clauseSplit.chunks[1].pauseAfterMs, SPEECH_PAUSE_COMMA_MS);
+  assert.equal(clauseSplit.chunks[2].text, 'please hold on.');
+  assert.equal(clauseSplit.chunks[2].boundary, 'full_stop');
+  assert.equal(clauseSplit.chunks[2].pauseAfterMs, SPEECH_PAUSE_FULL_STOP_MS);
+  assert.equal(clauseSplit.chunks[3].text, 'Next paragraph');
+  assert.equal(clauseSplit.chunks[3].boundary, 'paragraph');
+  assert.equal(clauseSplit.chunks[3].pauseAfterMs, SPEECH_PAUSE_FULL_STOP_MS);
+  assert.equal(clauseSplit.remainder, 'Starting fresh');
+
+  const eager = extractSpeakableChunks(
+    'I am thinking through your question right now and streaming words live',
+    false,
+  );
+  assert.ok(eager.chunks.length >= 1);
+  assert.equal(eager.chunks[0].boundary, 'word_flush');
+  assert.equal(eager.chunks[0].pauseAfterMs, 0);
 });
 
 test('Desktop bridge enforces honest disconnected responses and confirmation gates', () => {

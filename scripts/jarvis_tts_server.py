@@ -187,7 +187,7 @@ def handle_request(req: Dict[str, Any]) -> Dict[str, Any]:
         if not isinstance(segments, list) or len(segments) == 0:
             return {"ok": False, "error": "segments array is required."}
 
-        speed = float(req.get("speed", 1.15))
+        speed = float(req.get("speed", 1.2))
         pause_ms = int(clamp(float(req.get("pauseMs", 65)), 0, 400))
         volume = float(req.get("volume", 1.0))
         noise_scale = float(req.get("noiseScale", 0.60))

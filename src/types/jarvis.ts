@@ -2,6 +2,7 @@ export type NavSection =
   | 'home'
   | 'vision'
   | 'creative'
+  | 'workspace'
   | 'conversations'
   | 'memory'
   | 'intelligence'
@@ -368,7 +369,7 @@ export interface JarvisSettings {
   wakeWordEnabled: boolean;
   sleepCommands: string[];
   chimeEnabled: boolean;
-  speechPace: number; // 0.7 to 1.4
+  speechPace: number; // 0.85 to 1.5 (default 1.2)
   voiceVolume: number; // 0.0 to 1.0
   preferredLanguage: VoiceLanguage;
   autoLanguageDetection: boolean;
@@ -380,6 +381,7 @@ export interface JarvisSettings {
   selectedMicId: string;
   selectedVoiceUri: string;
   voiceEnabled: boolean;
+  voiceLocked?: boolean; // Locks one permanent voice identity across all subsystems
   voiceOutputProvider: VoiceOutputProvider;
   nativeVoiceProfileId: string;
   defaultSpeakingStyle: SpeakingStyleId;
@@ -407,7 +409,7 @@ export interface ChatMessage {
   emotion?: EmotionKey;
   state?: SphereState;
   simulatedNote?: string;
-  source?: 'simulation' | 'openrouter' | 'local';
+  source?: 'simulation' | 'openrouter' | 'local' | 'gemini-live' | 'qwen-local';
   modelLabel?: string;
   task?: string;
   agent?: string;

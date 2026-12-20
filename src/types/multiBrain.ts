@@ -24,6 +24,68 @@ export type BrainId =
  */
 export type ComplexityLevel = 0 | 1 | 2 | 3 | 4;
 
+/**
+ * Adaptive Thinking Engine execution levels:
+ * 0 = INSTANT (local deterministic, zero cloud inference)
+ * 1 = QUICK THINKING (fastest verified free model, compact context)
+ * 2 = DEEP THINKING (INTELLECT-4 preferred reasoning brain)
+ * 3 = EXPERT THINKING (INTELLECT-4 + selected specialist when necessary)
+ */
+export type AdaptiveThinkingLevel = 0 | 1 | 2 | 3;
+
+export type LocalIntentCategory =
+  | 'command'
+  | 'question'
+  | 'conversation'
+  | 'research'
+  | 'creative'
+  | 'computer'
+  | 'camera'
+  | 'memory'
+  | 'agent'
+  | 'follow_up'
+  | 'math_or_time';
+
+export interface PipelineTimingMetrics {
+  turnId: string;
+  recordedAtIso: string;
+  thinkingLevel: AdaptiveThinkingLevel;
+  intentCategory: LocalIntentCategory;
+  model: string;
+  source: 'local' | 'openrouter' | 'gemini-live' | 'qwen-local';
+  intentRecognitionMs: number;
+  contextPrepMs: number;
+  modelTtftMs: number | null;
+  tokensPerSec: number | null;
+  totalResponseMs: number;
+  toolExecMs: number;
+  failoverDelayMs: number;
+  localProcessingMs: number;
+  networkModelMs: number;
+  cacheHit: boolean;
+  historyTurnsSent: number;
+  historyTurnsDropped: number;
+  historySummarized: boolean;
+  usedFallback: boolean;
+}
+
+export interface PerformanceTelemetrySnapshot {
+  sampleCount: number;
+  cacheHitCount: number;
+  cacheHitRatePct: number | null;
+  avgIntentRecognitionMs: number | null;
+  avgContextPrepMs: number | null;
+  avgModelTtftMs: number | null;
+  avgTokensPerSec: number | null;
+  avgTotalResponseMs: number | null;
+  avgToolExecMs: number | null;
+  avgFailoverDelayMs: number | null;
+  avgLocalProcessingMs: number | null;
+  avgNetworkModelMs: number | null;
+  levelCounts: Record<'0' | '1' | '2' | '3', number>;
+  recentTurns: PipelineTimingMetrics[];
+}
+
 export interface MediaModelEntry {
   id: string;
   name: string;
@@ -193,6 +255,12 @@ export interface ModelRuntimeMetrics {
   avgTtftMs: number | null;
   lastTtftMs: number | null;
   lastFullResponseMs: number | null;
+  avgTokensPerSec?: number | null;
+  lastTokensPerSec?: number | null;
+  lastFailoverDelayMs?: number | null;
+  toolCallsTotal?: number;
+  toolCallsSucceeded?: number;
+  performanceScore?: number;
   lastSuccessAtIso: string | null;
   lastErrorAtIso: string | null;
   lastErrorCode: string | null;
@@ -215,10 +283,14 @@ export interface NeuralManagerSnapshot {
   cacheHits: number;
   totalFailovers: number;
   paidRejections: number;
+  accountQuotaActive?: boolean;
+  accountQuotaUntilMs?: number | null;
+  accountQuotaReason?: string | null;
   lastFailoverNotice: string | null;
   lastFailoverAtIso: string | null;
   lastErrorMessage: string | null;
   models: ModelRuntimeMetrics[];
+  telemetry?: PerformanceTelemetrySnapshot;
 }
 
 export interface ToolDefinition {
@@ -296,6 +368,8 @@ export interface DynamicRoutingDecision {
   collaboratingBrains: BrainId[];
   multiBrain: boolean;
   complexityLevel?: ComplexityLevel;
+  thinkingLevel?: AdaptiveThinkingLevel;
+  intentCategory?: LocalIntentCategory;
   selectedModel: string | null;
   fallbackModel: string | null;
   fallbackModels?: string[];
@@ -381,7 +455,15 @@ export interface VoiceCommandResult {
     | { type: 'cancel_task' }
     | { type: 'open_settings_models' }
     | { type: 'compare_models'; prompt: string }
-    | { type: 'analyze_camera'; prompt: string };
+    | { type: 'analyze_camera'; prompt: string }
+    | { type: 'open_hologram'; preset?: string; askWhatToVisualize?: boolean }
+    | { type: 'control_hologram'; op: 'explode' | 'reassemble' | 'zoom_in' | 'zoom_out' | 'rotate_left' | 'rotate_right' | 'reset' | 'pause' | 'resume' | 'highlight' | 'hide_part' | 'show_all_parts'; part?: string }
+    | { type: 'close_hologram' }
+    | { type: 'start_air_drawing' }
+    | { type: 'stop_air_drawing' }
+    | { type: 'diagram_action'; op: 'add_circle' | 'add_rectangle' | 'add_arrow' | 'add_label' | 'create_flowchart' | 'create_mindmap' | 'create_graph' | 'create_scientific' | 'connect_last_two' | 'undo' | 'clear' | 'convert' | 'save'; text?: string }
+    | { type: 'find_object'; query: string }
+    | { type: 'media_control'; op: 'toggle_play' | 'seek_forward' | 'seek_back' | 'volume_up' | 'volume_down' };
   brainOverride?: BrainId;
   reason?: string;
 }

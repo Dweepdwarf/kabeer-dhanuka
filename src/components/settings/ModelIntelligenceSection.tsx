@@ -17,6 +17,7 @@ import {
   XCircle,
 } from 'lucide-react';
 import {
+  clearAiTelemetryClient,
   fetchAiSystemStatus,
   fetchOsBridgeStatus,
   reconfigureAiSystemClient,
@@ -268,8 +269,25 @@ export const ModelIntelligenceSection: React.FC<{
 
   return (
     <div className="space-y-6">
+      {/* Account-wide quota breaker banner */}
+      {nm?.accountQuotaActive && (
+        <div className="flex items-start gap-2.5 rounded-xl border border-rose-500/30 bg-rose-500/[0.08] px-4 py-3 text-[12px] text-rose-200">
+          <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-rose-400" />
+          <div>
+            <div className="font-medium">
+              {nm.accountQuotaReason || 'Account-wide free quota temporarily exhausted.'}
+            </div>
+            {nm.accountQuotaUntilMs && (
+              <div className="mt-0.5 text-[11px] text-rose-200/75">
+                Retry storm paused · cooldown remaining {formatCooldown(nm.accountQuotaUntilMs)}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
       {/* Failover transparency banner when active */}
-      {nm?.lastFailoverNotice && (
+      {nm?.lastFailoverNotice && !nm?.accountQuotaActive && (
         <div className="flex items-start gap-2.5 rounded-xl border border-amber-500/25 bg-amber-500/[0.06] px-4 py-3 text-[12px] text-amber-200">
           <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-400" />
           <div>
@@ -514,6 +532,131 @@ export const ModelIntelligenceSection: React.FC<{
         )}
       </section>
 
+      {/* Real-Time Pipeline Performance Dashboard (actual measured timings only) */}
+      <section className="rounded-2xl border border-white/[0.08] bg-[#0B0B0F] p-6 space-y-4">
+        {(() => {
+          const tel = data?.telemetry ?? nm?.telemetry;
+          const fmtMs = (v: number | null | undefined) => (v != null ? `${v} ms` : '—');
+          const fmtTps = (v: number | null | undefined) => (v != null ? `${v} tok/s` : '—');
+          const fmtPct = (v: number | null | undefined) => (v != null ? `${v}%` : '—');
+          return (
+            <>
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div className="flex items-center gap-2">
+                  <Gauge className="h-4 w-4 text-emerald-400" />
+                  <h3 className="text-[14px] font-medium text-[#F2F2F5]">
+                    Real-Time Performance Telemetry ({tel?.sampleCount ?? 0} measured turns)
+                  </h3>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    void clearAiTelemetryClient().then(() => load());
+                  }}
+                  className="rounded-lg border border-white/[0.1] bg-white/[0.03] px-2.5 py-1 text-[11px] text-[#A1A1AA] transition hover:bg-white/[0.07] hover:text-[#F2F2F5]"
+                >
+                  Reset Metrics
+                </button>
+              </div>
+              <p className="text-[12px] text-[#8B8B96]">
+                Actual measured durations only (no estimates). Separates local processing, network/model time, and tool execution.
+              </p>
+
+              <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+                <MetricTile
+                  label="Intent Recognition"
+                  value={fmtMs(tel?.avgIntentRecognitionMs)}
+                  sub="Local router"
+                  tone={tel?.avgIntentRecognitionMs != null && tel.avgIntentRecognitionMs < 20 ? 'good' : 'neutral'}
+                />
+                <MetricTile
+                  label="Context Preparation"
+                  value={fmtMs(tel?.avgContextPrepMs)}
+                  sub="Local dedup + memory"
+                  tone={tel?.avgContextPrepMs != null && tel.avgContextPrepMs < 50 ? 'good' : 'neutral'}
+                />
+                <MetricTile
+                  label="Model TTFT"
+                  value={fmtMs(tel?.avgModelTtftMs)}
+                  sub="First streamed token"
+                  tone={tel?.avgModelTtftMs != null && tel.avgModelTtftMs <= 1800 ? 'good' : tel?.avgModelTtftMs != null && tel.avgModelTtftMs > 4000 ? 'warn' : 'neutral'}
+                />
+                <MetricTile
+                  label="Generation Speed"
+                  value={fmtTps(tel?.avgTokensPerSec)}
+                  sub="Measured tokens/sec"
+                  tone={tel?.avgTokensPerSec != null && tel.avgTokensPerSec >= 30 ? 'good' : 'neutral'}
+                />
+                <MetricTile
+                  label="Total Response Time"
+                  value={fmtMs(tel?.avgTotalResponseMs)}
+                  sub="End-to-end turn"
+                />
+                <MetricTile
+                  label="Tool Execution"
+                  value={fmtMs(tel?.avgToolExecMs)}
+                  sub="Local deterministic"
+                />
+                <MetricTile
+                  label="Failover Delay"
+                  value={fmtMs(tel?.avgFailoverDelayMs)}
+                  sub="Switch overhead"
+                  tone={tel?.avgFailoverDelayMs != null && tel.avgFailoverDelayMs > 1500 ? 'warn' : 'neutral'}
+                />
+                <MetricTile
+                  label="Cache Hit Rate"
+                  value={fmtPct(tel?.cacheHitRatePct)}
+                  sub={`${tel?.cacheHitCount ?? 0} cache hits · ${nm?.deduplicatedRequests ?? 0} deduped`}
+                  tone={tel?.cacheHitRatePct != null && tel.cacheHitRatePct > 0 ? 'good' : 'neutral'}
+                />
+              </div>
+
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <div className="rounded-xl border border-white/[0.06] bg-[#08080B] p-3.5 text-[12px]">
+                  <div className="text-[11px] text-[#8B8B96]">Separated Time Breakdown</div>
+                  <div className="mt-2 space-y-1.5 font-mono text-[11.5px]">
+                    <div className="flex justify-between">
+                      <span className="text-[#A1A1AA]">Local processing</span>
+                      <span className="text-emerald-300">{fmtMs(tel?.avgLocalProcessingMs)}</span>
+                    </div>
+                    <div className="flex justify-between">
+                      <span className="text-[#A1A1AA]">Network / Model</span>
+                      <span className="text-[#F2F2F5]">{fmtMs(tel?.avgNetworkModelMs)}</span>
+                    </div>
+                    <div className="flex justify-between">
+                      <span className="text-[#A1A1AA]">Tool execution</span>
+                      <span className="text-[#F2F2F5]">{fmtMs(tel?.avgToolExecMs)}</span>
+                    </div>
+                  </div>
+                </div>
+
+                <div className="rounded-xl border border-white/[0.06] bg-[#08080B] p-3.5 text-[12px]">
+                  <div className="text-[11px] text-[#8B8B96]">Adaptive Thinking Distribution</div>
+                  <div className="mt-2 grid grid-cols-4 gap-2 text-center font-mono text-[11px]">
+                    <div className="rounded-lg bg-white/[0.03] px-2 py-1.5">
+                      <div className="text-[10px] text-emerald-300">L0</div>
+                      <div className="text-[#F2F2F5]">{tel?.levelCounts?.['0'] ?? 0}</div>
+                    </div>
+                    <div className="rounded-lg bg-white/[0.03] px-2 py-1.5">
+                      <div className="text-[10px] text-sky-300">L1</div>
+                      <div className="text-[#F2F2F5]">{tel?.levelCounts?.['1'] ?? 0}</div>
+                    </div>
+                    <div className="rounded-lg bg-white/[0.03] px-2 py-1.5">
+                      <div className="text-[10px] text-violet-300">L2</div>
+                      <div className="text-[#F2F2F5]">{tel?.levelCounts?.['2'] ?? 0}</div>
+                    </div>
+                    <div className="rounded-lg bg-white/[0.03] px-2 py-1.5">
+                      <div className="text-[10px] text-amber-300">L3</div>
+                      <div className="text-[#F2F2F5]">{tel?.levelCounts?.['3'] ?? 0}</div>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </>
+          );
+        })()}
+      </section>
+
       {/* Per-Model Live Health, Latency, TTFT & Cooldown Table */}
       <section className="rounded-2xl border border-white/[0.08] bg-[#0B0B0F] p-6 space-y-4">
         <div className="flex items-center gap-2">
@@ -524,18 +667,20 @@ export const ModelIntelligenceSection: React.FC<{
         </div>
         {runtimeModels.length === 0 ? (
           <p className="text-[12px] text-[#6E6E78]">
-            No model calls recorded in this server session yet. Real latency, TTFT, failure rate, and rate-limit cooldowns will appear here after requests run.
+            No model calls recorded in this server session yet. Real latency, TTFT, tok/s, failure rate, and rate-limit cooldowns will appear here after requests run.
           </p>
         ) : (
           <div className="overflow-x-auto rounded-xl border border-white/[0.06]">
-            <table className="w-full min-w-[860px] text-left text-[11.5px]">
+            <table className="w-full min-w-[920px] text-left text-[11.5px]">
               <thead className="border-b border-white/[0.06] bg-white/[0.02] text-[#8B8B96]">
                 <tr>
                   <th className="px-3 py-2 font-medium">Model</th>
                   <th className="px-3 py-2 font-medium">Tier / Provider</th>
                   <th className="px-3 py-2 font-medium">Status</th>
+                  <th className="px-3 py-2 font-medium">Score</th>
                   <th className="px-3 py-2 font-medium">Cooldown</th>
                   <th className="px-3 py-2 font-medium">TTFT</th>
+                  <th className="px-3 py-2 font-medium">Speed</th>
                   <th className="px-3 py-2 font-medium">Full Resp.</th>
                   <th className="px-3 py-2 font-medium">Fail Rate</th>
                   <th className="px-3 py-2 font-medium">Last Error</th>
@@ -558,9 +703,15 @@ export const ModelIntelligenceSection: React.FC<{
                         {m.isFree === true ? 'free' : m.isFree === false ? 'paid' : '—'} · {m.provider}
                       </td>
                       <td className={`px-3 py-2 font-medium ${statusTone}`}>{m.status}</td>
+                      <td className="px-3 py-2 font-mono text-[#F2F2F5]">
+                        {m.performanceScore != null ? `${m.performanceScore}` : '—'}
+                      </td>
                       <td className="px-3 py-2 font-mono text-[#A1A1AA]">{formatCooldown(m.cooldownUntilMs)}</td>
                       <td className="px-3 py-2 font-mono text-[#A1A1AA]">
                         {m.lastTtftMs != null ? `${m.lastTtftMs} ms` : '—'}
+                      </td>
+                      <td className="px-3 py-2 font-mono text-[#A1A1AA]">
+                        {m.lastTokensPerSec != null ? `${m.lastTokensPerSec} tok/s` : '—'}
                       </td>
                       <td className="px-3 py-2 font-mono text-[#A1A1AA]">
                         {m.lastFullResponseMs != null ? `${m.lastFullResponseMs} ms` : '—'}

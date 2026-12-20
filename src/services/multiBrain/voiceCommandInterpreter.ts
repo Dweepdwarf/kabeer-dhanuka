@@ -32,7 +32,7 @@ const FAST_NAV_COMMANDS: NavCommandRule[] = [
   { pattern: /\b(open|go to|show|switch to)\s+(?:the\s+)?home\b/, section: 'home', label: 'Home' },
   { pattern: /\b(?:open|go to|show|switch to)\s+(?:the\s+)?creative\s+studio\b|\b(?:open|go to|show)\s+(?:the\s+)?creative\b/, section: 'creative', label: 'Creative Studio' },
   { pattern: /\b(open|go to|show|switch to)\s+(?:the\s+)?conversations?|chat\s+history\b/, section: 'conversations', label: 'Conversations' },
-  { pattern: /\b(open|go to|show|switch to)\s+(?:the\s+)?memory(?:\s+centre|\s+center|\s+panel)?\b/, section: 'memory', label: 'Memory' },
+  { pattern: /\b(?:open|go to|show|switch to|check|view|let'?s check|display)\s+(?:the\s+|my\s+)?(?:memory(?:\s+centre|\s+center|\s+panel|\s+notes?)?|saved\s+(?:info|information|memories|notes?)|memories)\b|\bwhat\s+(?:do\s+)?you\s+remember(?:\s+about\s+me)?\b|\bshow\s+me\s+what\s+you\s+remember\b/, section: 'memory', label: 'Memory' },
   { pattern: /\b(open|go to|show|switch to)\s+(?:the\s+)?agents?\b/, section: 'agents', label: 'Agents' },
   { pattern: /\b(open|go to|show|switch to)\s+(?:the\s+)?intelligence(?:\s+panel)?\b/, section: 'intelligence', label: 'Intelligence' },
   { pattern: /\b(open|go to|show|switch to)\s+(?:the\s+)?activity(?:\s+log)?\b/, section: 'activity', label: 'Activity' },
@@ -267,17 +267,21 @@ export function interpretVoiceControlCommand(raw: string): VoiceCommandResult {
   }
 
   // 7. Camera control, snapshot & visual inspection
-  if (/\b(take (?:a )?screenshot|capture frame|snap (?:a )?photo|capture snapshot)\b/.test(lower)) {
+  if (/\b(take (?:a )?screenshot|capture (?:a )?(?:frame|snapshot|photo)|snap (?:a )?photo)\b/.test(lower)) {
     return {
       matched: true,
       complexityLevel: 0,
       category: 'camera_control',
       safetyLevel: 'reversible',
       uiAction: { type: 'take_screenshot' },
-      reply: 'Opening Vision and capturing a snapshot if the camera is active.',
+      reply: 'Capturing a snapshot if the camera is active.',
     };
   }
-  if (/\b(analyse|analyze|what(?:'s| is) in front of|what does)\s+(?:this|the|my)?\s*(?:camera|frame|scene)?\b/.test(lower) && /\b(camera|frame|scene|front of|analyse this|analyze this)\b/.test(lower)) {
+  if (
+    /\b(what (?:can|do) you see|describe (?:what(?:'s| is) in front of me|(?:the |this )?(?:scene|view|frame))|analyse (?:this|the|my)?\s*(?:camera|frame|scene|image|view)?|analyze (?:this|the|my)?\s*(?:camera|frame|scene|image|view)?|read (?:the |this )?text(?:\s+on\s+(?:that|the|this)\s+screen)?|look at (?:this|my)\s*(?:object|thing|screen|page|document|hand)?|can you recogni[sz]e this|what(?:'s| is) in front of (?:me|my camera)|track my hand)\b/.test(
+      lower,
+    )
+  ) {
     return {
       matched: true,
       complexityLevel: 2,
@@ -285,22 +289,31 @@ export function interpretVoiceControlCommand(raw: string): VoiceCommandResult {
       safetyLevel: 'reversible',
       brainOverride: 'vision',
       uiAction: { type: 'analyze_camera', prompt: text },
-      reply: 'Routing to Vision Brain to inspect your live camera frame.',
+      reply: 'Checking your live camera frame now.',
     };
   }
-  if (/\b(open vision|show camera|start camera|go to vision)\b/.test(lower)) {
+  if (
+    /\b(open vision|show camera|start (?:the |your )?(?:camera|webcam|vision)|turn on (?:the |your )?(?:camera|webcam|vision)|switch on (?:the |your )?(?:camera|webcam|vision)|enable (?:the |your )?(?:camera|webcam|vision)|activate (?:the |your )?(?:camera|webcam|vision)|open (?:the )?camera|look around|go to vision)\b/.test(
+      lower,
+    )
+  ) {
+    const startsCamera = /\b(start|turn on|switch on|enable|activate|look around|open (?:the )?camera)\b/.test(lower);
     return {
       matched: true,
       complexityLevel: 0,
       category: 'camera_control',
       safetyLevel: 'reversible',
-      uiAction: { type: /\bstart\b/.test(lower) ? 'start_camera' : 'open_vision' },
-      reply: /\bstart\b/.test(lower)
-        ? 'Opening Live Vision Mode and requesting camera permission.'
+      uiAction: { type: startsCamera ? 'start_camera' : 'open_vision' },
+      reply: startsCamera
+        ? 'Requesting camera access now.'
         : 'Opening Live Vision Mode.',
     };
   }
-  if (/\b(stop camera|turn off camera|close camera)\b/.test(lower)) {
+  if (
+    /\b(stop (?:the )?(?:camera|webcam|vision)|turn off (?:the )?(?:camera|webcam|vision)|switch off (?:the )?(?:camera|webcam|vision)|disable (?:the )?(?:camera|webcam|vision)|deactivate (?:the )?(?:camera|webcam|vision)|close (?:the )?(?:camera|webcam|vision))\b/.test(
+      lower,
+    )
+  ) {
     return {
       matched: true,
       complexityLevel: 0,
@@ -308,6 +321,338 @@ export function interpretVoiceControlCommand(raw: string): VoiceCommandResult {
       safetyLevel: 'reversible',
       uiAction: { type: 'stop_camera' },
       reply: 'Camera stopped and video tracks released.',
+    };
+  }
+
+  // 7b. Interactive 3D Hologram commands
+  if (/\b(close|hide|exit|stop|dismiss)\s+(?:the\s+)?hologram\b/.test(lower)) {
+    return {
+      matched: true,
+      complexityLevel: 0,
+      category: 'task_execution',
+      safetyLevel: 'reversible',
+      uiAction: { type: 'close_hologram' },
+      reply: 'Closing the hologram display.',
+    };
+  }
+  if (/\b(explode|disassemble|expand|separate)\s+(?:it|the\s+hologram|the\s+model|parts)\b/.test(lower)) {
+    return {
+      matched: true,
+      complexityLevel: 0,
+      category: 'task_execution',
+      safetyLevel: 'reversible',
+      uiAction: { type: 'control_hologram', op: 'explode' },
+      reply: 'Expanding the hologram into exploded view.',
+    };
+  }
+  if (/\b(reassemble|put it back|collapse|assemble)\s*(?:it|the\s+hologram|the\s+model)?\b/.test(lower)) {
+    return {
+      matched: true,
+      complexityLevel: 0,
+      category: 'task_execution',
+      safetyLevel: 'reversible',
+      uiAction: { type: 'control_hologram', op: 'reassemble' },
+      reply: 'Reassembling the hologram.',
+    };
+  }
+  if (/\b(zoom in|enlarge|make it bigger)\b/.test(lower)) {
+    return {
+      matched: true,
+      complexityLevel: 0,
+      category: 'task_execution',
+      safetyLevel: 'reversible',
+      uiAction: { type: 'control_hologram', op: 'zoom_in' },
+      reply: 'Zooming in.',
+    };
+  }
+  if (/\b(zoom out|shrink|make it smaller)\b/.test(lower)) {
+    return {
+      matched: true,
+      complexityLevel: 0,
+      category: 'task_execution',
+      safetyLevel: 'reversible',
+      uiAction: { type: 'control_hologram', op: 'zoom_out' },
+      reply: 'Zooming out.',
+    };
+  }
+  if (/\brotate\s+(?:it|left|the\s+hologram)\b/.test(lower)) {
+    return {
+      matched: true,
+      complexityLevel: 0,
+      category: 'task_execution',
+      safetyLevel: 'reversible',
+      uiAction: { type: 'control_hologram', op: /\bright\b/.test(lower) ? 'rotate_right' : 'rotate_left' },
+      reply: 'Rotating the hologram.',
+    };
+  }
+  if (/\breset\s+(?:the\s+)?(?:hologram|view|model)\b/.test(lower)) {
+    return {
+      matched: true,
+      complexityLevel: 0,
+      category: 'task_execution',
+      safetyLevel: 'reversible',
+      uiAction: { type: 'control_hologram', op: 'reset' },
+      reply: 'Resetting hologram view.',
+    };
+  }
+  if (/\bshow\s+all\s+parts\b|\bunhide\s+(?:all\s+)?parts\b/.test(lower)) {
+    return {
+      matched: true,
+      complexityLevel: 0,
+      category: 'task_execution',
+      safetyLevel: 'reversible',
+      uiAction: { type: 'control_hologram', op: 'show_all_parts' },
+      reply: 'Showing all hologram parts.',
+    };
+  }
+  if (/\bhide\s+(?:the\s+)?(selected|that|this|skull|spine|ribcage|pelvis|brain|heart|lungs|liver|stomach|nucleus|orbital_[123]|sun|earth|mars|jupiter|saturn|spinal cord|crust|mantle|atmosphere|moon|floors|exoskeleton|core)\b/.test(lower)) {
+    const hm = lower.match(/\bhide\s+(?:the\s+)?(selected|that|this|skull|spine|ribcage|pelvis|brain|heart|lungs|liver|stomach|nucleus|orbital_[123]|sun|earth|mars|jupiter|saturn|spinal cord|crust|mantle|atmosphere|moon|floors|exoskeleton|core)\b/);
+    const rawPart = hm?.[1] ?? 'selected';
+    const partId = rawPart === 'selected' || rawPart === 'that' || rawPart === 'this'
+      ? '__selected__'
+      : rawPart.replace(/\s+/g, '_');
+    return {
+      matched: true,
+      complexityLevel: 0,
+      category: 'task_execution',
+      safetyLevel: 'reversible',
+      uiAction: { type: 'control_hologram', op: 'hide_part', part: partId },
+      reply: partId === '__selected__' ? 'Hiding the selected part.' : `Hiding ${rawPart}.`,
+    };
+  }
+  if (/\bshow\s+(?:me\s+)?(?:the\s+)?(skull|spine|ribcage|pelvis|brain|heart|lungs|liver|stomach|nucleus|sun|earth|mars|jupiter|saturn|spinal cord)\b/.test(lower)) {
+    const partMatch = lower.match(/\b(skull|spine|ribcage|pelvis|brain|heart|lungs|liver|stomach|nucleus|sun|earth|mars|jupiter|saturn|spinal cord)\b/);
+    const rawPart = partMatch?.[1] ?? '';
+    const partId = rawPart.replace(/\s+/g, '_');
+    const impliedPreset = ['skull', 'spine', 'ribcage', 'pelvis'].includes(rawPart)
+      ? 'human_skeleton'
+      : ['heart', 'lungs', 'liver', 'stomach'].includes(rawPart)
+        ? 'human_anatomy'
+        : rawPart === 'spinal cord'
+          ? 'nervous_system'
+          : rawPart === 'nucleus'
+            ? 'atom'
+            : ['sun', 'earth', 'mars', 'jupiter', 'saturn'].includes(rawPart)
+              ? 'solar_system'
+              : undefined;
+    return {
+      matched: true,
+      complexityLevel: 0,
+      category: 'task_execution',
+      safetyLevel: 'reversible',
+      uiAction: { type: 'control_hologram', op: 'highlight', part: `${impliedPreset ?? ''}:${partId}` },
+      reply: `Highlighting ${rawPart}.`,
+    };
+  }
+  // Bare "hologram" opens the workspace and asks what to visualise
+  if (/^(?:open\s+)?hologram(?:\s+mode|\s+workspace)?$/.test(lower)) {
+    return {
+      matched: true,
+      complexityLevel: 0,
+      category: 'task_execution',
+      safetyLevel: 'reversible',
+      uiAction: { type: 'open_hologram', askWhatToVisualize: true },
+      reply: 'Hologram workspace is open. What would you like me to visualise — an atom, solar system, human skeleton, heart, brain, neural network, or 3D diagram?',
+    };
+  }
+  if (
+    /\b(?:holographic\s+(?:brain|heart|skeleton|atom|solar\s+system|molecule|tower)|3d\s+(?:heart|brain|diagram|skeleton|anatomy|atom|planet|molecule|gear)|show(?:\s+me)?|open|display|launch|generate)\b.*\b(hologram|human\s+skeleton|human\s+anatomy|nervous\s+system|solar\s+system|atomic\s+structure|atom\s+model|molecule|molecular\s+structure|neural\s+network|planetary\s+layers|math\s+graph|gear\s+assembly|3d\s+tower|brain|heart|diagram)\b|\b(holographic\s+brain|3d\s+heart|3d\s+diagram)\b/.test(
+      lower,
+    )
+  ) {
+    return {
+      matched: true,
+      complexityLevel: 0,
+      category: 'task_execution',
+      safetyLevel: 'reversible',
+      uiAction: { type: 'open_hologram', preset: lower },
+      reply: 'Opening interactive 3D hologram.',
+    };
+  }
+
+  // 7c. Air Drawing & Digital Diagram commands
+  if (/\b(start|open|enable|turn on)\s+(?:the\s+)?(?:air\s+drawing|drawing\s+board|diagram\s+board|whiteboard)\b/.test(lower)) {
+    return {
+      matched: true,
+      complexityLevel: 0,
+      category: 'task_execution',
+      safetyLevel: 'reversible',
+      uiAction: { type: 'start_air_drawing' },
+      reply: 'Air drawing board is open. Raise your index finger to draw in the air, or draw with mouse/touch.',
+    };
+  }
+  if (/\b(stop|close|exit|turn off)\s+(?:the\s+)?(?:air\s+drawing|drawing\s+board|diagram\s+board|whiteboard)\b/.test(lower)) {
+    return {
+      matched: true,
+      complexityLevel: 0,
+      category: 'task_execution',
+      safetyLevel: 'reversible',
+      uiAction: { type: 'stop_air_drawing' },
+      reply: 'Closing air drawing board.',
+    };
+  }
+  if (/\b(draw\s+a\s+circle|add\s+a\s+circle)\b/.test(lower)) {
+    return {
+      matched: true,
+      complexityLevel: 0,
+      category: 'task_execution',
+      safetyLevel: 'reversible',
+      uiAction: { type: 'diagram_action', op: 'add_circle' },
+      reply: 'Added a circle to the diagram board.',
+    };
+  }
+  if (/\b(draw\s+a\s+(?:rectangle|box|square)|add\s+a\s+(?:rectangle|box|square))\b/.test(lower)) {
+    return {
+      matched: true,
+      complexityLevel: 0,
+      category: 'task_execution',
+      safetyLevel: 'reversible',
+      uiAction: { type: 'diagram_action', op: 'add_rectangle' },
+      reply: 'Added a rectangle to the diagram board.',
+    };
+  }
+  if (/\b(make\s+an\s+arrow|draw\s+an\s+arrow|add\s+an\s+arrow)\b/.test(lower)) {
+    return {
+      matched: true,
+      complexityLevel: 0,
+      category: 'task_execution',
+      safetyLevel: 'reversible',
+      uiAction: { type: 'diagram_action', op: 'add_arrow' },
+      reply: 'Added an arrow to the diagram board.',
+    };
+  }
+  if (/\b(create|make|draw)\s+(?:a\s+)?flowchart\b|\bcreate\s+a\s+diagram\b/.test(lower)) {
+    return {
+      matched: true,
+      complexityLevel: 0,
+      category: 'task_execution',
+      safetyLevel: 'reversible',
+      uiAction: { type: 'diagram_action', op: 'create_flowchart' },
+      reply: 'Created a starter diagram on the board.',
+    };
+  }
+  if (/\b(create|make|draw)\s+(?:a\s+)?mind\s*map\b/.test(lower)) {
+    return {
+      matched: true,
+      complexityLevel: 0,
+      category: 'task_execution',
+      safetyLevel: 'reversible',
+      uiAction: { type: 'diagram_action', op: 'create_mindmap' },
+      reply: 'Created a mind map on the board.',
+    };
+  }
+  if (/\b(create|make|draw)\s+(?:a\s+)?graph\b/.test(lower)) {
+    return {
+      matched: true,
+      complexityLevel: 0,
+      category: 'task_execution',
+      safetyLevel: 'reversible',
+      uiAction: { type: 'diagram_action', op: 'create_graph' },
+      reply: 'Created a graph template on the board.',
+    };
+  }
+  if (/\b(create|make|draw)\s+(?:a\s+)?scientific\s+diagram\b/.test(lower)) {
+    return {
+      matched: true,
+      complexityLevel: 0,
+      category: 'task_execution',
+      safetyLevel: 'reversible',
+      uiAction: { type: 'diagram_action', op: 'create_scientific' },
+      reply: 'Created a scientific cell diagram on the board.',
+    };
+  }
+  if (/\bconnect\s+(?:these\s+)?(?:two\s+)?(?:objects|shapes|nodes|boxes)\b/.test(lower)) {
+    return {
+      matched: true,
+      complexityLevel: 0,
+      category: 'task_execution',
+      safetyLevel: 'reversible',
+      uiAction: { type: 'diagram_action', op: 'connect_last_two' },
+      reply: 'Connected the last two shapes with an arrow.',
+    };
+  }
+  if (/\b(undo\s+that|undo\s+last|undo)\b/.test(lower)) {
+    return {
+      matched: true,
+      complexityLevel: 0,
+      category: 'task_execution',
+      safetyLevel: 'reversible',
+      uiAction: { type: 'diagram_action', op: 'undo' },
+      reply: 'Undid the last drawing element.',
+    };
+  }
+  if (/\bclear\s+(?:the\s+)?(?:board|drawing|diagram|canvas)\b/.test(lower)) {
+    return {
+      matched: true,
+      complexityLevel: 0,
+      category: 'task_execution',
+      safetyLevel: 'reversible',
+      uiAction: { type: 'diagram_action', op: 'clear' },
+      reply: 'Cleared the diagram board.',
+    };
+  }
+  if (/\b(convert\s+this\s+into\s+a\s+(?:proper\s+)?digital\s+diagram|straighten\s+(?:the\s+)?(?:shapes|drawing)|clean\s+up\s+(?:the\s+)?diagram)\b/.test(lower)) {
+    return {
+      matched: true,
+      complexityLevel: 0,
+      category: 'task_execution',
+      safetyLevel: 'reversible',
+      uiAction: { type: 'diagram_action', op: 'convert' },
+      reply: 'Converting recognized freehand strokes into clean digital shapes.',
+    };
+  }
+  if (/\bsave\s+(?:this\s+)?diagram\b/.test(lower)) {
+    return {
+      matched: true,
+      complexityLevel: 0,
+      category: 'task_execution',
+      safetyLevel: 'reversible',
+      uiAction: { type: 'diagram_action', op: 'save' },
+      reply: 'Exporting your diagram as SVG.',
+    };
+  }
+
+  // 7d. Local Object Finding
+  if (/\b(find\s+my\s+|where\s+did\s+i\s+put\s+my\s+|where\s+is\s+my\s+|identify\s+this|what\s+am\s+i\s+holding)\b/.test(lower)) {
+    return {
+      matched: true,
+      complexityLevel: 0,
+      category: 'camera_control',
+      safetyLevel: 'info',
+      uiAction: { type: 'find_object', query: text },
+      reply: 'Checking live local detections now.',
+    };
+  }
+
+  // 7e. YouTube / Media Voice Controls
+  if (/\b(pause\s+(?:the\s+)?video|resume\s+(?:the\s+)?video|play\s+(?:the\s+)?video)\b/.test(lower)) {
+    return {
+      matched: true,
+      complexityLevel: 0,
+      category: 'task_execution',
+      safetyLevel: 'reversible',
+      uiAction: { type: 'media_control', op: 'toggle_play' },
+      reply: 'Toggling playback.',
+    };
+  }
+  if (/\b(skip\s+forward|fast\s+forward|seek\s+forward)\b/.test(lower)) {
+    return {
+      matched: true,
+      complexityLevel: 0,
+      category: 'task_execution',
+      safetyLevel: 'reversible',
+      uiAction: { type: 'media_control', op: 'seek_forward' },
+      reply: 'Seeking forward.',
+    };
+  }
+  if (/\b(rewind|skip\s+back|go\s+back\s+10)\b/.test(lower)) {
+    return {
+      matched: true,
+      complexityLevel: 0,
+      category: 'task_execution',
+      safetyLevel: 'reversible',
+      uiAction: { type: 'media_control', op: 'seek_back' },
+      reply: 'Rewinding.',
     };
   }
 

@@ -1,8 +1,15 @@
 import dotenv from 'dotenv';
 import express from 'express';
 import fs from 'node:fs';
+import http from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import {
+  attachGeminiLiveWebSocketBridge,
+  GEMINI_LIVE_MODEL,
+  getGeminiLiveStatus,
+} from './src/services/geminiLiveBrain.ts';
+import { getQwenLocalStatus } from './src/services/qwenLocalService.ts';
 import {
   checkNeonHealth,
   createEphemeralNeonPool,
@@ -63,6 +70,7 @@ import {
   optionalAuth,
   type AuthRequest,
 } from './src/middleware/auth.ts';
+import { performanceTelemetry } from './src/services/multiBrain/performanceTelemetry.ts';
 import { validateChatRequest } from './src/services/chatHelpers.ts';
 import {
   clearScopeCredentials,
@@ -227,7 +235,23 @@ async function startServer() {
   });
 
   app.get('/api/health', (_req, res) => {
-    res.json({ ok: true, provider: 'openrouter' });
+    res.json({
+      ok: true,
+      primaryBrain: 'gemini-live',
+      primaryModel: GEMINI_LIVE_MODEL,
+      fallbackBrain: 'qwen-local',
+      geminiLive: getGeminiLiveStatus(),
+    });
+  });
+
+  app.get('/api/brain/status', async (_req, res) => {
+    const geminiLive = getGeminiLiveStatus();
+    const qwenLocal = await getQwenLocalStatus(800);
+    res.json({
+      ok: true,
+      primary: { id: 'gemini-live', ...geminiLive },
+      fallback: { id: 'qwen-local', ...qwenLocal },
+    });
   });
 
   // --- Provider & Voice Status (never returns secrets) ---
@@ -1764,6 +1788,10 @@ async function startServer() {
       typeof bodyObj?.language === 'string'
         ? String(bodyObj.language).trim()
         : undefined;
+    const rawVisualContext =
+      typeof bodyObj?.visualContext === 'string'
+        ? String(bodyObj.visualContext).trim().slice(0, 2400)
+        : undefined;
     const clientState = sanitizeClientState(bodyObj?.clientState);
 
     const result = await orchestrateJarvisTurn({
@@ -1775,6 +1803,7 @@ async function startServer() {
       currentEmotion: validated.value.currentEmotion,
       viaVoice: validated.value.viaVoice,
       language: rawLang,
+      visualContext: rawVisualContext,
       clientState,
       stream: false,
     });
@@ -1807,6 +1836,9 @@ async function startServer() {
       transparency: result.transparency,
       multiBrain: result.multiBrain,
       failoverNotice: result.failoverNotice ?? null,
+      thinkingLevel: result.thinkingLevel,
+      intentCategory: result.intentCategory,
+      timing: result.timing,
     });
   });
 
@@ -1845,6 +1877,10 @@ async function startServer() {
       typeof bodyObj?.language === 'string'
         ? String(bodyObj.language).trim()
         : undefined;
+    const rawVisualContext =
+      typeof bodyObj?.visualContext === 'string'
+        ? String(bodyObj.visualContext).trim().slice(0, 2400)
+        : undefined;
     const clientState = sanitizeClientState(bodyObj?.clientState);
 
     const result = await orchestrateJarvisTurn({
@@ -1856,6 +1892,7 @@ async function startServer() {
       currentEmotion: validated.value.currentEmotion,
       viaVoice: validated.value.viaVoice,
       language: rawLang,
+      visualContext: rawVisualContext,
       clientState,
       stream: true,
       signal: abortController.signal,
@@ -1893,6 +1930,9 @@ async function startServer() {
       transparency: result.transparency,
       multiBrain: result.multiBrain,
       failoverNotice: result.failoverNotice ?? null,
+      thinkingLevel: result.thinkingLevel,
+      intentCategory: result.intentCategory,
+      timing: result.timing,
     });
     res.end();
   });
@@ -2587,19 +2627,34 @@ async function startServer() {
   });
 
   // --- Autonomous AI System Registry & Central Neural Request Manager ---
-  app.get('/api/ai-system/status', optionalAuth, (req: AuthRequest, res) => {
+  app.get('/api/ai-system/status', optionalAuth, async (req: AuthRequest, res) => {
     const scopeKey = getScopeFromReq(req);
     const registry = getAiSystemRegistry(scopeKey);
     const osBridge = getOsBridgeStatus({ gmailConnected: false });
+    const geminiLive = getGeminiLiveStatus();
+    const qwenLocal = await getQwenLocalStatus(600);
     res.json({
       ok: true,
+      brainRouting: {
+        primary: GEMINI_LIVE_MODEL,
+        primaryProvider: 'gemini-live',
+        fallbackProvider: 'qwen-local',
+        geminiLive,
+        qwenLocal,
+      },
       registry,
       osBridge,
       neuralManager: neuralRequestManager.getSnapshot(),
       switchHistory: getSwitchHistory(25),
       reliability: getModelReliabilitySnapshot(),
       activeTasks: getActiveOrchestrationTasks(),
+      telemetry: performanceTelemetry.getSnapshot(),
     });
+  });
+
+  app.post('/api/ai-system/telemetry/clear', optionalAuth, (_req: AuthRequest, res) => {
+    performanceTelemetry.clear();
+    res.json({ ok: true, telemetry: performanceTelemetry.getSnapshot() });
   });
 
   app.post('/api/ai-system/reconfigure', optionalAuth, async (req: AuthRequest, res) => {
@@ -2916,6 +2971,22 @@ async function startServer() {
     },
   );
 
+  // Serve local MediaPipe Tasks Vision WASM assets matching the installed @mediapipe/tasks-vision version
+  const mediapipeWasmDir = path.resolve(__dirname, 'node_modules', '@mediapipe', 'tasks-vision', 'wasm');
+  if (fs.existsSync(mediapipeWasmDir)) {
+    app.use(
+      '/mediapipe/wasm',
+      express.static(mediapipeWasmDir, {
+        maxAge: '7d',
+        setHeaders: (res, filePath) => {
+          if (filePath.endsWith('.wasm')) {
+            res.setHeader('Content-Type', 'application/wasm');
+          }
+        },
+      }),
+    );
+  }
+
   // Unknown API routes return JSON 404
   app.use('/api', (_req, res) => {
     res.status(404).json({ code: 'NOT_FOUND', error: 'API route not found.' });
@@ -2940,8 +3011,13 @@ async function startServer() {
 
   startBackgroundHealthMonitor(() => ['local_workspace']);
 
-  app.listen(PORT, '0.0.0.0', () => {
-    console.log(`JARVIS server listening on http://localhost:${PORT} (OpenRouter-powered)`);
+  const httpServer = http.createServer(app);
+  attachGeminiLiveWebSocketBridge(httpServer);
+
+  httpServer.listen(PORT, '0.0.0.0', () => {
+    console.log(
+      `JARVIS server listening on http://localhost:${PORT} (Gemini Live primary: ${GEMINI_LIVE_MODEL} · Qwen local fallback · WS: /ws/gemini-live)`,
+    );
   });
 }
 

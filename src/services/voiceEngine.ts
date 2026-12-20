@@ -292,7 +292,7 @@ export function getEmotionalVoiceModulation(params: {
   baseVolume: number;
   enabled: boolean;
 }): EmotionalVoiceModulation {
-  const safeRate = Math.min(1.7, Math.max(0.7, params.baseRate || 1.15));
+  const safeRate = Math.min(1.7, Math.max(0.7, params.baseRate || 1.2));
   const safeVolume = Math.min(1.0, Math.max(0.0, params.baseVolume ?? 0.9));
   const sphereExpression = params.sphereExpression ?? params.jarvisResponseIntention;
   const preset = EMOTIONAL_VOICE_PRESETS[params.jarvisResponseIntention] ?? EMOTIONAL_VOICE_PRESETS.neutral;

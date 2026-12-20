@@ -2,14 +2,17 @@ import React, { useEffect, useState } from 'react';
 import {
   Camera,
   CameraOff,
+  CheckCircle2,
   Eye,
   RefreshCw,
   ShieldAlert,
   ShieldCheck,
   Trash2,
+  XCircle,
 } from 'lucide-react';
+import { SUPPORTED_24_GESTURES } from '../../services/vision/HandGestureService';
 import { visionOrchestrator, type VisionState } from '../../services/vision/VisionOrchestrator';
-import type { ProcessingQuality, ResolutionPreset, VisionModuleKey } from '../../types/vision';
+import type { HandGestureName, ProcessingQuality, ResolutionPreset, VisionModuleKey } from '../../types/vision';
 import { CameraPreview } from '../CameraPreview';
 
 const MODULE_META: Array<{ key: VisionModuleKey; label: string; description: string; note?: string }> = [
@@ -98,9 +101,119 @@ export const VisionSettingsSection: React.FC = () => {
   const { camera, modules } = settings;
   const telemetry = snapshot.telemetry;
 
+  const [webglSupport] = useState<'ready' | 'unavailable'>(() => {
+    try {
+      const c = document.createElement('canvas');
+      return c.getContext('webgl2') || c.getContext('webgl') ? 'ready' : 'unavailable';
+    } catch {
+      return 'unavailable';
+    }
+  });
+
+  const connectionRows: Array<{
+    name: string;
+    connected: boolean;
+    statusLabel: string;
+    detail: string;
+  }> = [
+    {
+      name: 'Camera',
+      connected: state.status === 'active',
+      statusLabel:
+        state.status === 'active'
+          ? 'Connected'
+          : state.status === 'requesting'
+            ? 'Requesting…'
+            : state.status === 'error'
+              ? 'Error'
+              : 'Standby (Off)',
+      detail:
+        state.status === 'active'
+          ? `${telemetry.resolutionActual} · Permission ${state.permissionState}`
+          : state.error || `${devices.length} device(s) detected · Starts on command or button`,
+    },
+    {
+      name: 'Hand tracking (MediaPipe)',
+      connected: state.status === 'active' && modules.handTracking && !telemetry.moduleErrors.handTracking,
+      statusLabel: telemetry.moduleErrors.handTracking
+        ? 'Error'
+        : state.status === 'active' && modules.handTracking
+          ? `Active (${telemetry.handFps} FPS)`
+          : modules.handTracking
+            ? 'Ready (waiting for camera)'
+            : 'Disabled',
+      detail:
+        telemetry.moduleErrors.handTracking ||
+        `WASM: ${telemetry.wasmSource === 'local' ? 'Local 1.5.0' : telemetry.wasmSource === 'cdn' ? 'CDN 1.5.0' : 'Loads on start'} · Delegate: ${telemetry.delegateUsed}`,
+    },
+    {
+      name: 'Hologram renderer (WebGL)',
+      connected: webglSupport === 'ready',
+      statusLabel: webglSupport === 'ready' ? 'Ready' : 'Unavailable',
+      detail:
+        webglSupport === 'ready'
+          ? 'Three.js WebGL context available on this browser.'
+          : 'WebGL is disabled or unsupported in this environment.',
+    },
+    {
+      name: 'Browser control',
+      connected: settings.youtubeGesturesEnabled,
+      statusLabel: settings.youtubeGesturesEnabled ? 'In-page media only' : 'Disabled',
+      detail: 'Browser sandbox permits controlling in-page audio/video elements only. Separate YouTube tabs require a companion extension/bridge.',
+    },
+    {
+      name: 'Windows desktop bridge',
+      connected: false,
+      statusLabel: 'Not connected',
+      detail: 'No native Windows companion process is running in this browser session. External Windows app switching and OS actions are honestly unavailable until installed.',
+    },
+  ];
+
+  const toggleGestureEnabled = (gesture: HandGestureName) => {
+    const disabled = settings.disabledGestures ?? [];
+    const next = disabled.includes(gesture)
+      ? disabled.filter((g) => g !== gesture)
+      : [...disabled, gesture];
+    visionOrchestrator.updateSettings({ disabledGestures: next });
+  };
+
   return (
     <div className="space-y-6">
       <CameraPreview />
+
+      {/* Live Connection Status Matrix */}
+      <div className="rounded-2xl border border-white/[0.07] bg-[#0B0B0F] p-5 space-y-3">
+        <div>
+          <h3 className="text-[14px] font-medium text-[#F2F2F5]">Connection status</h3>
+          <p className="mt-0.5 text-[12px] text-[#8B8B96]">
+            Real-time status for local hardware, vision engines, and external control bridges.
+          </p>
+        </div>
+        <div className="divide-y divide-white/[0.06] border-t border-white/[0.06]">
+          {connectionRows.map((row) => (
+            <div key={row.name} className="flex flex-col gap-1 py-2.5 sm:flex-row sm:items-center sm:justify-between">
+              <div className="min-w-0">
+                <div className="flex items-center gap-2 text-[13px] font-medium text-[#F2F2F5]">
+                  {row.connected ? (
+                    <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-emerald-400" />
+                  ) : (
+                    <XCircle className="h-3.5 w-3.5 shrink-0 text-[#6E6E7A]" />
+                  )}
+                  <span>{row.name}</span>
+                </div>
+                <p className="pl-5 text-[11px] text-[#8B8B96]">{row.detail}</p>
+              </div>
+              <span
+                className={`pl-5 sm:pl-0 shrink-0 text-[11px] font-medium ${
+                  row.connected ? 'text-emerald-300' : 'text-[#8B8B96]'
+                }`}
+              >
+                {row.statusLabel}
+              </span>
+            </div>
+          ))}
+        </div>
+      </div>
 
       {/* Runtime Telemetry & Privacy Guardrails */}
       <div className="rounded-2xl border border-white/[0.07] bg-[#0B0B0F] p-5">
@@ -135,9 +248,9 @@ export const VisionSettingsSection: React.FC = () => {
 
         <div className="mt-4 grid grid-cols-2 gap-3 sm:grid-cols-4 border-t border-white/[0.06] pt-4 text-[12px]">
           <div className="rounded-xl border border-white/[0.05] bg-[#07070B] p-3">
-            <div className="text-[11px] text-[#6E6E7A]">Local loop FPS</div>
+            <div className="text-[11px] text-[#6E6E7A]">Loop / Hand FPS</div>
             <div className="mt-1 font-mono text-[15px] font-medium text-[#F2F2F5] tabular-nums">
-              {telemetry.fps}
+              {telemetry.fps} / {telemetry.handFps}
             </div>
           </div>
           <div className="rounded-xl border border-white/[0.05] bg-[#07070B] p-3">
@@ -147,9 +260,9 @@ export const VisionSettingsSection: React.FC = () => {
             </div>
           </div>
           <div className="rounded-xl border border-white/[0.05] bg-[#07070B] p-3">
-            <div className="text-[11px] text-[#6E6E7A]">Frames processed</div>
-            <div className="mt-1 font-mono text-[15px] font-medium text-[#F2F2F5] tabular-nums">
-              {telemetry.framesProcessed}
+            <div className="text-[11px] text-[#6E6E7A]">Lighting / Frames</div>
+            <div className="mt-1 font-mono text-[13px] font-medium text-[#F2F2F5] tabular-nums">
+              {telemetry.avgLuminance > 0 ? `L${telemetry.avgLuminance}` : '—'} · {telemetry.framesProcessed}
             </div>
           </div>
           <div className="rounded-xl border border-white/[0.05] bg-[#07070B] p-3">
@@ -159,6 +272,12 @@ export const VisionSettingsSection: React.FC = () => {
             </div>
           </div>
         </div>
+
+        {telemetry.lightingWarning && (
+          <div className="mt-3 rounded-xl border border-amber-500/25 bg-amber-500/10 px-3 py-2 text-[12px] text-amber-200">
+            {telemetry.lightingWarning}
+          </div>
+        )}
 
         {Object.keys(telemetry.moduleErrors).length > 0 && (
           <div className="mt-3 rounded-xl border border-amber-500/25 bg-amber-500/10 p-3 text-[12px] text-amber-200 space-y-1">
@@ -453,6 +572,195 @@ export const VisionSettingsSection: React.FC = () => {
               </div>
             );
           })}
+        </div>
+      </div>
+
+      {/* Spatial Intelligence & Interactive AR Controls */}
+      <div className="rounded-2xl border border-white/[0.07] bg-[#0B0B0F] p-5 space-y-5">
+        <div>
+          <h3 className="text-[14px] font-medium text-[#F2F2F5]">Spatial Intelligence &amp; AR Controls</h3>
+          <p className="mt-0.5 text-[12px] text-[#8B8B96]">
+            Tune hand-gesture tracking sensitivity, cooldowns, 3D hologram interaction, air drawing, and honest external control boundaries.
+          </p>
+        </div>
+
+        <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+          <label className="block text-[12px]">
+            <div className="flex justify-between">
+              <span className="text-[#A1A1AA]">Gesture sensitivity</span>
+              <span className="font-mono text-[#F2F2F5]">{settings.gestureSensitivity.toFixed(2)}×</span>
+            </div>
+            <input
+              type="range"
+              min={0.5}
+              max={1.5}
+              step={0.05}
+              value={settings.gestureSensitivity}
+              onChange={(e) =>
+                visionOrchestrator.updateSettings({ gestureSensitivity: parseFloat(e.target.value) })
+              }
+              className="mt-2.5 w-full"
+            />
+          </label>
+          <label className="block text-[12px]">
+            <div className="flex justify-between">
+              <span className="text-[#A1A1AA]">Gesture cooldown</span>
+              <span className="font-mono text-[#F2F2F5]">{settings.gestureCooldownMs} ms</span>
+            </div>
+            <input
+              type="range"
+              min={200}
+              max={1500}
+              step={20}
+              value={settings.gestureCooldownMs}
+              onChange={(e) =>
+                visionOrchestrator.updateSettings({ gestureCooldownMs: parseInt(e.target.value, 10) })
+              }
+              className="mt-2.5 w-full"
+            />
+          </label>
+          <label className="block text-[12px]">
+            <span className="text-[#A1A1AA]">Performance mode</span>
+            <select
+              value={settings.performanceMode}
+              onChange={(e) =>
+                visionOrchestrator.updateSettings({
+                  performanceMode: e.target.value as 'auto' | 'balanced' | 'performance',
+                })
+              }
+              className="mt-1.5 w-full rounded-lg border border-white/[0.1] bg-[#14141B] px-3 py-2 text-[#F2F2F5]"
+            >
+              <option value="auto">Auto (follows quality preset)</option>
+              <option value="balanced">Balanced</option>
+              <option value="performance">Performance (lower latency/load)</option>
+            </select>
+          </label>
+        </div>
+
+        <div className="divide-y divide-white/[0.06] border-t border-white/[0.06]">
+          {[
+            {
+              key: 'hologramControlsEnabled' as const,
+              label: 'Hand control for 3D holograms',
+              desc: 'Pinch-drag to rotate, two-hand pinch/spread to scale, open palm to pause.',
+            },
+            {
+              key: 'airDrawingEnabled' as const,
+              label: 'Index-finger air drawing',
+              desc: 'Allows drawing live on the Air Diagram Board when the camera and board are both open.',
+            },
+            {
+              key: 'youtubeGesturesEnabled' as const,
+              label: 'In-app YouTube / media gestures',
+              desc: 'Open palm play/pause, swipe L/R seek ±10s, thumbs up/down volume (in-page media only).',
+            },
+            {
+              key: 'globalGestureControlEnabled' as const,
+              label: 'Global Windows gesture bridge (master switch)',
+              desc: 'Off by default. Controlling external Windows apps requires the native JARVIS Windows companion bridge.',
+            },
+          ].map((item) => {
+            const enabled = settings[item.key];
+            return (
+              <div key={item.key} className="flex items-center justify-between gap-4 py-3">
+                <div className="min-w-0">
+                  <div className="text-[13px] font-medium text-[#F2F2F5]">{item.label}</div>
+                  <p className="mt-0.5 text-[12px] text-[#8B8B96]">{item.desc}</p>
+                </div>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={enabled}
+                  aria-label={`Toggle ${item.label}`}
+                  onClick={() => visionOrchestrator.updateSettings({ [item.key]: !enabled })}
+                  className={`relative h-5 w-9 shrink-0 rounded-full transition-colors ${
+                    enabled ? 'bg-[#7C3AED]' : 'bg-white/[0.12]'
+                  }`}
+                >
+                  <span
+                    className={`absolute top-0.5 left-0.5 h-4 w-4 rounded-full bg-[#F2F2F5] transition-transform ${
+                      enabled ? 'translate-x-4' : 'translate-x-0'
+                    }`}
+                  />
+                </button>
+              </div>
+            );
+          })}
+        </div>
+
+        {/* Calibration & Per-Gesture Controls (24 Gestures) */}
+        <div className="space-y-4 border-t border-white/[0.06] pt-4">
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+            <label className="block text-[12px]">
+              <div className="flex justify-between">
+                <span className="text-[#A1A1AA]">Gesture confidence threshold</span>
+                <span className="font-mono text-[#F2F2F5]">
+                  {Math.round((settings.gestureConfidenceMin ?? 0.7) * 100)}%
+                </span>
+              </div>
+              <input
+                type="range"
+                min={0.5}
+                max={0.95}
+                step={0.05}
+                value={settings.gestureConfidenceMin ?? 0.7}
+                onChange={(e) =>
+                  visionOrchestrator.updateSettings({ gestureConfidenceMin: parseFloat(e.target.value) })
+                }
+                className="mt-2 w-full"
+              />
+            </label>
+            <label className="block text-[12px]">
+              <div className="flex justify-between">
+                <span className="text-[#A1A1AA]">Hand-size calibration scale</span>
+                <span className="font-mono text-[#F2F2F5]">
+                  {(settings.gestureCalibrationScale ?? 1).toFixed(2)}×
+                </span>
+              </div>
+              <input
+                type="range"
+                min={0.7}
+                max={1.4}
+                step={0.05}
+                value={settings.gestureCalibrationScale ?? 1}
+                onChange={(e) =>
+                  visionOrchestrator.updateSettings({ gestureCalibrationScale: parseFloat(e.target.value) })
+                }
+                className="mt-2 w-full"
+              />
+            </label>
+          </div>
+          <div>
+            <div className="flex items-center justify-between text-[12px] mb-2">
+              <span className="text-[#A1A1AA]">
+                24 Supported gestures (click to enable/disable)
+              </span>
+              {snapshot.latestGesture && (
+                <span className="font-mono text-[11px] text-[#C4B5FD]">
+                  Last: {snapshot.latestGesture.gesture} ({Math.round(snapshot.latestGesture.confidence * 100)}%)
+                </span>
+              )}
+            </div>
+            <div className="flex flex-wrap gap-1.5">
+              {SUPPORTED_24_GESTURES.map((g) => {
+                const isDisabled = (settings.disabledGestures ?? []).includes(g);
+                return (
+                  <button
+                    key={g}
+                    type="button"
+                    onClick={() => toggleGestureEnabled(g)}
+                    className={`rounded-md border px-2 py-1 text-[11px] transition-colors ${
+                      isDisabled
+                        ? 'border-white/[0.06] bg-transparent text-[#5C5C66] line-through'
+                        : 'border-[#7C3AED]/40 bg-[#141422] text-[#E9D5FF] hover:border-[#7C3AED]'
+                    }`}
+                  >
+                    {g}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
         </div>
       </div>
 

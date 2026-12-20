@@ -174,6 +174,22 @@ export const ChatInterface: React.FC<ChatInterfaceProps> = ({
                         <span>Voice{msg.language ? ` (${msg.language})` : ''}</span>
                       </>
                     )}
+                    {msg.source === 'gemini-live' && (
+                      <>
+                        <span aria-hidden="true">·</span>
+                        <span title={msg.modelLabel ? `Model: ${msg.modelLabel}` : undefined}>
+                          Gemini Live
+                        </span>
+                      </>
+                    )}
+                    {msg.source === 'qwen-local' && (
+                      <>
+                        <span aria-hidden="true">·</span>
+                        <span title={msg.modelLabel ? `Model: ${msg.modelLabel}` : undefined}>
+                          Qwen Local{msg.usedFallback ? ' (fallback)' : ' (offline)'}
+                        </span>
+                      </>
+                    )}
                     {msg.source === 'openrouter' && (
                       <>
                         <span aria-hidden="true">·</span>

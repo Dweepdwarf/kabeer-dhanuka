@@ -11,7 +11,12 @@ import type {
   QualityReview,
   TransparencyBlock,
 } from '../types/jarvis';
-import type { BrainId } from '../types/multiBrain';
+import type {
+  AdaptiveThinkingLevel,
+  BrainId,
+  LocalIntentCategory,
+  PipelineTimingMetrics,
+} from '../types/multiBrain';
 
 /**
  * Architectural integration contracts.
@@ -28,6 +33,8 @@ export interface AssistantModelRequest {
   history: Array<{ role: 'user' | 'assistant'; content: string }>;
   currentEmotion?: EmotionKey;
   viaVoice?: boolean;
+  language?: string;
+  visualContext?: string;
   clientState?: ClientSituationalState;
   signal?: AbortSignal;
 }
@@ -46,7 +53,7 @@ export interface AssistantModelResponse {
   text: string;
   suggestedEmotion: EmotionKey;
   emotionAnalysis?: EmotionAnalysis;
-  source: 'simulation' | 'openrouter' | 'local';
+  source: 'simulation' | 'openrouter' | 'local' | 'gemini-live' | 'qwen-local';
   model?: string;
   task?: string;
   agent?: string;
@@ -61,6 +68,9 @@ export interface AssistantModelResponse {
   transparency?: TransparencyBlock;
   multiBrain?: MultiBrainResponseMeta;
   failoverNotice?: string | null;
+  thinkingLevel?: AdaptiveThinkingLevel;
+  intentCategory?: LocalIntentCategory;
+  timing?: PipelineTimingMetrics;
 }
 
 export interface IAssistantModelService {
