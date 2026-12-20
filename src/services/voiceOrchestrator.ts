@@ -20,6 +20,7 @@ import type {
 } from './contracts';
 import { optionalAuthHeaders } from '../lib/firebase';
 import { microphoneService } from './microphoneService';
+import { LocalSpeechRecognitionService } from './localSpeechRecognition';
 import {
   computeNextStateOnConversationEnd,
   detectSleepCommand,
@@ -135,6 +136,7 @@ export class BrowserSpeechRecognitionService implements ISpeechRecognitionServic
 
     rec.onerror = (ev) => {
       if (ev.error === 'no-speech' || ev.error === 'aborted') return;
+      this.active = false;
       options?.onError?.(ev.error ?? 'Speech recognition error');
     };
 
@@ -240,6 +242,7 @@ export class BrowserSpeechRecognitionService implements ISpeechRecognitionServic
 export class BrowserSpeechSynthesisService implements ISpeechSynthesisService {
   private amplitudeTimer: number | null = null;
   private activeUtterance: SpeechSynthesisUtterance | null = null;
+  private finishActive: (() => void) | null = null;
 
   isSupported(): boolean {
     return typeof window !== 'undefined' && 'speechSynthesis' in window;
@@ -297,9 +300,11 @@ export class BrowserSpeechSynthesisService implements ISpeechSynthesisService {
         options?.onAmplitude?.(0);
         if (this.activeUtterance === utterance) {
           this.activeUtterance = null;
+          this.finishActive = null;
         }
         resolve();
       };
+      this.finishActive = finish;
 
       utterance.onstart = () => {
         options?.onStart?.();
@@ -325,6 +330,8 @@ export class BrowserSpeechSynthesisService implements ISpeechSynthesisService {
   }
 
   cancel(): void {
+    this.finishActive?.();
+    this.finishActive = null;
     if (this.amplitudeTimer !== null) {
       window.clearInterval(this.amplitudeTimer);
       this.amplitudeTimer = null;
@@ -476,7 +483,85 @@ function createSubtleReflectionImpulse(ctx: AudioContext, durationSec = 0.085): 
  * When rawBypass is true or effects.enabled is false, routes raw neural output
  * directly to gain + analyser.
  */
+interface NativeSpeechOptions {
+  provider?: 'python-piper' | 'native';
+  profileId?: string;
+  style?: SpeakingStyleId;
+  emotion?: EmotionKey;
+  userEmotion?: EmotionKey;
+  emotionalDeliveryEnabled?: boolean;
+  language?: NativeLanguagePref;
+  hinglishSwitching?: boolean;
+  speed?: number;
+  pitchSemitones?: number;
+  expressiveness?: number;
+  intensity?: number;
+  volume?: number;
+  effects?: VoiceEffectsSettings;
+  onStart?: (meta: NativePlaybackMeta) => void;
+  onAmplitude?: (level: number) => void;
+}
+
+function nativeSpeechPayload(text: string, options: NativeSpeechOptions) {
+  return {
+    text: text.trim().slice(0, 2400),
+    provider: options.provider ?? 'python-piper',
+    profileId: options.profileId,
+    style: options.style,
+    emotion: options.emotion,
+    userEmotion: options.userEmotion,
+    emotionalDeliveryEnabled: options.emotionalDeliveryEnabled,
+    language: options.language ?? 'auto',
+    hinglishSwitching: options.hinglishSwitching !== false,
+    speed: options.speed,
+    expressiveness: options.expressiveness,
+    intensity: options.intensity,
+  };
+}
+
+async function requestNativeSpeech(payload: ReturnType<typeof nativeSpeechPayload>, signal?: AbortSignal) {
+  const headers = await safeOptionalHeaders();
+  return fetch('/api/voice/tts', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...headers },
+    body: JSON.stringify(payload),
+    signal,
+  });
+}
+
 export class NativeJarvisTtsPlayer {
+  private prepared = new Map<string, Promise<Response | null>>();
+  private nextSentence: { key: string; response: Promise<Response | null> } | null = null;
+
+  prepareSentence(text: string, options: NativeSpeechOptions): void {
+    const payload = nativeSpeechPayload(text, options);
+    const key = JSON.stringify(payload);
+    if (this.nextSentence?.key === key) return;
+    const response = requestNativeSpeech(payload).then((res) => res.ok ? res : null).catch(() => null);
+    this.nextSentence = { key, response };
+  }
+
+  clearSentence(): void { this.nextSentence = null; }
+
+  prepareWakeReply(options: NativeSpeechOptions): void {
+    let previous: Promise<unknown> = Promise.resolve();
+    for (const text of ['Yes?', 'Going back to standby.', 'Goodbye.']) {
+      const payload = nativeSpeechPayload(text, options);
+      const key = JSON.stringify(payload);
+      if (this.prepared.has(key)) continue;
+      if (this.prepared.size >= 12) this.prepared.clear();
+      const response = previous.then(() => requestNativeSpeech(payload))
+        .then((res) => res.ok ? res : null).catch(() => null);
+      previous = response;
+      this.prepared.set(key, response);
+      void response.then((res) => { if (!res) this.prepared.delete(key); });
+    }
+  }
+
+  primePlayback(): void {
+    const ctx = this.ensureContext();
+    if (ctx?.state === 'suspended') void ctx.resume().catch(() => {});
+  }
   private ctx: AudioContext | null = null;
   private source: AudioBufferSourceNode | null = null;
   private gainNode: GainNode | null = null;
@@ -645,24 +730,7 @@ export class NativeJarvisTtsPlayer {
 
   async speak(
     text: string,
-    options: {
-      provider?: 'python-piper' | 'native';
-      profileId?: string;
-      style?: SpeakingStyleId;
-      emotion?: EmotionKey;
-      userEmotion?: EmotionKey;
-      emotionalDeliveryEnabled?: boolean;
-      language?: NativeLanguagePref;
-      hinglishSwitching?: boolean;
-      speed?: number;
-      pitchSemitones?: number;
-      expressiveness?: number;
-      intensity?: number;
-      volume?: number;
-      effects?: VoiceEffectsSettings;
-      onStart?: (meta: NativePlaybackMeta) => void;
-      onAmplitude?: (level: number) => void;
-    } = {},
+    options: NativeSpeechOptions = {},
   ): Promise<{ ok: boolean; error?: string; meta?: NativePlaybackMeta }> {
     this.cancel();
     const myGen = ++this.generation;
@@ -673,26 +741,14 @@ export class NativeJarvisTtsPlayer {
     this.abortController = controller;
 
     try {
-      const authHeaders = await safeOptionalHeaders();
-      const response = await fetch('/api/voice/tts', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', ...authHeaders },
-        body: JSON.stringify({
-          text: clean.slice(0, 2400),
-          provider: options.provider ?? 'python-piper',
-          profileId: options.profileId,
-          style: options.style,
-          emotion: options.emotion,
-          userEmotion: options.userEmotion,
-          emotionalDeliveryEnabled: options.emotionalDeliveryEnabled,
-          language: options.language ?? 'auto',
-          hinglishSwitching: options.hinglishSwitching !== false,
-          speed: options.speed,
-          expressiveness: options.expressiveness,
-          intensity: options.intensity,
-        }),
-        signal: controller.signal,
-      });
+      const payload = nativeSpeechPayload(clean, options);
+      const key = JSON.stringify(payload);
+      const next = this.nextSentence?.key === key ? this.nextSentence : null;
+      if (next) this.nextSentence = null;
+      const pending = next?.response ?? this.prepared.get(key);
+      const prepared = pending ? await pending : null;
+      if (myGen !== this.generation) return { ok: false, error: 'Cancelled.' };
+      const response = prepared ? prepared.clone() : await requestNativeSpeech(payload, controller.signal);
 
       if (!response.ok) {
         const errPayload = (await response.json().catch(() => ({}))) as { error?: string };
@@ -863,10 +919,13 @@ export class NativeJarvisTtsPlayer {
  * local in the browser speech recognizer and is never sent to any AI API.
  */
 export class VoiceOrchestrator {
-  private stt = new BrowserSpeechRecognitionService();
+  private stt: ISpeechRecognitionService = new BrowserSpeechRecognitionService();
+  private localStt = new LocalSpeechRecognitionService();
   private tts = new BrowserSpeechSynthesisService();
   private nativePlayer = new NativeJarvisTtsPlayer();
   private nativeTtsReady = false;
+  private nativeFailureUntil = 0;
+  private resolvedLocalProvider: 'native' | 'python-piper' | null = null;
   private vad = new VadDetector();
   private config: VoiceOrchestratorConfig | null = null;
   private callbacks: VoiceOrchestratorCallbacks | null = null;
@@ -884,9 +943,12 @@ export class VoiceOrchestrator {
   private turnInFlight = false;
   private lastUtteranceText = '';
   private lastUtteranceAtMs = 0;
+  private speechStartAt: number | undefined;
+  private wakeDetectedAt: number | undefined;
   private speechQueue: string[] = [];
   private speechQueueDraining = false;
   private speechBuffer = '';
+  private receivedStreamingSpeech = false;
   private streamingSpeechLang = 'en-GB';
   private streamingSpeechEmotion: EmotionKey = 'neutral';
   private streamGen = 0;
@@ -947,6 +1009,10 @@ export class VoiceOrchestrator {
 
   updateConfig(patch: Partial<VoiceOrchestratorConfig>) {
     if (!this.config) return;
+    if (patch.voiceOutputProvider !== undefined && patch.voiceOutputProvider !== this.config.voiceOutputProvider) {
+      this.nativeFailureUntil = 0;
+      this.resolvedLocalProvider = null;
+    }
     this.config = { ...this.config, ...patch };
     this.vad.updateConfig({ sensitivity: this.config.listeningSensitivity });
     microphoneService.setSensitivity(this.config.listeningSensitivity);
@@ -1102,26 +1168,34 @@ export class VoiceOrchestrator {
     }
 
     this.config = { ...config };
+    if (config.voiceEnabled && config.autoResponsePlayback) this.nativePlayer.primePlayback();
     this.active = true;
     this.touchActivity();
     this.vad.reset();
     this.vad.updateConfig({ sensitivity: config.listeningSensitivity });
 
-    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
-      this.setStatus('offline', 'Offline · Waiting for network connection');
-      callbacks.onError('You appear to be offline. Reconnect to use voice chat.', 'NETWORK_ERROR');
-      this.active = false;
-      callbacks.onSessionStopped();
-      return;
-    }
-
     this.setStatus('connecting', 'Requesting microphone access…');
+    this.nativeFailureUntil = 0;
+    this.resolvedLocalProvider = null;
 
-    const statusInfo = await fetchVoiceStatus();
-    if (!this.active) return;
-    this.nativeTtsReady = Boolean(
-      statusInfo?.pythonTtsReady || statusInfo?.nativeTtsReady || statusInfo?.nativeTtsInstalled,
-    );
+    // Voice readiness must not delay microphone startup.
+    void fetchVoiceStatus().then((statusInfo) => {
+      if (!this.active || !statusInfo) return;
+      const preferred = this.config?.voiceOutputProvider;
+      const nativeReady = Boolean(statusInfo.nativeTtsReady || statusInfo.nativeTtsInstalled);
+      const piperReady = Boolean(statusInfo.pythonTtsReady);
+      this.resolvedLocalProvider = preferred === 'browser' ? null
+        : preferred === 'python-piper' && piperReady ? 'python-piper'
+        : nativeReady ? 'native'
+        : piperReady ? 'python-piper' : null;
+      this.nativeTtsReady = this.resolvedLocalProvider !== null;
+      if (this.resolvedLocalProvider && this.config?.voiceEnabled && this.config.autoResponsePlayback) {
+        this.nativePlayer.prepareWakeReply(this.nativeSpeechOptions());
+      }
+      if (!this.nativeTtsReady && this.config?.voiceOutputProvider !== 'browser') {
+        this.nativeFailureUntil = Date.now() + 30_000;
+      }
+    });
 
     await this.startBrowserVoicePipeline(enterWakeStandby);
   }
@@ -1131,6 +1205,14 @@ export class VoiceOrchestrator {
     const callbacks = this.callbacks;
     if (!config || !callbacks) return;
 
+    let localInstalled = false;
+    try {
+      const status = await fetch('/api/voice/stt/status');
+      if (status.ok) localInstalled = Boolean((await status.json()).installed);
+    } catch { /* Browser recognition remains available as a fallback. */ }
+    if (!this.active) return;
+    this.stt.stop();
+    this.stt = localInstalled ? this.localStt : new BrowserSpeechRecognitionService();
     if (!this.stt.isSupported()) {
       const msg =
         'Speech recognition is unavailable in this browser. Try Chrome or Edge, or use text chat.';
@@ -1145,8 +1227,13 @@ export class VoiceOrchestrator {
     const micResult = await microphoneService.start({
       deviceId: config.selectedMicId || undefined,
       sensitivity: config.listeningSensitivity,
-      capturePcm16k: false,
+      capturePcm16k: localInstalled,
       callbacks: {
+        onPcm16kChunk: (pcm, rms) => {
+          if (this.active && !this.speakingGuard && this.status !== 'thinking') {
+            this.localStt.push(pcm, rms);
+          }
+        },
         onLevel: (lvl, rms) => {
           if (!this.active) return;
           if (this.status === 'listening' || this.status === 'standby-wake') {
@@ -1155,6 +1242,7 @@ export class VoiceOrchestrator {
           const ev = this.vad.process(rms, Date.now(), {
             assistantSpeaking: this.speakingGuard,
           });
+          if (ev === 'speech-start') this.speechStartAt = Date.now();
           if (ev === 'barge-in' && this.config?.speechInterruptionEnabled) {
             this.interruptPlayback();
           }
@@ -1180,6 +1268,25 @@ export class VoiceOrchestrator {
     this.bindVisibilityListener();
     this.startInactivityMonitor();
 
+    if (localInstalled) {
+      void fetch('/api/voice/stt/warmup', { method: 'POST' }).then((res) => {
+        if (!res.ok) throw new Error('Local speech recognition could not start.');
+      }).catch(() => {
+        if (!this.active || this.stt !== this.localStt) return;
+        const browser = new BrowserSpeechRecognitionService();
+        if (!browser.isSupported()) {
+          callbacks.onError('Local speech recognition could not start.', 'STT_ERROR');
+          this.stop();
+          return;
+        }
+        this.localStt.stop();
+        this.stt = browser;
+        callbacks.onError('Local recognition unavailable. Using browser speech recognition.', 'STT_FALLBACK');
+        if (this.wakeStandbyActive) this.returnToWakeStandby();
+        else if (this.conversationActive) this.captureBrowserCommand();
+      });
+    }
+
     if (enterWakeStandby) {
       this.returnToWakeStandby();
     } else {
@@ -1201,7 +1308,9 @@ export class VoiceOrchestrator {
     this.tts.cancel();
     this.nativePlayer.cancel();
 
-    const lang = this.config.preferredLanguage === 'auto' ? 'en-IN' : this.config.preferredLanguage;
+    const lang = this.config.preferredLanguage === 'auto'
+      ? this.stt === this.localStt ? 'auto' : 'en-IN'
+      : this.config.preferredLanguage;
     const isHidden = typeof document !== 'undefined' && document.hidden;
     const defaultCaption = isHidden
       ? 'Wake-word standby · Tab hidden (browser may pause listening)'
@@ -1212,6 +1321,7 @@ export class VoiceOrchestrator {
       'jarvis',
       (trailingCommand) => {
         if (!this.active || !this.config || !this.config.masterMicEnabled) return;
+        this.wakeDetectedAt = Date.now();
         this.touchActivity();
         this.setWakeStandbyActive(false);
         this.setConversationActive(true);
@@ -1245,9 +1355,33 @@ export class VoiceOrchestrator {
       },
       {
         lang,
-        onError: (err) => this.callbacks?.onError(err, 'STT_ERROR'),
+        onError: (err) => {
+          this.callbacks?.onError(err, 'STT_ERROR');
+          if (this.stt !== this.localStt) this.stop();
+        },
       },
     );
+  }
+
+  private nativeSpeechOptions(emotion?: EmotionKey, volume?: number, onAmplitude?: (level: number) => void): NativeSpeechOptions {
+    const config = this.config;
+    if (!config) return {};
+    return {
+      provider: this.resolvedLocalProvider ?? (config.voiceOutputProvider === 'native' ? 'native' : 'python-piper'),
+      profileId: config.nativeVoiceProfileId,
+      style: config.defaultSpeakingStyle,
+      emotion: config.emotionalVoiceDelivery ? emotion : 'neutral',
+      emotionalDeliveryEnabled: config.emotionalVoiceDelivery,
+      language: config.preferredLanguage,
+      hinglishSwitching: config.hinglishSwitching !== false,
+      speed: config.speechPace,
+      pitchSemitones: config.voicePitchSemitones,
+      expressiveness: config.voiceExpressiveness,
+      intensity: config.voiceIntensity,
+      volume,
+      effects: config.voiceEffects,
+      onAmplitude,
+    };
   }
 
   private async speakWithPreferredEngine(
@@ -1259,6 +1393,7 @@ export class VoiceOrchestrator {
       lang: string;
       emotion?: EmotionKey;
       onAmplitude?: (level: number) => void;
+      onStart?: () => void;
     },
   ): Promise<'native' | 'browser' | 'skipped'> {
     const config = this.config;
@@ -1266,35 +1401,28 @@ export class VoiceOrchestrator {
       return 'skipped';
     }
 
-    const useNative = Boolean(config) && config!.voiceOutputProvider !== 'browser';
+    const useNative = Boolean(config) && config!.voiceOutputProvider !== 'browser' && Date.now() >= this.nativeFailureUntil;
     if (useNative && config) {
+      const generation = this.streamGen;
       markVoiceTtsRequest('native');
       const result = await this.nativePlayer.speak(text, {
-        provider: config.voiceOutputProvider === 'native' ? 'native' : 'python-piper',
-        profileId: config.nativeVoiceProfileId,
-        style: config.defaultSpeakingStyle,
-        emotion: config.emotionalVoiceDelivery ? options.emotion : 'neutral',
-        emotionalDeliveryEnabled: config.emotionalVoiceDelivery,
-        language: config.preferredLanguage,
-        hinglishSwitching: config.hinglishSwitching !== false,
-        speed: config.speechPace,
-        pitchSemitones: config.voicePitchSemitones,
-        expressiveness: config.voiceExpressiveness,
-        intensity: config.voiceIntensity,
-        volume: options.volume,
-        effects: config.voiceEffects,
-        onAmplitude: options.onAmplitude,
+        ...this.nativeSpeechOptions(options.emotion, options.volume, options.onAmplitude),
+        onStart: options.onStart,
       });
       if (result.ok) {
         return 'native';
       }
-      if (!this.active) return 'native';
-      this.callbacks?.onError(
-        result.error ??
-          'Local JARVIS voice model is unavailable. Install it in Settings → Voice Studio or switch output to Browser TTS.',
-        'NATIVE_TTS_UNAVAILABLE',
-      );
-      return 'skipped';
+      if (!this.active || generation !== this.streamGen || result.error === 'Cancelled.' || result.error === 'Superseded.') return 'skipped';
+      this.nativeFailureUntil = Date.now() + 30_000;
+      if (this.tts.isSupported()) {
+        this.setStatus('speaking', 'Using browser voice · Local voice unavailable');
+      } else {
+        this.callbacks?.onError(
+          result.error ?? 'Local voice and browser speech are unavailable.',
+          'NATIVE_TTS_UNAVAILABLE',
+        );
+        return 'skipped';
+      }
     }
 
     if (!this.active) return 'browser';
@@ -1307,7 +1435,7 @@ export class VoiceOrchestrator {
       volume: options.volume,
       lang: options.lang,
       voiceUri: config?.selectedVoiceUri || undefined,
-      onStart: () => markVoicePlaybackStart(),
+      onStart: () => { markVoicePlaybackStart(); options.onStart?.(); },
       onAmplitude: options.onAmplitude,
     });
     return 'browser';
@@ -1319,6 +1447,7 @@ export class VoiceOrchestrator {
    */
   feedStreamingDelta(delta: string, lang?: string, emotion?: EmotionKey): void {
     if (!this.active || !this.config?.autoResponsePlayback) return;
+    if (delta) this.receivedStreamingSpeech = true;
     if (lang) this.streamingSpeechLang = lang;
     if (emotion) this.streamingSpeechEmotion = emotion;
     this.speechBuffer += delta;
@@ -1332,7 +1461,9 @@ export class VoiceOrchestrator {
 
   private cancelStreamingSpeech(): void {
     this.streamGen++;
+    this.nativePlayer.clearSentence();
     this.speechBuffer = '';
+    this.receivedStreamingSpeech = false;
     this.speechQueue = [];
     this.speechQueueDraining = false;
   }
@@ -1342,7 +1473,7 @@ export class VoiceOrchestrator {
     this.speechQueueDraining = true;
     const myGen = this.streamGen;
     this.speakingGuard = true;
-    const usingNative = this.config.voiceOutputProvider !== 'browser';
+    const usingNative = this.config.voiceOutputProvider !== 'browser' && Date.now() >= this.nativeFailureUntil;
     this.setStatus(
       'speaking',
       usingNative
@@ -1369,6 +1500,12 @@ export class VoiceOrchestrator {
           lang: this.streamingSpeechLang,
           emotion: this.streamingSpeechEmotion,
           onAmplitude: (lvl) => this.callbacks?.onAudioLevel(lvl),
+          onStart: () => {
+            const next = this.speechQueue[0];
+            if (next && this.config && this.config.voiceOutputProvider !== 'browser') {
+              this.nativePlayer.prepareSentence(next, this.nativeSpeechOptions(this.streamingSpeechEmotion));
+            }
+          },
         });
       }
     } finally {
@@ -1381,7 +1518,10 @@ export class VoiceOrchestrator {
 
   private captureBrowserCommand() {
     if (!this.active || !this.config || !this.config.masterMicEnabled) return;
-    const lang = this.config.preferredLanguage === 'auto' ? 'en-IN' : this.config.preferredLanguage;
+    this.speechStartAt = undefined;
+    const lang = this.config.preferredLanguage === 'auto'
+      ? this.stt === this.localStt ? 'auto' : 'en-IN'
+      : this.config.preferredLanguage;
     this.touchActivity();
     this.setWakeStandbyActive(false);
     this.setConversationActive(true);
@@ -1407,6 +1547,7 @@ export class VoiceOrchestrator {
         onError: (err) => {
           if (!this.active) return;
           this.callbacks?.onError(err, 'STT_ERROR');
+          if (this.stt !== this.localStt) { this.stop(); return; }
           if (this.config?.listeningMode === 'push-to-talk') {
             this.endConversation();
           }
@@ -1494,7 +1635,9 @@ export class VoiceOrchestrator {
       this.config.autoLanguageDetection,
     );
     this.streamingSpeechLang = detected.code;
-    beginVoiceTurn({ transcript: text, sttEndAt: now });
+    beginVoiceTurn({ transcript: text, sttEndAt: now, speechStartAt: this.speechStartAt, wakeWordDetectedAt: this.wakeDetectedAt });
+    this.speechStartAt = undefined;
+    this.wakeDetectedAt = undefined;
     this.setStatus('thinking', 'Thinking…');
     this.callbacks.onAudioLevel(0);
 
@@ -1514,7 +1657,7 @@ export class VoiceOrchestrator {
 
       if (this.config.autoResponsePlayback) {
         // If caller streamed chunks into the queue already, flush only the remaining tail
-        if (this.speechBuffer.trim().length > 0 || this.speechQueueDraining) {
+        if (this.receivedStreamingSpeech) {
           const { sentences } = extractSpeakableSentences(this.speechBuffer, true);
           this.speechBuffer = '';
           if (sentences.length > 0) this.speechQueue.push(...sentences);

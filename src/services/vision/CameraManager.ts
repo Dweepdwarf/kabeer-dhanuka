@@ -145,6 +145,7 @@ export class CameraManager {
   private deviceChangeBound: (() => void) | null = null;
   private activePrimaryId = '';
   private activeSecondaryId = '';
+  private primaryGeneration = 0;
 
   constructor() {
     if (typeof navigator !== 'undefined' && navigator.mediaDevices) {
@@ -280,6 +281,7 @@ export class CameraManager {
       return { ok: false, code: 'UNSUPPORTED', error };
     }
 
+    const generation = ++this.primaryGeneration;
     this.stopPrimaryOnly();
     this.setStatus('requesting', null);
 
@@ -289,6 +291,14 @@ export class CameraManager {
     for (let i = 0; i < attempts.length; i++) {
       try {
         const stream = await navigator.mediaDevices.getUserMedia(attempts[i]);
+        if (generation !== this.primaryGeneration) {
+          stream.getTracks().forEach((track) => track.stop());
+          return { ok: false, code: 'CANCELLED', error: 'Camera start was cancelled.' };
+        }
+        if (!stream.getVideoTracks().length) {
+          stream.getTracks().forEach((track) => track.stop());
+          throw new Error('The selected device returned no video track.');
+        }
         this.primaryStream = stream;
 
         const track = stream.getVideoTracks()[0];
@@ -309,6 +319,9 @@ export class CameraManager {
         }
 
         await this.enumerateCameras();
+        if (generation !== this.primaryGeneration) {
+          return { ok: false, code: 'CANCELLED', error: 'Camera start was cancelled.' };
+        }
         this.setStatus('active', null);
         this.emitStreams();
         const usedFallbackDevice =
@@ -317,6 +330,9 @@ export class CameraManager {
           actualDeviceId !== controls.primaryDeviceId;
         return { ok: true, stream, usedFallbackDevice, actualDeviceId };
       } catch (err) {
+        if (generation !== this.primaryGeneration) {
+          return { ok: false, code: 'CANCELLED', error: 'Camera start was cancelled.' };
+        }
         lastErr = err;
         // Stop retrying immediately on permission denial or occupied hardware
         if (i < attempts.length - 1 && shouldRetryWithLooserConstraints(err)) {
@@ -412,6 +428,7 @@ export class CameraManager {
   }
 
   stopAll(): void {
+    this.primaryGeneration++;
     this.stopPrimaryOnly();
     this.stopSecondary();
     this.setStatus('idle', null);

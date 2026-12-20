@@ -298,7 +298,55 @@ class VisionOrchestratorImpl {
     return list;
   }
 
+  private captureVideo: HTMLVideoElement | null = null;
+  private cameraStart: Promise<boolean> | null = null;
+
+  /**
+   * Returns a video element that is showing real camera frames, even when no Vision page is mounted
+   * (e.g. the user turned the camera on by voice from Home). Waits briefly for the first frame.
+   */
+  private getLiveVideoSource(): HTMLVideoElement | null {
+    if (this.cameraManager.getStatus() !== 'active') return null;
+    const stream = this.cameraManager.getPrimaryStream();
+    if (!stream) return null;
+    if (this.attachedVideo?.srcObject === stream) return this.attachedVideo;
+    if (!this.captureVideo) {
+      const v = document.createElement('video');
+      v.muted = true;
+      v.playsInline = true;
+      this.captureVideo = v;
+    }
+    if (this.captureVideo.srcObject !== stream) {
+      this.captureVideo.srcObject = stream;
+      void this.captureVideo.play().catch(() => {});
+    }
+    return this.captureVideo;
+  }
+
+  async getCaptureVideo(timeoutMs = 4000): Promise<HTMLVideoElement | null> {
+    const video = this.getLiveVideoSource();
+    if (!video) return null;
+    const startedAt = performance.now();
+    while ((video.readyState < 2 || !video.videoWidth) && performance.now() - startedAt < timeoutMs) {
+      if (this.cameraManager.getStatus() !== 'active') return null;
+      await new Promise((r) => setTimeout(r, 60));
+    }
+    return video.readyState >= 2 && video.videoWidth > 0 ? video : null;
+  }
+
   async startCamera(deviceIdOverride?: string): Promise<boolean> {
+    if (this.cameraStart) return this.cameraStart;
+    if (this.cameraManager.getStatus() === 'active' && deviceIdOverride === undefined) return true;
+    const pending = this.startCameraInternal(deviceIdOverride);
+    this.cameraStart = pending;
+    try {
+      return await pending;
+    } finally {
+      if (this.cameraStart === pending) this.cameraStart = null;
+    }
+  }
+
+  private async startCameraInternal(deviceIdOverride?: string): Promise<boolean> {
     if (deviceIdOverride !== undefined) {
       this.settings = {
         ...this.settings,
@@ -316,7 +364,7 @@ class VisionOrchestratorImpl {
 
     const result = await this.cameraManager.startPrimary(this.settings.camera);
     this.permissionState = await this.cameraManager.queryPermissionState();
-    if (result.ok) {
+    if (result.ok && this.cameraManager.getStatus() === 'active') {
       if (result.usedFallbackDevice) {
         this.settings = {
           ...this.settings,
@@ -371,10 +419,15 @@ class VisionOrchestratorImpl {
   }
 
   stopAll(): void {
+    this.cameraStart = null;
     this.stopLoop();
     this.clearPeriodicCloudTimer();
     this.settings = { ...this.settings, periodicCloudAnalysis: false };
     this.cameraManager.stopAll();
+    if (this.captureVideo) {
+      this.captureVideo.srcObject = null;
+      this.captureVideo = null;
+    }
     this.frameCapture.dispose();
     this.objectTracker.reset();
     this.handService.reset();
@@ -474,7 +527,8 @@ class VisionOrchestratorImpl {
   }
 
   async runOcrSnapshot(): Promise<OcrResult | null> {
-    if (!this.attachedVideo || this.cameraManager.getStatus() !== 'active') {
+    const video = await this.getCaptureVideo();
+    if (!video) {
       this.ocrError = 'Start the camera first to scan text.';
       this.emit();
       return null;
@@ -484,7 +538,7 @@ class VisionOrchestratorImpl {
     this.emit();
 
     try {
-      const snap = this.frameCapture.exportSnapshotDataUrl(this.attachedVideo, {
+      const snap = this.frameCapture.exportSnapshotDataUrl(video, {
         maxWidth: 1280,
         quality: 0.9,
         mirror: false,
@@ -542,17 +596,43 @@ class VisionOrchestratorImpl {
     return parts.join('\n');
   }
 
+  async describeCurrentFrameLocally(question: string): Promise<string | null> {
+    const video = await this.getCaptureVideo();
+    if (!video) return null;
+    if (/\b(read|transcribe|written|text)\b/i.test(question)) {
+      const result = await this.runOcrSnapshot();
+      return result?.text.trim() ? `I can read: ${result.text.trim()}` : null;
+    }
+    const frame = this.frameCapture.captureImageData(video, 320);
+    if (!frame) return null;
+    const colors = analyzeColorAndShape(frame);
+    const parts: string[] = [];
+    if (performance.now() - this.snapshot.timestampMs < 2500 && this.snapshot.objects.length) {
+      const objects = this.snapshot.objects.slice(0, 5).map((o) => `${o.label} (${o.positionLabel})`);
+      parts.push(`I detect ${objects.join(', ')}.`);
+    }
+    parts.push(`The frame has ${colors.brightnessLevel} lighting` +
+      (colors.dominantColors.length ? `, with mainly ${colors.dominantColors.slice(0, 2).map((c) => c.name.toLowerCase()).join(' and ')} tones.` : '.'));
+    return parts.join(' ');
+  }
+
   answerLocalQuestion(question: string): string | null {
     return answerLocalObjectQuestion(question, this.snapshot.objects);
   }
 
   async analyzeCurrentFrameWithCloud(prompt: string): Promise<VisionAnalysisResponse | null> {
-    if (!this.attachedVideo || this.cameraManager.getStatus() !== 'active') {
+    if (this.cameraManager.getStatus() !== 'active') {
       this.cloudError = 'Start the camera first to capture a snapshot for vision analysis.';
       this.emit();
       return null;
     }
     if (this.cloudAnalyzing) return null;
+    const captureSource = await this.getCaptureVideo();
+    if (!captureSource) {
+      this.cloudError = 'The camera is on but no video frame has arrived yet. Check that nothing else is using the webcam.';
+      this.emit();
+      return null;
+    }
 
     this.cloudAnalyzing = true;
     this.cloudError = null;
@@ -565,7 +645,7 @@ class VisionOrchestratorImpl {
           : this.settings.processingQuality === 'high'
             ? 1280
             : 960;
-      const snap = this.frameCapture.exportSnapshotDataUrl(this.attachedVideo, {
+      const snap = this.frameCapture.exportSnapshotDataUrl(captureSource, {
         maxWidth,
         quality: 0.8,
         mirror: false,
@@ -638,13 +718,13 @@ class VisionOrchestratorImpl {
         this.gesturePulse = Math.max(0, this.gesturePulse - 0.045);
       }
 
+      const video = this.getLiveVideoSource();
       if (
-        this.attachedVideo &&
-        this.attachedVideo.readyState >= 2 &&
+        video && video.readyState >= 2 &&
         now - this.lastProcessTimeMs >= targetIntervalMs
       ) {
         this.lastProcessTimeMs = now;
-        await this.processFrame(this.attachedVideo, now);
+        await this.processFrame(video, now);
       }
 
       if (this.loopRunning) {

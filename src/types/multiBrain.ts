@@ -381,7 +381,7 @@ export interface VoiceCommandResult {
     | { type: 'cancel_task' }
     | { type: 'open_settings_models' }
     | { type: 'compare_models'; prompt: string }
-    | { type: 'analyze_camera'; prompt: string };
+    | { type: 'analyze_camera'; prompt: string; startIfNeeded?: boolean };
   brainOverride?: BrainId;
   reason?: string;
 }

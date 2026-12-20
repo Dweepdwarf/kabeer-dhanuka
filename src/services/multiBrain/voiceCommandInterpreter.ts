@@ -42,14 +42,75 @@ const FAST_NAV_COMMANDS: NavCommandRule[] = [
   { pattern: /\b(open|go to|show|switch to)\s+(?:the\s+)?settings\b/, section: 'settings', label: 'Settings' },
 ];
 
+const CAM = String.raw`(?:(?:the|my|your|this|a)\s+)?(?:web\s?cam(?:era)?|camera)`;
+const CAM_ON_RE = new RegExp(
+  String.raw`\b(?:(?:turn|switch|power|put|bring|fire)\s+(?:on|up)\s+${CAM}|(?:turn|switch|power)\s+${CAM}\s+on\b|(?:start|open|activate|enable|launch|wake up)\s+${CAM})`,
+);
+const CAM_OFF_RE = new RegExp(
+  String.raw`\b(?:(?:turn|switch|power|shut)\s+off\s+${CAM}|(?:turn|switch|power|shut)\s+${CAM}\s+off\b|(?:stop|close|deactivate|disable|kill|end)\s+${CAM})`,
+);
+/** Phrases that are unambiguously about looking through the camera. */
+const LOOK_STRONG_RES: RegExp[] = [
+  /(?:क्या|कौन सी चीज़) (?:दिख रहा है|दिख रही है)|(?:मेरी|मेरे) (?:मेज|डेस्क|कमरा|टेबल) (?:को )?देखो/,
+  /\b(?:kya dikh raha hai|kya dikh rahi hai|meri desk dekho|mera desk dekho)\b/,
+  /\bwhat\s+(?:do|can|could)\s+you\s+see\b/,
+  /\bwhat\s+(?:are|were)\s+you\s+(?:seeing|looking at)\b/,
+  /\bwhat(?:'s| is)\s+in\s+front\s+of\s+(?:you|me|the\s+camera)\b/,
+  /\b(?:describe|tell me about)\s+(?:what(?:'s| is)\s+in\s+front|what\s+you\s+(?:see|can see)|the\s+scene|my\s+(?:desk|room|surroundings|table))/,
+  /\b(?:look|have a look|take a look)\s+at\s+(?:my\s+)?(?:desk|room|table|surroundings|workspace|the\s+camera|what\s+i(?:'m| am)\s+(?:holding|showing))/,
+  /\b(?:look|have a look|take a look)\s+(?:through|into|via)\s+(?:the\s+)?camera\b/,
+  /\bread\s+(?:what(?:'s| is)|what\s+it)\s+(?:written|printed)\b/,
+  /\bwhat\s+am\s+i\s+(?:holding|wearing|showing)\b/,
+  /\b(?:analy[sz]e|scan)\s+(?:the\s+|this\s+|my\s+)?(?:camera|frame|scene)\b/,
+  /\bwhat\s+does\s+(?:the\s+)?camera\s+(?:see|show)\b/,
+];
+/** Ambiguous phrases that only mean "use the camera" while the camera is already on. */
+const LOOK_WEAK_RES: RegExp[] = [
+  /\b(?:look|have a look|take a look)\s+at\s+(?:this|that|these|those|it)\b/,
+  /\bwhat(?:'s| is)\s+(?:this|that)\b/,
+  /\bwhat\s+are\s+(?:these|those)\b/,
+  /\btell me what\s+(?:this|that)\s+is\b/,
+  /\bidentify\s+(?:this|that)\b/,
+  /\bread\s+(?:this|that|it|the\s+(?:page|text|label|sign|document))\b/,
+  /\bwhat\s+does\s+(?:this|that|it)\s+say\b/,
+  /\bdescribe\s+(?:this|that|it)\b/,
+];
+
+export type CameraIntent = 'start' | 'stop' | 'look' | 'start_and_look' | null;
+
+/**
+ * Pure, testable camera-intent classifier.
+ * Weak visual phrases ("what is this?") are only treated as camera questions when the camera is already on,
+ * so ordinary questions are never hijacked.
+ */
+export function classifyCameraIntent(lower: string, cameraActive: boolean): CameraIntent {
+  const wantsOff = CAM_OFF_RE.test(lower) || /(?:कैमरा|कैमरे) (?:बंद|ऑफ) करो|\bcamera (?:off|band) (?:karo|kar do)\b/.test(lower);
+  if (wantsOff) return 'stop';
+  const wantsOn = CAM_ON_RE.test(lower) || /(?:कैमरा|कैमरे) (?:चालू|ऑन) करो|\bcamera (?:on|chalu) (?:karo|kar do)\b/.test(lower);
+  const strongLook = LOOK_STRONG_RES.some((re) => re.test(lower));
+  const weakLook = cameraActive && LOOK_WEAK_RES.some((re) => re.test(lower));
+  const wantsLook = strongLook || weakLook || (wantsOn && /\b(?:look|see|describe|read|what)\b/.test(lower.replace(CAM_ON_RE, '')));
+  if (wantsOn && wantsLook) return 'start_and_look';
+  if (wantsOn) return 'start';
+  if (wantsLook) return 'look';
+  return null;
+}
+
 /**
  * Deterministic L0 Voice & Text Command Registry.
  * Executes instant local navigation, camera, speech, and safety-gated routing controls
  * with zero cloud LLM latency.
  */
-export function interpretVoiceControlCommand(raw: string): VoiceCommandResult {
+export function interpretVoiceControlCommand(
+  raw: string,
+  ctx?: { cameraActive?: boolean },
+): VoiceCommandResult {
   const text = raw.trim();
-  const lower = text.toLowerCase().replace(/^jarvis[,:\s]+/, '').trim();
+  const lower = text
+    .toLowerCase()
+    .replace(/[’‘]/g, "'")
+    .replace(/^jarvis[,:\s]+/, '')
+    .trim();
   if (!lower) return { matched: false };
 
   const safetyLevel = classifySafety(lower);
@@ -267,6 +328,42 @@ export function interpretVoiceControlCommand(raw: string): VoiceCommandResult {
   }
 
   // 7. Camera control, snapshot & visual inspection
+  const cameraIntent = classifyCameraIntent(lower, ctx?.cameraActive === true);
+  if (cameraIntent === 'stop') {
+    return {
+      matched: true,
+      complexityLevel: 0,
+      category: 'camera_control',
+      safetyLevel: 'reversible',
+      uiAction: { type: 'stop_camera' },
+      reply: 'Camera deactivated.',
+    };
+  }
+  if (cameraIntent === 'start') {
+    return {
+      matched: true,
+      complexityLevel: 0,
+      category: 'camera_control',
+      safetyLevel: 'reversible',
+      uiAction: { type: 'start_camera' },
+      reply: 'Activating the camera.',
+    };
+  }
+  if (cameraIntent === 'look' || cameraIntent === 'start_and_look') {
+    return {
+      matched: true,
+      complexityLevel: 2,
+      category: 'camera_control',
+      safetyLevel: 'reversible',
+      brainOverride: 'vision',
+      uiAction: {
+        type: 'analyze_camera',
+        prompt: text,
+        startIfNeeded: cameraIntent === 'start_and_look' || LOOK_STRONG_RES.some((re) => re.test(lower)),
+      },
+      reply: 'Looking through the camera.',
+    };
+  }
   if (/\b(take (?:a )?screenshot|capture frame|snap (?:a )?photo|capture snapshot)\b/.test(lower)) {
     return {
       matched: true,
@@ -277,37 +374,14 @@ export function interpretVoiceControlCommand(raw: string): VoiceCommandResult {
       reply: 'Opening Vision and capturing a snapshot if the camera is active.',
     };
   }
-  if (/\b(analyse|analyze|what(?:'s| is) in front of|what does)\s+(?:this|the|my)?\s*(?:camera|frame|scene)?\b/.test(lower) && /\b(camera|frame|scene|front of|analyse this|analyze this)\b/.test(lower)) {
-    return {
-      matched: true,
-      complexityLevel: 2,
-      category: 'camera_control',
-      safetyLevel: 'reversible',
-      brainOverride: 'vision',
-      uiAction: { type: 'analyze_camera', prompt: text },
-      reply: 'Routing to Vision Brain to inspect your live camera frame.',
-    };
-  }
-  if (/\b(open vision|show camera|start camera|go to vision)\b/.test(lower)) {
+  if (/\b(open vision|show camera|go to vision)\b/.test(lower)) {
     return {
       matched: true,
       complexityLevel: 0,
       category: 'camera_control',
       safetyLevel: 'reversible',
-      uiAction: { type: /\bstart\b/.test(lower) ? 'start_camera' : 'open_vision' },
-      reply: /\bstart\b/.test(lower)
-        ? 'Opening Live Vision Mode and requesting camera permission.'
-        : 'Opening Live Vision Mode.',
-    };
-  }
-  if (/\b(stop camera|turn off camera|close camera)\b/.test(lower)) {
-    return {
-      matched: true,
-      complexityLevel: 0,
-      category: 'camera_control',
-      safetyLevel: 'reversible',
-      uiAction: { type: 'stop_camera' },
-      reply: 'Camera stopped and video tracks released.',
+      uiAction: { type: 'open_vision' },
+      reply: 'Opening Live Vision Mode.',
     };
   }
 

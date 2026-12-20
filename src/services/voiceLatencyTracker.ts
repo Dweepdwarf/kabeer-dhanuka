@@ -274,7 +274,7 @@ export function extractSpeakableSentences(
   let remaining = buffer;
 
   // Match sentence-ending punctuation followed by whitespace or newline
-  const sentenceRe = /^([\s\S]*?(?:[.!?]+|\n+))(?:\s+|$)/;
+  const sentenceRe = /^([\s\S]*?(?:[.!?।॥]+|\n+))(?:\s+|$)/;
   while (remaining.length > 0) {
     const match = remaining.match(sentenceRe);
     if (!match) break;

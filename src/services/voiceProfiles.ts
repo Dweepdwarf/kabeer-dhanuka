@@ -121,7 +121,7 @@ export const NATIVE_VOICE_PROFILES: readonly NativeVoiceProfile[] = [
       { voiceId: 'hm_psi', weight: 0.30 },
       { voiceId: 'bm_george', weight: 0.12 },
     ],
-    baseSpeed: 1.12,
+    baseSpeed: 1.0,
     basePitchSemitones: -0.65,
     defaultEffects: DEFAULT_VOICE_EFFECTS,
     provenance:

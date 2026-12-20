@@ -4,6 +4,7 @@ import {
   ArrowRight,
   AudioLines,
   Brain,
+  Camera,
   CheckCircle2,
   Database,
   ExternalLink,
@@ -34,6 +35,8 @@ import {
   type NativeVoiceEngineStatus,
 } from '../services/aiClient';
 import type { OpenRouterModelInfo } from '../services/modelManager';
+import { visionOrchestrator } from '../services/vision/VisionOrchestrator';
+import { startCameraForJarvis, stopCameraForJarvis } from '../services/vision/cameraConversation';
 import { reconfigureAiSystemClient } from '../services/multiBrainClient';
 import type { AiSystemRegistry } from '../types/multiBrain';
 import {
@@ -56,13 +59,14 @@ interface SetupWizardProps {
   onComplete: () => void;
 }
 
-const TOTAL_STEPS = 5;
+const TOTAL_STEPS = 6;
 
 const STEP_LABELS = [
   'OpenRouter Key',
   'Autonomous Setup',
   'Neon Database',
   'Native Voice',
+  'Camera',
   'Summary',
 ];
 
@@ -117,6 +121,31 @@ export const SetupWizard: React.FC<SetupWizardProps> = ({
   const [showNeonUrl, setShowNeonUrl] = useState(false);
   const [neonBusy, setNeonBusy] = useState(false);
   const [neonMessage, setNeonMessage] = useState<{ ok: boolean; text: string } | null>(null);
+
+  // Step 5: Camera permission test (optional; the camera never turns on by itself)
+  const [camTest, setCamTest] = useState<'idle' | 'testing' | 'ok' | 'error'>('idle');
+  const [camMessage, setCamMessage] = useState<string>('');
+
+  const handleCameraTest = async () => {
+    setCamTest('testing');
+    setCamMessage('');
+    const started = await startCameraForJarvis();
+    if (!started.ok) {
+      setCamTest('error');
+      setCamMessage(started.reply);
+      return;
+    }
+    const video = await visionOrchestrator.getCaptureVideo();
+    const dims = video ? `${video.videoWidth}×${video.videoHeight}` : null;
+    stopCameraForJarvis();
+    if (dims) {
+      setCamTest('ok');
+      setCamMessage(`Camera works (${dims}). It has been switched off again.`);
+    } else {
+      setCamTest('error');
+      setCamMessage('The camera opened but no picture arrived. Close other apps that use the webcam and try again.');
+    }
+  };
 
   // Step 4: Local Native Voice Engine
   const [nativeStatus, setNativeStatus] = useState<NativeVoiceEngineStatus | null>(null);
@@ -1006,6 +1035,42 @@ export const SetupWizard: React.FC<SetupWizardProps> = ({
           {step === 4 && (
             <div className="space-y-4">
               <div className="flex items-center gap-3">
+                <div className="flex h-11 w-11 items-center justify-center rounded-2xl border border-[#7C3AED]/30 bg-[#7C3AED]/15 text-[#C4B5FD]">
+                  <Camera className="h-5 w-5" />
+                </div>
+                <div>
+                  <h2 className="text-[19px] font-medium tracking-[-0.02em] text-[#F2F2F5]">Camera (optional)</h2>
+                  <p className="text-[12px] text-[#8B8B96]">
+                    Lets JARVIS look when you ask, e.g. "Jarvis, turn on the camera". It never starts by itself and a
+                    red "Camera on" badge is always visible while it is live.
+                  </p>
+                </div>
+              </div>
+              <div className="rounded-xl border border-white/[0.06] bg-[#08080B] p-4">
+                <button
+                  type="button"
+                  onClick={() => void handleCameraTest()}
+                  disabled={camTest === 'testing'}
+                  className="inline-flex items-center gap-2 rounded-lg bg-[#7C3AED] px-3.5 py-2 text-[12px] font-medium text-white hover:bg-[#6D28D9] disabled:opacity-50"
+                >
+                  {camTest === 'testing' ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Camera className="h-3.5 w-3.5" />}
+                  Test camera now
+                </button>
+                {camMessage && (
+                  <p className={`mt-3 text-[12px] ${camTest === 'ok' ? 'text-emerald-300' : 'text-amber-300'}`}>
+                    {camMessage}
+                  </p>
+                )}
+                <p className="mt-3 text-[11px] text-[#6E6E7A]">
+                  Your browser will ask for permission the first time. Allow it, then press the test button. You can skip this.
+                </p>
+              </div>
+            </div>
+          )}
+
+          {step === 5 && (
+            <div className="space-y-4">
+              <div className="flex items-center gap-3">
                 <div
                   className={`flex h-11 w-11 items-center justify-center rounded-2xl border ${
                     overallReady
@@ -1119,7 +1184,7 @@ export const SetupWizard: React.FC<SetupWizardProps> = ({
               onClick={() => setStep((s) => Math.min(TOTAL_STEPS - 1, s + 1))}
               className="inline-flex items-center gap-1.5 rounded-lg bg-[#F2F2F5] px-4 py-2 text-[12px] font-medium text-[#050507] hover:bg-white"
             >
-              {step === 2 || step === 3 ? 'Continue / Skip' : 'Next'}
+              {step === 2 || step === 3 || step === 4 ? 'Continue / Skip' : 'Next'}
               <ArrowRight className="h-3.5 w-3.5" />
             </button>
           ) : (

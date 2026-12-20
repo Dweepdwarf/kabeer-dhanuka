@@ -401,6 +401,7 @@ export async function orchestrateJarvisTurn(
   // Fast classification first so cached autonomous assignments can answer voice turns immediately
   const preClass = classifyBrainsForPrompt(req.prompt, {
     hasImage: hasInlineImage,
+    observationProvided: Boolean(req.clientState?.cameraObservation),
     explicitBrain: voiceCmd.brainOverride,
     viaVoice: req.viaVoice,
   });
@@ -449,6 +450,7 @@ export async function orchestrateJarvisTurn(
         primaryModelFallback: assignedChain.primary ?? legacyRouting.primary,
         explicitFallbackModel: assignedChain.fallbacks[0] ?? legacyRouting.fallback ?? undefined,
         hasImage: hasInlineImage,
+        observationProvided: Boolean(req.clientState?.cameraObservation),
         explicitBrain: voiceCmd.brainOverride,
         viaVoice: req.viaVoice,
       });
@@ -840,6 +842,10 @@ export async function orchestrateJarvisTurn(
     jsonMode: isStreaming ? false : routing.supportsStructuredOutput,
     maxTokens: completionMaxTokens,
     reasoningEffort,
+    // Bound the wait for a silent model during spoken turns.
+    firstTokenTimeoutMs: req.viaVoice && isStreaming ? 5_000 : undefined,
+    timeoutMs: req.viaVoice ? (isStreaming ? 25_000 : 15_000) : undefined,
+    maxAttempts: req.viaVoice ? 2 : undefined,
     appName: prefs.openRouterAppName,
     siteUrl: prefs.openRouterSiteUrl,
     signal: req.signal,

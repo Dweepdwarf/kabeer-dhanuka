@@ -27,7 +27,6 @@ export const LIVE_AGENT_NAMES = [
 
 export const UNAVAILABLE_AGENT_NAMES = [
   'Computer Agent (requires native Windows bridge)',
-  'Vision Agent (requires camera opt-in & MediaPipe)',
 ] as const;
 
 export const SYSTEM_LIMITATIONS: string[] = [
@@ -42,6 +41,7 @@ export function buildCapabilityCatalog(params: {
   openRouterConfigured: boolean;
   localTtsReady: boolean;
   online: boolean;
+  cameraActive?: boolean;
 }): CapabilityItem[] {
   return [
     {
@@ -108,10 +108,12 @@ export function buildCapabilityCatalog(params: {
     },
     {
       key: 'camera_vision',
-      label: 'Webcam vision & MediaPipe hand tracking',
-      available: false,
-      runtime: 'future-native',
-      detail: 'Requires explicit opt-in consent and native/local vision setup.',
+      label: 'Webcam vision (JARVIS looks through the camera on request)',
+      available: params.online && params.openRouterConfigured,
+      runtime: 'browser',
+      detail: params.cameraActive
+        ? 'Camera is ON. When the user asks what you can see, a fresh frame is analysed and its description is supplied to you as a camera observation.'
+        : 'Camera is OFF. The user turns it on by saying "turn on the camera"; it never starts by itself. If asked to look while it is off, tell them to turn it on.',
     },
   ];
 }
@@ -145,12 +147,15 @@ export function buildSelfAwarenessSnapshot(params: {
     masterMicEnabled: cs?.masterMicEnabled !== false,
     sphereState: cs?.sphereState ?? 'idle',
     emotion: cs?.emotion ?? 'neutral',
+    cameraActive: cs?.cameraActive === true,
+    cameraObservation: cs?.cameraObservation ?? null,
     availableAgents: [...LIVE_AGENT_NAMES],
     unavailableAgents: [...UNAVAILABLE_AGENT_NAMES],
     availableTools: buildCapabilityCatalog({
       openRouterConfigured: params.openRouterConfigured,
       localTtsReady: params.localTtsReady,
       online,
+      cameraActive: cs?.cameraActive === true,
     }),
     runningTasksCount,
     awaitingApprovalCount,
@@ -453,6 +458,13 @@ export function buildSelfAwarenessInstruction(snapshot: SelfAwarenessSnapshot): 
     `- Voice output: ${snapshot.localTtsReady ? `Local native TTS (${snapshot.localTtsEngine}) ready` : 'Local Kokoro-82M voice model not installed yet'}`,
     `- Microphone state: ${snapshot.micPrivacyState} (master switch: ${snapshot.masterMicEnabled ? 'ON' : 'OFF'}, wake-word standby: ${snapshot.wakeStandbyActive ? 'active' : 'off'}, mic open: ${snapshot.micActive ? 'yes' : 'no'})`,
     `- Sphere state: ${snapshot.sphereState} · expression: ${snapshot.emotion}`,
+    `- Camera: ${snapshot.cameraActive ? 'ON (user-activated)' : 'OFF'}`,
+    ...(snapshot.cameraObservation
+      ? [
+          'CAMERA OBSERVATION (captured from the live webcam moments ago for the current question; treat it as what you yourself see, answer in your normal voice, stay faithful to it, say so if it is uncertain, and never mention a separate vision system or model):',
+          snapshot.cameraObservation,
+        ]
+      : []),
     `- Background tasks: ${snapshot.runningTasksCount} running/queued, ${snapshot.awaitingApprovalCount} awaiting approval, ${snapshot.failedTasksCount} failed`,
     `- Available capabilities: ${activeTools}`,
     `- Unavailable / not connected: ${unavailableTools}`,

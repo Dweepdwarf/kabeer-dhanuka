@@ -420,3 +420,44 @@ test('8. Deduplication, caching, secret scrubbing, history compression, and call
   const over = await mgr.execute({ ...baseReq, prompt: 'Different prompt', budget });
   assert.equal(over.ok, false);
 });
+
+test('maxAttempts caps failover so a rate-limited voice turn fails fast instead of cycling every model', async () => {
+  const tried: string[] = [];
+  const transport: TransportAdapter = {
+    chat: async (args) => {
+      tried.push(args.model);
+      return {
+        ok: false,
+        error: { status: 429, code: 'RATE_LIMITED', message: 'Rate limit exceeded', retryable: true },
+        diagnostics: { attempts: 1, retryNotes: [], retryAfterMs: 25_000 },
+      };
+    },
+    stream: async () => {
+      throw new Error('not used');
+    },
+    vision: async () => {
+      throw new Error('not used');
+    },
+  };
+  const mgr = new NeuralRequestManager({ transport });
+  const res = await mgr.execute({
+    mode: 'chat',
+    scopeKey: 'voice-cap',
+    brainId: 'fast',
+    apiKey: 'test-key',
+    catalog: TEST_CATALOG,
+    freeOnly: true,
+    candidateModels: [
+      PREFERRED_PRIMARY_MODEL,
+      'nvidia/nemotron-3.5-lightning:free',
+      'nvidia/nemotron-3-ultra-550b-a55b:free',
+      'z-ai/glm-5.3:free',
+    ],
+    systemInstruction: 'You are JARVIS.',
+    prompt: 'hello',
+    history: [],
+    maxAttempts: 2,
+  });
+  assert.equal(res.ok, false);
+  assert.equal(tried.length, 2);
+});

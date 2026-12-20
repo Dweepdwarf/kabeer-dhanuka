@@ -860,6 +860,8 @@ export async function streamOpenRouterCompletion(params: {
   maxTokens?: number;
   reasoningEffort?: ReasoningEffort;
   timeoutMs?: number;
+  /** If set, `timeoutMs`-style abort applies only until the first token; afterwards `timeoutMs` (or 60s) is a total cap. */
+  firstTokenTimeoutMs?: number;
   appName?: string;
   siteUrl?: string;
   signal?: AbortSignal;
@@ -895,10 +897,24 @@ export async function streamOpenRouterCompletion(params: {
     const model = candidates[i];
     const usedFallback = i > 0;
     const controller = new AbortController();
-    const timer = setTimeout(
+    let timer = setTimeout(
       () => controller.abort(new Error('OpenRouter stream TIMEOUT')),
-      params.timeoutMs ?? REQUEST_TIMEOUT_MS,
+      params.firstTokenTimeoutMs ?? params.timeoutMs ?? REQUEST_TIMEOUT_MS,
     );
+    let firstTokenSeen = false;
+    const noteFirstToken = (ttftMs: number, resolved: string) => {
+      if (!firstTokenSeen) {
+        firstTokenSeen = true;
+        if (params.firstTokenTimeoutMs) {
+          clearTimeout(timer);
+          timer = setTimeout(
+            () => controller.abort(new Error('OpenRouter stream TIMEOUT')),
+            params.timeoutMs ?? 60_000,
+          );
+        }
+      }
+      params.onFirstToken?.(ttftMs, resolved);
+    };
     const onParentAbort = () => controller.abort();
     params.signal?.addEventListener('abort', onParentAbort, { once: true });
 
@@ -926,7 +942,7 @@ export async function streamOpenRouterCompletion(params: {
             if (safe) {
               if (!firstTokenFired) {
                 firstTokenFired = true;
-                params.onFirstToken?.(Date.now() - requestStart, resolvedModel);
+                noteFirstToken(Date.now() - requestStart, resolvedModel);
               }
               accumulated += safe;
               params.onDelta(safe);
@@ -941,7 +957,7 @@ export async function streamOpenRouterCompletion(params: {
               if (safe) {
                 if (!firstTokenFired) {
                   firstTokenFired = true;
-                  params.onFirstToken?.(Date.now() - requestStart, resolvedModel);
+                  noteFirstToken(Date.now() - requestStart, resolvedModel);
                 }
                 accumulated += safe;
                 params.onDelta(safe);
@@ -951,7 +967,7 @@ export async function streamOpenRouterCompletion(params: {
             }
             if (!firstTokenFired) {
               firstTokenFired = true;
-              params.onFirstToken?.(Date.now() - requestStart, resolvedModel);
+              noteFirstToken(Date.now() - requestStart, resolvedModel);
             }
             accumulated += rawChunkCarry;
             params.onDelta(rawChunkCarry);
@@ -1158,7 +1174,7 @@ export async function streamOpenRouterCompletion(params: {
       if (!insideThink && rawChunkCarry) {
         if (!firstTokenFired) {
           firstTokenFired = true;
-          params.onFirstToken?.(Date.now() - requestStart, resolvedModel);
+          noteFirstToken(Date.now() - requestStart, resolvedModel);
         }
         accumulated += rawChunkCarry;
         params.onDelta(rawChunkCarry);

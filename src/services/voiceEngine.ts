@@ -342,12 +342,12 @@ export function detectWakeWord(transcript: string, wakeWord = 'jarvis'): WakeWor
 
   // Match English greetings + wake word (allow minor STT variations like "jarviss", "jarves")
   const englishPattern = new RegExp(
-    `(?:^|\\b)(?:hey|ok|okay|hi|hello|yo)?\\s*(?:${escaped}|jarves|jarviss|jarvish)[,!?.:;\\s-]*([\\s\\S]*)$`,
+    `(?:^|\\b)(?:hey|ok|okay|hi|hello|yo)?\\s*(?:${escaped}|jarves|jarviss|jarvish|jarvas|jarvitz|javasus|arvis|arviss|arves)(?=$|[\\s,!?.:;-])[,!?.:;\\s-]*([\\s\\S]*)$`,
     'i',
   );
 
   // Match Devanagari wake word variants for Hindi users
-  const hindiPattern = /(?:^|\s)(?:हे|हेलो|नमस्ते|ओके)?\s*(?:जार्विस|जार्वीस|जर्विस)[,!?.।:;\s-]*([\s\S]*)$/;
+  const hindiPattern = /(?:^|\s)(?:हे|हेलो|नमस्ते|ओके)?\s*(?:जार्विस|जार्वीस|जर्विस|अरविस|आर्विस)[,!?.।:;\s-]*([\s\S]*)$/;
 
   const englishMatch = clean.match(englishPattern);
   if (englishMatch) {
@@ -394,6 +394,7 @@ export function detectSleepCommand(
 ): SleepCommandMatch {
   const clean = transcript
     .toLowerCase()
+    .replace(/\b(?:jarves|jarviss|jarvish|jarvas|jarvitz|javasus|arvis|arviss|arves)\b/g, 'jarvis')
     .replace(/[.!?,;:"'()[\]{}।]+/g, ' ')
     .replace(/\s+/g, ' ')
     .trim();

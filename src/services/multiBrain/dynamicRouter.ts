@@ -108,6 +108,8 @@ export function classifyBrainsForPrompt(
   prompt: string,
   options?: {
     hasImage?: boolean;
+    /** A live camera frame was already analysed client-side; do not route to the Vision model. */
+    observationProvided?: boolean;
     explicitBrain?: BrainId;
     viaVoice?: boolean;
   },
@@ -138,9 +140,10 @@ export function classifyBrainsForPrompt(
     );
   const wantsCameraOrVision =
     Boolean(options?.hasImage) ||
+    (!options?.observationProvided &&
     /\b(camera|webcam|what do you see|in front of my camera|look at this|look at my|identify this object|read this document|scan this qr|ocr|image)\b/.test(
       lower,
-    );
+    ));
   const wantsLiveWeb =
     /\b(latest|today'?s?|current news|right now|stock price|weather today|recent developments|search the web|look up online|find sources|verify online)\b/.test(
       lower,
@@ -442,11 +445,13 @@ export function resolveDynamicRoute(params: {
   primaryModelFallback: string;
   explicitFallbackModel?: string;
   hasImage?: boolean;
+  observationProvided?: boolean;
   explicitBrain?: BrainId;
   viaVoice?: boolean;
 }): DynamicRoutingDecision {
   const cls = classifyBrainsForPrompt(params.prompt, {
     hasImage: params.hasImage,
+    observationProvided: params.observationProvided,
     explicitBrain: params.explicitBrain,
     viaVoice: params.viaVoice,
   });

@@ -65,6 +65,10 @@ export interface NeuralRequestBase {
   maxTokens?: number;
   reasoningEffort?: 'none' | 'low' | 'medium' | 'high';
   timeoutMs?: number;
+  /** Voice turns: abort a silent stream quickly instead of waiting the full timeout. */
+  firstTokenTimeoutMs?: number;
+  /** Cap on distinct models tried for this call (voice uses a small cap to avoid burning seconds on failover). */
+  maxAttempts?: number;
   tools?: unknown[];
   appName?: string;
   siteUrl?: string;
@@ -140,6 +144,7 @@ export interface TransportAdapter {
     maxTokens?: number;
     reasoningEffort?: 'none' | 'low' | 'medium' | 'high';
     timeoutMs?: number;
+    firstTokenTimeoutMs?: number;
     appName?: string;
     siteUrl?: string;
     signal?: AbortSignal;
@@ -191,6 +196,7 @@ const defaultTransport: TransportAdapter = {
       maxTokens: args.maxTokens,
       reasoningEffort: args.reasoningEffort,
       timeoutMs: args.timeoutMs,
+      firstTokenTimeoutMs: args.firstTokenTimeoutMs,
       appName: args.appName,
       siteUrl: args.siteUrl,
       signal: args.signal,
@@ -926,7 +932,10 @@ export class NeuralRequestManager {
 
     try {
       // Cap total distinct candidate attempts per call to avoid wasting quota
-      const maxCandidates = Math.min(eligible.length, req.mode === 'vision' ? 3 : 4);
+      const maxCandidates = Math.max(
+        1,
+        Math.min(eligible.length, req.maxAttempts ?? (req.mode === 'vision' ? 3 : 4)),
+      );
 
       for (let i = 0; i < maxCandidates; i++) {
         if (req.signal?.aborted) {
@@ -983,6 +992,7 @@ export class NeuralRequestManager {
             maxTokens: req.maxTokens,
             reasoningEffort: req.reasoningEffort,
             timeoutMs: req.timeoutMs,
+            firstTokenTimeoutMs: req.firstTokenTimeoutMs,
             appName: req.appName,
             siteUrl: req.siteUrl,
             signal: req.signal,

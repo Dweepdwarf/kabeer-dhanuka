@@ -860,6 +860,8 @@ export interface SelfAwarenessSnapshot {
   masterMicEnabled: boolean;
   sphereState: SphereState;
   emotion: EmotionKey;
+  cameraActive: boolean;
+  cameraObservation: string | null;
   availableAgents: string[];
   unavailableAgents: string[];
   availableTools: CapabilityItem[];
@@ -998,4 +1000,8 @@ export interface ClientSituationalState {
   masterMicEnabled: boolean;
   sphereState: SphereState;
   emotion: EmotionKey;
+  /** True while the user's webcam stream is live (set by the client only). */
+  cameraActive?: boolean;
+  /** Fresh description of the live camera frame the user just asked JARVIS to look at. */
+  cameraObservation?: string;
 }

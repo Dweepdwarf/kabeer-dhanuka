@@ -896,7 +896,7 @@ export const VoiceSettingsSection: React.FC<VoiceSettingsSectionProps> = ({
             <input
               type="range"
               min={0.75}
-              max={1.65}
+              max={1.5}
               step={0.01}
               value={settings.speechPace}
               onChange={(e) => onUpdateSettings({ speechPace: parseFloat(e.target.value) })}

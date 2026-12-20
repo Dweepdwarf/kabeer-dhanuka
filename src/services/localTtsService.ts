@@ -144,16 +144,12 @@ function getBenchmarkPath(): string {
   return path.join(getModelBaseDir(), 'benchmark.json');
 }
 
+function getTransformersCacheRoot(): string {
+  return path.join(getModelBaseDir(), 'transformers-cache');
+}
+
 function getTransformersCacheDir(): string {
-  return path.resolve(
-    process.cwd(),
-    'node_modules',
-    '@huggingface',
-    'transformers',
-    '.cache',
-    'onnx-community',
-    'Kokoro-82M-v1.0-ONNX',
-  );
+  return path.join(getTransformersCacheRoot(), 'onnx-community', 'Kokoro-82M-v1.0-ONNX');
 }
 
 function getDtype(): TtsQuantization {
@@ -558,6 +554,7 @@ class LocalJarvisTtsEngine {
           import('@huggingface/transformers'),
           import('phonemizer'),
         ]);
+        transformers.env.cacheDir = getTransformersCacheRoot();
         this.TensorCtor = transformers.Tensor;
         this.phonemizeFn = phonemizer.phonemize as (text: string, lang?: string) => Promise<string[]>;
 

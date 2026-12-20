@@ -53,6 +53,13 @@ test('detectWakeWord handles standalone English, greeting prefix, trailing comma
     trailingCommand: 'मौसम कैसा है',
   });
   assert.equal(detectWakeWord('What is cognitive psychology?').detected, false);
+  assert.equal(detectWakeWord('Javasus.').detected, true);
+  assert.equal(detectWakeWord('Arvis.').detected, true);
+  assert.equal(detectWakeWord('Hey Arvis, what time is it?').trailingCommand, 'what time is it?');
+  assert.equal(detectWakeWord('हे अरविस').detected, true);
+  assert.equal(detectSleepCommand('Goodbye Arvis').matched, true);
+  assert.equal(detectWakeWord('Hey Jarvas, tell me the time').trailingCommand, 'tell me the time');
+  assert.equal(detectWakeWord('JavaScript is a language').detected, false);
 });
 
 test('detectSpokenLanguage handles English, Hindi Devanagari, Hinglish code-switching, and keeps Assamese planned', () => {
@@ -398,9 +405,9 @@ test('Hindi Devanagari G2P emits Kokoro-compatible IPA (no ASCII g) and splits H
   assert.equal(segments[3].lang, 'hi');
 });
 
-test('Default voice speeds are brisk and VAD end-of-turn silence is responsive', () => {
+test('Core voice preserves the configured pace and VAD end-of-turn silence is responsive', () => {
   const core = getNativeVoiceProfile('jarvis_core');
-  assert.ok(core.baseSpeed >= 1.05, `Expected brisk jarvis_core baseSpeed >= 1.05, got ${core.baseSpeed}`);
+  assert.equal(core.baseSpeed, 1, 'Core should preserve the user-selected speaking speed');
   const tactical = getNativeVoiceProfile('jarvis_tactical');
   assert.ok(tactical.baseSpeed > core.baseSpeed);
 

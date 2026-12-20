@@ -83,6 +83,7 @@ import {
   localTtsEngine,
   MAX_NATIVE_TTS_LENGTH,
 } from './src/services/localTtsService.ts';
+import { localSpeechInstalled, warmLocalSpeech, transcribeLocalSpeech } from './src/services/localSpeechRecognitionServer.ts';
 import { pythonTtsEngine } from './src/services/pythonTtsService.ts';
 import {
   EMOTION_TO_SPEAKING_STYLE,
@@ -228,6 +229,26 @@ async function startServer() {
 
   app.get('/api/health', (_req, res) => {
     res.json({ ok: true, provider: 'openrouter' });
+  });
+
+  app.get('/api/voice/stt/status', (_req, res) => {
+    res.json({ installed: localSpeechInstalled() });
+  });
+  app.post('/api/voice/stt/warmup', async (_req, res) => {
+    try { await warmLocalSpeech(); res.json({ ok: true }); }
+    catch { res.status(503).json({ ok: false }); }
+  });
+  app.post('/api/voice/transcribe', express.raw({ type: 'application/octet-stream', limit: '700kb' }), async (req, res) => {
+    if (!Buffer.isBuffer(req.body) || req.body.length < 3200 || req.body.length % 2 !== 0) {
+      res.status(400).json({ error: 'Invalid audio length.' });
+      return;
+    }
+    try {
+      const lang = typeof req.query.lang === 'string' ? req.query.lang : undefined;
+      res.json({ text: await transcribeLocalSpeech(req.body, lang) });
+    } catch {
+      res.status(503).json({ error: 'Local speech recognition is unavailable.' });
+    }
   });
 
   // --- Provider & Voice Status (never returns secrets) ---
@@ -1743,6 +1764,10 @@ async function startServer() {
     }
     if (typeof obj.emotion === 'string' && obj.emotion.length > 0 && obj.emotion.length <= 32) {
       out.emotion = obj.emotion as EmotionKey;
+    }
+    if (typeof obj.cameraActive === 'boolean') out.cameraActive = obj.cameraActive;
+    if (typeof obj.cameraObservation === 'string' && obj.cameraObservation.trim().length > 0) {
+      out.cameraObservation = obj.cameraObservation.trim().slice(0, 2400);
     }
     return out;
   }
