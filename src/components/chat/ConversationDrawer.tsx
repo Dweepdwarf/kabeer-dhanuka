@@ -6,6 +6,7 @@ import {
   ChevronDown,
   Copy,
   Download,
+  GraduationCap,
   Loader2,
   MessageSquare,
   Pencil,
@@ -23,6 +24,7 @@ import { getEmotionProfile } from '../../controllers/EmotionController';
 import type { ChatMessage, ConversationThread, PendingSensitiveMemory } from '../../types/jarvis';
 import { MessageMarkdown } from './MessageMarkdown';
 import { sanitizeForSpeech } from '../../services/responseSanitizer';
+import { ChatDropZone, ChatUploadButton, ChatUploadChips } from '../education/ChatUploadBar';
 
 interface ConversationDrawerProps {
   open: boolean;
@@ -41,6 +43,7 @@ interface ConversationDrawerProps {
   onRegenerateLast?: () => void;
   onApprovePending?: (index: number) => Promise<void>;
   onDismissPending?: (index: number) => void;
+  onOpenEducation?: () => void;
 }
 
 const STARTER_PROMPTS = [
@@ -98,6 +101,7 @@ export const ConversationDrawer: React.FC<ConversationDrawerProps> = ({
   onRegenerateLast,
   onApprovePending,
   onDismissPending,
+  onOpenEducation,
 }) => {
   const [tab, setTab] = useState<'current' | 'history'>('current');
   const [draft, setDraft] = useState('');
@@ -360,6 +364,18 @@ export const ConversationDrawer: React.FC<ConversationDrawerProps> = ({
           </div>
 
           <div className="flex shrink-0 items-center gap-1">
+            {onOpenEducation && (
+              <button
+                type="button"
+                onClick={onOpenEducation}
+                title="Open Education Mode"
+                aria-label="Open Education Mode"
+                className="inline-flex h-8 items-center gap-1 rounded-lg border border-[#DC2626]/28 bg-[#180A0C] px-2 text-[11px] font-medium text-[#FCA5A5] transition hover:border-[#EF4444]/60 hover:text-white whitespace-nowrap"
+              >
+                <GraduationCap className="h-3.5 w-3.5" />
+                <span className="hidden sm:inline">Learn</span>
+              </button>
+            )}
             <button
               type="button"
               onClick={() => {
@@ -822,12 +838,21 @@ export const ConversationDrawer: React.FC<ConversationDrawerProps> = ({
               <div ref={endRef} />
             </div>
 
-            {/* Multiline auto-growing composer */}
-            <div className="shrink-0 border-t border-white/[0.068] bg-[#07070A] px-3.5 py-3">
+            {/* Multiline auto-growing composer with document uploads */}
+            <ChatDropZone
+              onUploaded={(_, name) => showNotice(`Attached "${name}" — saved to Document Library.`)}
+              onError={showNotice}
+              className="shrink-0 border-t border-white/[0.068] bg-[#07070A] px-3.5 py-3"
+            >
+              <ChatUploadChips compact />
               <form
                 onSubmit={handleSubmit}
                 className="flex items-end gap-2 rounded-xl border border-white/[0.09] bg-[#0D0D12] px-3 py-2 transition focus-within:border-[#DC2626]/55"
               >
+                <ChatUploadButton
+                  onUploaded={(_, name) => showNotice(`Attached "${name}" — indexing in background.`)}
+                  onError={showNotice}
+                />
                 <textarea
                   ref={textareaRef}
                   rows={1}
@@ -859,7 +884,7 @@ export const ConversationDrawer: React.FC<ConversationDrawerProps> = ({
                   </button>
                 )}
               </form>
-            </div>
+            </ChatDropZone>
           </div>
         )}
       </aside>

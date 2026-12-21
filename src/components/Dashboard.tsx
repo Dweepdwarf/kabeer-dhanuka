@@ -15,6 +15,8 @@ import { AtomicSphere } from './sphere/AtomicSphere';
 import { VoiceInterface } from './VoiceInterface';
 import { ConversationDrawer } from './chat/ConversationDrawer';
 import { MessageMarkdown } from './chat/MessageMarkdown';
+import { HomescreenLearningSection } from './education/HomescreenLearningSection';
+import type { EducationWorkspaceTab } from '../types/education';
 
 interface DashboardProps {
   emotion: EmotionKey;
@@ -69,6 +71,8 @@ interface DashboardProps {
   onEnterFloatingMode: () => void;
   onOpenHologram?: () => void;
   onOpenAr?: () => void;
+  onOpenEducation?: (tab?: EducationWorkspaceTab, subjectId?: string | null) => void;
+  onQuickStartTeach?: (prompt: string) => void;
 }
 
 const PRIVACY_TONE_CLASS: Record<MicPrivacyInfo['tone'], string> = {
@@ -127,6 +131,8 @@ export const Dashboard: React.FC<DashboardProps> = ({
   onEnterFloatingMode,
   onOpenHologram,
   onOpenAr,
+  onOpenEducation,
+  onQuickStartTeach,
 }) => {
   const [disintegration, setDisintegration] = useState(0);
   const stateProfile = getSphereStateProfile(sphereState);
@@ -423,6 +429,14 @@ export const Dashboard: React.FC<DashboardProps> = ({
         />
       </div>
 
+      {/* Homescreen Learning section (crimson/charcoal, real stored progress only) */}
+      {onOpenEducation && (
+        <HomescreenLearningSection
+          onOpenEducation={onOpenEducation}
+          onQuickStartTeach={onQuickStartTeach ?? ((prompt) => onSendMessage(prompt))}
+        />
+      )}
+
       {/* Sliding right-side Conversations Drawer */}
       <ConversationDrawer
         open={drawerOpen}
@@ -441,6 +455,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
         onRegenerateLast={onRegenerateLast}
         onApprovePending={onApprovePending}
         onDismissPending={onDismissPending}
+        onOpenEducation={onOpenEducation ? () => onOpenEducation('lessons') : undefined}
       />
     </div>
   );

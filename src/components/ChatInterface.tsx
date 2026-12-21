@@ -1,8 +1,9 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { AlertCircle, ArrowUp, Check, ChevronDown, Copy, Loader2, Plus, ShieldAlert, Trash2 } from 'lucide-react';
+import { AlertCircle, ArrowUp, Check, ChevronDown, Copy, GraduationCap, Loader2, Plus, ShieldAlert, Trash2 } from 'lucide-react';
 import { getEmotionProfile } from '../controllers/EmotionController';
 import type { ConversationThread, PendingSensitiveMemory } from '../types/jarvis';
 import { MessageMarkdown } from './chat/MessageMarkdown';
+import { ChatDropZone, ChatUploadButton, ChatUploadChips } from './education/ChatUploadBar';
 
 interface ChatInterfaceProps {
   threads: ConversationThread[];
@@ -15,6 +16,7 @@ interface ChatInterfaceProps {
   onCreateThread: () => void;
   onDeleteThread: (id: string) => void;
   onSendMessage: (text: string) => void;
+  onOpenEducation?: () => void;
 }
 
 export const ChatInterface: React.FC<ChatInterfaceProps> = ({
@@ -28,6 +30,7 @@ export const ChatInterface: React.FC<ChatInterfaceProps> = ({
   onCreateThread,
   onDeleteThread,
   onSendMessage,
+  onOpenEducation,
 }) => {
   const [draft, setDraft] = useState('');
   const [openDetailsId, setOpenDetailsId] = useState<string | null>(null);
@@ -113,14 +116,26 @@ export const ChatInterface: React.FC<ChatInterfaceProps> = ({
               Connected via OpenRouter · Chats saved locally
             </p>
           </div>
-          <button
-            type="button"
-            onClick={onCreateThread}
-            className="sm:hidden inline-flex items-center gap-1.5 rounded-lg border border-white/[0.08] px-3 py-1.5 text-[12px] text-[#F2F2F5]"
-          >
-            <Plus className="h-3.5 w-3.5" />
-            New
-          </button>
+          <div className="flex items-center gap-2">
+            {onOpenEducation && (
+              <button
+                type="button"
+                onClick={onOpenEducation}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-[#DC2626]/30 bg-[#180A0C] px-2.5 py-1.5 text-[12px] font-medium text-[#FCA5A5] hover:border-[#EF4444]/60 hover:text-white whitespace-nowrap"
+              >
+                <GraduationCap className="h-3.5 w-3.5" />
+                <span>Education</span>
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={onCreateThread}
+              className="sm:hidden inline-flex items-center gap-1.5 rounded-lg border border-white/[0.08] px-3 py-1.5 text-[12px] text-[#F2F2F5]"
+            >
+              <Plus className="h-3.5 w-3.5" />
+              New
+            </button>
+          </div>
         </header>
 
         <div className="flex-1 overflow-y-auto px-6 py-6">
@@ -421,34 +436,38 @@ export const ChatInterface: React.FC<ChatInterfaceProps> = ({
           </div>
         </div>
 
-        <div className="border-t border-white/[0.06] px-6 py-4">
-          <form
-            onSubmit={handleSubmit}
-            className="mx-auto flex max-w-[720px] items-center gap-2 rounded-2xl border border-white/[0.08] bg-[#0B0B0F] px-3 py-2 focus-within:border-[#DC2626]/55 transition-colors"
-          >
-            <input
-              type="text"
-              value={draft}
-              onChange={(e) => setDraft(e.target.value)}
-              disabled={isGenerating}
-              placeholder={isGenerating ? 'VISION is replying…' : 'Message VISION…'}
-              aria-label="Conversation message"
-              className="h-9 min-w-0 flex-1 bg-transparent text-[14px] text-[#F2F2F5] placeholder-[#5C5C66] outline-none disabled:opacity-60"
-            />
-            <button
-              type="submit"
-              disabled={!draft.trim() || isGenerating}
-              aria-label={isGenerating ? 'Generating response' : 'Send message'}
-              className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-[#DC2626] text-white transition-colors hover:bg-[#EF4444] disabled:bg-white/[0.08] disabled:text-[#5C5C66]"
+        <ChatDropZone className="border-t border-white/[0.06] px-6 py-4">
+          <div className="mx-auto max-w-[720px]">
+            <ChatUploadChips compact />
+            <form
+              onSubmit={handleSubmit}
+              className="flex items-center gap-2 rounded-2xl border border-white/[0.08] bg-[#0B0B0F] px-3 py-2 focus-within:border-[#DC2626]/55 transition-colors"
             >
-              {isGenerating ? (
-                <Loader2 className="h-4 w-4 animate-spin" />
-              ) : (
-                <ArrowUp className="h-4 w-4" />
-              )}
-            </button>
-          </form>
-        </div>
+              <ChatUploadButton />
+              <input
+                type="text"
+                value={draft}
+                onChange={(e) => setDraft(e.target.value)}
+                disabled={isGenerating}
+                placeholder={isGenerating ? 'VISION is replying…' : 'Message VISION…'}
+                aria-label="Conversation message"
+                className="h-9 min-w-0 flex-1 bg-transparent text-[14px] text-[#F2F2F5] placeholder-[#5C5C66] outline-none disabled:opacity-60"
+              />
+              <button
+                type="submit"
+                disabled={!draft.trim() || isGenerating}
+                aria-label={isGenerating ? 'Generating response' : 'Send message'}
+                className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-[#DC2626] text-white transition-colors hover:bg-[#EF4444] disabled:bg-white/[0.08] disabled:text-[#5C5C66]"
+              >
+                {isGenerating ? (
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                ) : (
+                  <ArrowUp className="h-4 w-4" />
+                )}
+              </button>
+            </form>
+          </div>
+        </ChatDropZone>
       </div>
     </div>
   );

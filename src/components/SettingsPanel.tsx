@@ -39,6 +39,7 @@ import { AiProvidersPanel } from './settings/AiProvidersPanel';
 import { AppearanceExperienceView } from './settings/AppearanceExperienceView';
 import { PerformanceDiagnosticsView } from './settings/PerformanceDiagnosticsView';
 import { AboutVisionView } from './settings/AboutVisionView';
+import { EducationSettingsView } from './education/EducationSettingsView';
 
 interface SettingsPanelProps {
   settings: JarvisSettings;
@@ -522,6 +523,9 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
                 </div>
                 <MemorySyncPanel />
               </div>
+            )}
+            {section === 'education' && (
+              <EducationSettingsView onSaveStateChange={handleSaveStateChange} />
             )}
             {section === 'pc' && (
               <div className="space-y-6">

@@ -31,6 +31,14 @@ import { SetupWizard } from './components/SetupWizard';
 import { LiveVisionPanel } from './components/vision/LiveVisionPanel';
 import { HologramViewport } from './components/spatial/HologramViewport';
 import { ARViewport } from './components/spatial/ARViewport';
+import { EducationWorkspace } from './components/education/EducationWorkspace';
+import { classifyEducationIntent } from './services/education/educationIntent';
+import {
+  getEducationSnapshot,
+  getReadyUploadedDocIds,
+  refreshEducationState,
+} from './services/education/educationClient';
+import type { EducationWorkspaceTab } from './types/education';
 import { AtomicSphere } from './components/sphere/AtomicSphere';
 import { visionOrchestrator, type VisionState } from './services/vision/VisionOrchestrator';
 import { spatialStore, type SpatialState } from './services/spatial/spatialStore';
@@ -281,6 +289,11 @@ export default function App() {
   const [settingsInitialTab, setSettingsInitialTab] = useState<SettingsTab | undefined>(undefined);
   const [visionState, setVisionState] = useState<VisionState>(() => visionOrchestrator.getState());
   const [spatialState, setSpatialState] = useState<SpatialState>(() => spatialStore.getState());
+  const [educationOpen, setEducationOpen] = useState(false);
+  const [educationTab, setEducationTab] = useState<EducationWorkspaceTab>('dashboard');
+  const [educationSubjectId, setEducationSubjectId] = useState<string | null>(null);
+  const [educationPendingPrompt, setEducationPendingPrompt] = useState<string | null>(null);
+  const [educationNotice, setEducationNotice] = useState<string | null>(null);
   const [sphereControl, setSphereControl] = useState<SphereControlState>(() => sphereControlService.getState());
   const [spatialManipulation, setSpatialManipulation] = useState<SpatialManipulationState | null>(null);
   const gestureBridgeRef = useRef<SpatialGestureBridge>(new SpatialGestureBridge(300));
@@ -1343,6 +1356,47 @@ export default function App() {
           setLastAssistantReply(replyText);
           setSphereState('idle');
           return { reply: replyText, userEmotion: 'neutral', jarvisEmotion: emotionRef.current };
+        }
+      }
+
+      // Education Mode auto-switch intent routing (respects persisted autoSwitch toggle)
+      if (!options?.isRetry) {
+        const eduSnap = getEducationSnapshot();
+        const readyDocs = getReadyUploadedDocIds();
+        const eduIntent = classifyEducationIntent(text, {
+          hasAttachedAcademicDoc: readyDocs.length > 0,
+          inEducationMode: educationOpen,
+          autoSwitchEnabled: eduSnap.settings.autoSwitch,
+        });
+        if (eduIntent.intent === 'enter_education' || eduIntent.intent === 'continue_lesson') {
+          void refreshEducationState();
+          setEducationTab('lessons');
+          if (eduIntent.intent === 'continue_lesson' && eduSnap.activeSubjectId) {
+            setEducationSubjectId(eduSnap.activeSubjectId);
+            setEducationPendingPrompt(null);
+          } else {
+            setEducationSubjectId(null);
+            setEducationPendingPrompt(text);
+          }
+          setEducationOpen(true);
+          setEducationNotice(
+            eduIntent.intent === 'continue_lesson'
+              ? 'Resuming your saved lesson.'
+              : `Switched to Education Mode${eduIntent.detectedTopic ? ` · ${eduIntent.detectedTopic}` : ''}.`,
+          );
+          window.setTimeout(() => setEducationNotice(null), 4000);
+          return {
+            reply:
+              eduIntent.intent === 'continue_lesson'
+                ? 'Resuming your lesson in Education Mode.'
+                : `Opening Education Mode to teach you${eduIntent.detectedTopic ? ` ${eduIntent.detectedTopic}` : ''}.`,
+            userEmotion: 'neutral',
+            jarvisEmotion: 'calmness',
+          };
+        }
+        if (eduIntent.intent === 'exit_education' && educationOpen) {
+          setEducationOpen(false);
+          return { reply: 'Paused your lesson and returned to normal chat.', userEmotion: 'neutral', jarvisEmotion: 'calmness' };
         }
       }
 
@@ -2697,6 +2751,17 @@ export default function App() {
             onEnterFloatingMode={handleEnterFloatingMode}
             onOpenHologram={() => spatialStore.setMode('hologram', 'Hologram Mode activated')}
             onOpenAr={() => spatialStore.setMode('ar', 'AR Mode activated')}
+            onOpenEducation={(nextTab = 'dashboard', subjId = null) => {
+              setEducationTab(nextTab);
+              setEducationSubjectId(subjId);
+              setEducationOpen(true);
+            }}
+            onQuickStartTeach={(prompt) => {
+              setEducationTab('lessons');
+              setEducationSubjectId(null);
+              setEducationPendingPrompt(prompt);
+              setEducationOpen(true);
+            }}
           />
         )}
 
@@ -2891,6 +2956,26 @@ export default function App() {
           }
           pushActivity('settings', 'Setup wizard completed', 'Provider configuration saved.');
         }}
+      />
+
+      {/* Subtle non-blocking Education Mode auto-switch notice */}
+      {educationNotice && (
+        <div
+          role="status"
+          className="fixed top-4 left-1/2 z-[70] -translate-x-1/2 rounded-lg border border-[#DC2626]/40 bg-[#14080A]/95 px-4 py-2 text-[12px] font-medium text-red-100 shadow-xl"
+        >
+          {educationNotice}
+        </div>
+      )}
+
+      {/* Full crimson/charcoal Education Mode Workspace */}
+      <EducationWorkspace
+        open={educationOpen}
+        initialTab={educationTab}
+        initialSubjectId={educationSubjectId}
+        initialPrompt={educationPendingPrompt}
+        onConsumeInitialPrompt={() => setEducationPendingPrompt(null)}
+        onClose={() => setEducationOpen(false)}
       />
     </div>
   );

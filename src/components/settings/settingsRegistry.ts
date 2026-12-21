@@ -4,6 +4,7 @@ import {
   Brain,
   Camera,
   Database,
+  GraduationCap,
   Info,
   LayoutGrid,
   Orbit,
@@ -21,6 +22,7 @@ export type SettingsSectionId =
   | 'vision'
   | 'spatial'
   | 'memory'
+  | 'education'
   | 'pc'
   | 'security'
   | 'appearance'
@@ -83,6 +85,14 @@ export const SETTINGS_SECTIONS: SettingsSectionMeta[] = [
     shortLabel: 'Memory',
     description: 'Long-term recall, private mode, sync, retention, and export',
     icon: Database,
+    group: 'capabilities',
+  },
+  {
+    id: 'education',
+    label: 'Education Mode',
+    shortLabel: 'Education',
+    description: 'Auto-teaching, auto-switch, teaching style, sources, citations, assessments, and spaced repetition',
+    icon: GraduationCap,
     group: 'capabilities',
   },
   {
@@ -150,6 +160,7 @@ export const SETTINGS_SEARCH_INDEX: SettingsSearchItem[] = [
   { id: 'vision-gestures', label: 'Hand, Face, Object & Pose Tracking', description: 'Gesture sensitivity, custom gestures, and spatial settings', section: 'vision', keywords: ['hand', 'face', 'pose', 'object', 'gesture'] },
   { id: 'spatial-holo', label: 'Hologram Mode & AR Settings', description: 'Crimson rendering quality, brightness, particles, grid, GLB/GLTF library, and WebXR AR', section: 'spatial', keywords: ['spatial', 'hologram', 'ar', 'augmented reality', 'webxr', 'gltf', 'glb', '3d', 'calibration', 'particles'] },
   { id: 'mem-records', label: 'Memory Records & Search', description: 'Inspect, edit, delete, import, and export saved memories', section: 'memory', keywords: ['memory', 'history', 'recall', 'search', 'delete', 'export', 'import', 'long-term'] },
+  { id: 'edu-prefs', label: 'Education Mode & Auto-Switch', description: 'Configure teaching style, depth, citations, revision frequency, and auto-switch', section: 'education', keywords: ['education', 'teacher', 'teach', 'study', 'auto-switch', 'citations', 'revision', 'assessment'] },
   { id: 'mem-privacy', label: 'Private Mode & Sync', description: 'Pause persistence, manage connected devices, offline mode', section: 'memory', keywords: ['private', 'incognito', 'sync', 'devices', 'offline', 'retention', 'wipe'] },
   { id: 'pc-perms', label: 'PC Operator Permissions', description: 'Allowed, ask before action, blocked policies and kill switch', section: 'pc', keywords: ['pc', 'automation', 'operator', 'permissions', 'files', 'scripts', 'browser', 'downloads'] },
   { id: 'pc-audit', label: 'Automation Audit Chain', description: 'Hash-chained action history and undo controls', section: 'pc', keywords: ['audit', 'undo', 'history', 'macros', 'kill switch'] },

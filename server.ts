@@ -53,6 +53,7 @@ import {
   sanitizeConversationHistory,
   sanitizeForSpeech,
 } from './src/services/responseSanitizer.ts';
+import { mountEducationRoutes } from './src/services/education/educationRoutes.ts';
 import {
   discoverFreeOpenRouterModels,
   getBrainById,
@@ -467,7 +468,8 @@ async function startServer() {
     if (
       req.path === '/api/vision/analyze' ||
       req.path === '/api/voice/custom-voice/recordings' ||
-      req.path === '/api/voice/stt'
+      req.path === '/api/voice/stt' ||
+      req.path === '/api/v2/education/documents/upload'
     ) {
       next();
       return;
@@ -5773,6 +5775,58 @@ async function startServer() {
 
   mountPhase5Routes(app);
   mountPhase6Routes(app);
+  mountEducationRoutes(app, {
+    getScopeFromReq,
+    resolveOpenRouterKey: resolvePhase1OpenRouterKey,
+    resolveNvidiaKey: resolveNvidiaDirectKey,
+    callUnifiedModel: async (params: {
+      brainId: string;
+      brainName: string;
+      task: string;
+      systemPrompt: string;
+      message: string;
+      history: Array<{ role: 'user' | 'assistant'; content: string }>;
+      apiKey: string;
+      nvidiaApiKey: string;
+      temperature: number;
+      stream: boolean;
+      priority: 'high' | 'normal' | 'background';
+      useCache?: boolean;
+      enableTools?: boolean;
+      userId?: string;
+      onToken?: (delta: string) => void;
+      onFailover?: (ev: unknown) => void;
+    }) => {
+      const res = await callVisionUnifiedModel({
+        brainId: params.brainId,
+        brainName: params.brainName,
+        task: params.task,
+        systemPrompt: params.systemPrompt,
+        message: params.message,
+        history: params.history,
+        apiKey: params.apiKey,
+        nvidiaApiKey: params.nvidiaApiKey,
+        temperature: params.temperature,
+        stream: params.stream,
+        priority: params.priority,
+        useCache: params.useCache,
+        enableTools: params.enableTools,
+        userId: params.userId,
+        onToken: params.onToken,
+        onFailover: params.onFailover as Parameters<typeof callVisionUnifiedModel>[0]['onFailover'],
+      });
+      return {
+        content: res.content,
+        model: res.model,
+        provider: res.provider,
+        fallbackUsed: res.fallbackUsed,
+        failoverFrom: res.failoverFrom
+          ? `${res.failoverFrom.provider}:${res.failoverFrom.model} (${res.failoverFrom.reason})`
+          : null,
+      };
+    },
+    redactError: redactPotentialSecrets,
+  });
   // Multi-provider Groq/Cerebras/Gemini pool routes intentionally disabled (OpenRouter Nemotron-only policy)
 
   // Unknown API routes return JSON 404
