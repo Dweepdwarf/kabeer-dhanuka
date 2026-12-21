@@ -395,7 +395,11 @@ export async function runSyncCycle(
   };
 }
 
+const syncInFlight = new Map<string, Promise<SyncRunResult>>();
+
 export async function syncScopeWithActiveNeon(scopeKey: string): Promise<SyncRunResult> {
+  const active = syncInFlight.get(scopeKey);
+  if (active) return active;
   const pool = createPool();
   if (!pool) {
     return {
@@ -409,12 +413,16 @@ export async function syncScopeWithActiveNeon(scopeKey: string): Promise<SyncRun
       syncedAtIso: null,
     };
   }
-  const adapter = new NeonCloudSyncAdapter(pool);
-  return runSyncCycle(scopeKey, adapter, { retryBackoff: false });
+  const task = runSyncCycle(scopeKey, new NeonCloudSyncAdapter(pool), { retryBackoff: false });
+  syncInFlight.set(scopeKey, task);
+  try {
+    return await task;
+  } finally {
+    if (syncInFlight.get(scopeKey) === task) syncInFlight.delete(scopeKey);
+  }
 }
 
 // --- Optional Automatic Sync Scheduler ---
-
 const autoSyncTimers = new Map<string, ReturnType<typeof setInterval>>();
 const AUTO_SYNC_INTERVAL_MS = 60_000;
 
@@ -429,6 +437,8 @@ export function setAutoSyncEnabled(scopeKey: string, enabled: boolean): boolean 
     autoSyncTimers.delete(scopeKey);
   }
   if (!enabled) return false;
+  // Recover immediately after an app/server restart; subsequent runs are periodic.
+  void syncScopeWithActiveNeon(scopeKey).catch(() => undefined);
   const timer = setInterval(() => {
     void syncScopeWithActiveNeon(scopeKey).catch(() => undefined);
   }, AUTO_SYNC_INTERVAL_MS);
