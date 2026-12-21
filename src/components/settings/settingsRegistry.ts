@@ -17,6 +17,8 @@ export type SettingsSectionId =
   | 'command-centre'
   | 'cognitive'
   | 'intelligence'
+  | 'vision'
+  | 'spatial'
   | 'voice'
   | 'memory'
   | 'education'
@@ -172,7 +174,7 @@ export function mapLegacyTabToSection(tab?: SettingsTab): SettingsSectionId {
     case 'spatial':
     case 'hologram':
     case 'ar':
-      return 'vision';
+      return 'appearance';
     case 'database':
     case 'privacy':
       return 'memory';
