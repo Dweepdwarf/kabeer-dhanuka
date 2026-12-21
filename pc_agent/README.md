@@ -92,3 +92,21 @@ authentication tokens, or use reverse-engineered/private WhatsApp interfaces.
 It does not yet provide a reliable structured chat inbox, background message sync,
 or automated sending. Those require further UI compatibility work and explicit
 per-message confirmation; no message is sent by this implementation.
+
+
+## Multi-app desktop bridge
+
+The local companion now exposes an allowlisted application launcher and status
+catalog for WhatsApp, Discord, Telegram, Instagram and X:
+
+- `GET /desktop/apps` — list supported apps and detected desktop processes.
+- `POST /desktop/apps/{app_id}/launch` — open the native app (WhatsApp,
+  Discord, Telegram) or the official website in the default browser (Instagram, X).
+- `GET /desktop/apps/{app_id}/inspect` — bounded foreground accessibility
+  inspection for supported native desktop apps only.
+
+All routes require the local bearer token and respect the global kill switch.
+Instagram and X are opened in the user's normal browser session; this version
+does not inspect browser tabs or extract cookies. Discord and Telegram can be
+launched and their visible foreground UI can be inspected when their window
+titles are recognised. UI text is untrusted input. No messages are sent.
