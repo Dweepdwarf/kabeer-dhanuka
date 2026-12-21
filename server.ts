@@ -3050,11 +3050,28 @@ async function startServer() {
       if (!pool) throw new Error('Neon connection pool could not be initialized.');
       const migration = await runNeonMigrations(pool);
       const finalHealth = await checkNeonHealth();
+      // Start the first owner-scoped sync immediately after a verified connection.
+      // The sync engine preserves local SQLite records if any cloud operation fails.
+      const dataScope = await resolveDatabaseDataScope(req);
+      const initialSync = finalHealth.connected && finalHealth.migrationUpToDate
+        ? await syncScopeWithActiveNeon(dataScope)
+        : null;
+      if (initialSync?.ok) setAutoSyncEnabled(dataScope, true);
       res.json({
         ok: finalHealth.connected && finalHealth.migrationUpToDate,
         neon: finalHealth,
         vault: { initialized: rotated.status.initialized, hasNeonUrl: rotated.status.hasNeonUrl, version: rotated.status.version },
         migration: { applied: migration.applied, version: migration.version, tablesMissing: migration.missingTables },
+        sync: initialSync ? {
+          ok: initialSync.ok,
+          pushed: initialSync.pushed,
+          pulled: initialSync.pulled,
+          conflicts: initialSync.conflicts,
+          failed: initialSync.failed,
+          error: initialSync.error,
+          syncedAtIso: initialSync.syncedAtIso,
+        } : null,
+        autoSyncEnabled: initialSync?.ok ? isAutoSyncEnabled(dataScope) : false,
       });
     } catch (err) {
       res.status(500).json({ code: 'NEON_SETUP_FAILED', error: sanitizeDatabaseError(err) });
