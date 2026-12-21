@@ -62,3 +62,33 @@ The Windows companion supports a separate native Google OAuth flow using Authori
 The Windows system-tray menu now includes **Google Workspace → Connect account / Connection status / Disconnect account**. The supplied Desktop OAuth client ID is preconfigured in the local companion; no client secret is embedded or required. Use this local tray menu to connect; it runs the OAuth flow on the PC and opens your system browser. The connect endpoint opens the system browser, uses a random state and PKCE S256 verifier, and binds a temporary callback listener to 127.0.0.1. Refresh tokens are stored using Windows Credential Manager via Python keyring; access tokens remain in process memory. No token-returning endpoint exists. Initial consent is read-only for Gmail, Calendar and Drive. The authenticated local API provides read-only endpoints for Gmail message listing/details, Calendar events and Drive files. Writes and messaging are deliberately not exposed by this local OAuth adapter yet.
 
 **Important:** the bearer token must be supplied by a trusted local UI/bridge to call these endpoints. Do not remove the token requirement or expose port 8788 to the LAN/public internet. The tray menu is the supported local control while the browser-to-companion pairing bridge is not yet implemented. The existing Firebase browser sign-in remains separate and unchanged.
+
+
+## Personal WhatsApp — local desktop bridge (early implementation)
+
+VISION can detect and launch the official WhatsApp Desktop application and inspect its
+currently foreground accessibility tree. This is a local companion feature, not a
+WhatsApp Web API integration.
+
+1. Install WhatsApp Desktop from the Microsoft Store or the official
+   [WhatsApp download page](https://www.whatsapp.com/download).
+2. Open WhatsApp on your phone → **Settings → Linked Devices → Link a Device**.
+3. Scan the QR code shown by WhatsApp Desktop and wait for your chats to sync.
+4. Start the VISION tray agent. Its menu now includes **WhatsApp Desktop → Open WhatsApp**
+   and **Connection status**.
+5. The local authenticated companion endpoints are:
+   - `GET http://127.0.0.1:8788/whatsapp/status`
+   - `POST http://127.0.0.1:8788/whatsapp/launch`
+   - `GET http://127.0.0.1:8788/whatsapp/inspect`
+
+These endpoints require the configured `JARVIS_PC_AGENT_TOKEN`, bind only through
+the loopback daemon, and respect the global kill switch for launch/inspection.
+The inspect endpoint only returns a bounded Windows UI Automation tree when a
+WhatsApp window is the foreground window. Treat all returned names/text as
+untrusted message content. It does not read app databases, browser storage,
+authentication tokens, or use reverse-engineered/private WhatsApp interfaces.
+
+**Current limitation:** this is the secure detection/launch/visible-UI foundation.
+It does not yet provide a reliable structured chat inbox, background message sync,
+or automated sending. Those require further UI compatibility work and explicit
+per-message confirmation; no message is sent by this implementation.
