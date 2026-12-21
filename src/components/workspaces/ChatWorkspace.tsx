@@ -53,7 +53,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
   onConsumeEducationPrompt,
 }) => {
   return (
-    <div className="flex h-full w-full flex-col overflow-hidden bg-[#050507]">
+    <div className="vc-chat-workspace flex h-full w-full flex-col overflow-hidden bg-[#050507]">
       {/* Unified Chat / Learning Switcher Bar */}
       <div className="flex h-12 shrink-0 items-center justify-between border-b border-white/[0.06] bg-[#07070A] px-5">
         <div className="flex items-center gap-1">
@@ -126,3 +126,4 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
     </div>
   );
 };
+

@@ -1,3 +1,6 @@
+import './workspace.css';
+import { WorkspaceHeader, WorkspaceNavigation } from './components/WorkspaceChrome';
+import { WorkspaceOverview } from './components/WorkspaceOverview';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity,
@@ -7,13 +10,8 @@ import {
   Eye,
   GraduationCap,
   Home,
-  LogIn,
-  LogOut,
-  Menu,
   MessageSquare,
   Orbit,
-  PanelLeftClose,
-  PanelLeftOpen,
   PlugZap,
   Settings,
   Wrench,
@@ -244,6 +242,8 @@ function loadInitialSettings(): JarvisSettings {
 export default function App() {
   const [section, setSection] = useState<NavSection>('home');
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [coreControlsOpen, setCoreControlsOpen] = useState(false);
+  const [overviewMessage, setOverviewMessage] = useState<string | null>(null);
   const [floatingMode, setFloatingMode] = useState(false);
 
   const [settings, setSettings] = useState<JarvisSettings>(loadInitialSettings);
@@ -2563,353 +2563,79 @@ export default function App() {
     [pushActivity],
   );
 
+  useEffect(() => {
+    if (overviewMessage === null) return;
+    setOverviewMessage(null);
+    handleSendMessage(overviewMessage);
+  }, [overviewMessage, handleSendMessage]);
+
+  const navigateWorkspace = (next: NavSection) => {
+    setMobileMenuOpen(false);
+    setCoreControlsOpen(false);
+    if (next === 'spatial') {
+      if (spatialState.mode === 'off') spatialStore.setMode('hologram', 'Spatial Studio opened');
+    } else if (spatialState.mode !== 'off') {
+      spatialStore.setMode('off');
+    }
+    if (next === 'diagnostics') setSettingsInitialTab('performance');
+    if (next === 'settings') setSettingsInitialTab('appearance');
+    if (next === 'education') {
+      setEducationTab('dashboard');
+      setEducationOpen(true);
+    } else if (next === 'chat' || next === 'research') {
+      setEducationOpen(false);
+    }
+    setSection(next);
+  };
+
   return (
-    <div className="relative flex h-full w-full overflow-hidden bg-[#030208] text-[#F4F3F8]">
-      {/* Desktop Sidebar Rail */}
-      <aside
-        className={`relative hidden md:flex shrink-0 flex-col overflow-hidden border-r border-red-500/15 bg-[#060309] transition-[width] duration-200 ease-out ${
-          settings.sidebarCollapsed ? 'w-[68px]' : 'w-[228px]'
-        }`}
-      >
-        {/* Subtle crimson ambient edge glow matching VISION desktop reference */}
-        <div
-          aria-hidden="true"
-          className="pointer-events-none absolute inset-0"
-          style={{
-            background:
-              'radial-gradient(ellipse 140% 45% at 0% 8%, rgba(220,38,38,0.16), transparent 65%), radial-gradient(ellipse 130% 40% at 0% 96%, rgba(220,38,38,0.14), transparent 62%)',
-          }}
+    <div className="vision-app">
+      <WorkspaceNavigation
+        items={NAV_ITEMS}
+        section={section}
+        collapsed={settings.sidebarCollapsed}
+        mobileOpen={mobileMenuOpen}
+        account={authUser?.displayName || authUser?.email || null}
+        authLoading={authLoading}
+        onNavigate={navigateWorkspace}
+        onCollapse={() => handleUpdateSettings({ sidebarCollapsed: !settings.sidebarCollapsed })}
+        onMobileOpen={setMobileMenuOpen}
+        onSignIn={() => void handleSignIn()}
+        onSignOut={() => void handleSignOut()}
+      />
+      <main className="vc-main">
+        <WorkspaceHeader
+          label={section === 'home' ? 'Overview' : NAV_ITEMS.find((item) => item.key === section)?.label || 'Workspace'}
+          online={isOnline}
+          onNewChat={() => { handleCreateThread(); navigateWorkspace('chat'); }}
         />
-
-        {/* Brand Mark */}
-        <div
-          className={`relative z-10 flex items-center pt-5 pb-4 ${
-            settings.sidebarCollapsed ? 'justify-center px-2' : 'justify-between px-4'
-          }`}
-        >
-          <button
-            type="button"
-            onClick={() => {
-              if (spatialState.mode !== 'off') spatialStore.setMode('off');
-              setSection('home');
+        <div className="vc-stage">
+        {section === 'home' && !coreControlsOpen && (
+          <WorkspaceOverview
+            name={authUser?.displayName || authUser?.email || null}
+            online={isOnline}
+            cameraActive={visionState.status === 'active'}
+            threads={threads}
+            generating={isGenerating}
+            onNavigate={navigateWorkspace}
+            onCoreControls={() => setCoreControlsOpen(true)}
+            onSend={(message) => {
+              handleCreateThread();
+              navigateWorkspace('chat');
+              setOverviewMessage(message);
             }}
-            className="flex min-w-0 items-center gap-3 text-left"
-          >
-            {/* 4-point crimson star mark */}
-            <svg
-              width="28"
-              height="28"
-              viewBox="0 0 32 32"
-              aria-hidden="true"
-              className="shrink-0 drop-shadow-[0_0_12px_rgba(239,68,68,0.65)]"
-            >
-              <path
-                d="M16 1 C17.5 11.5 20.5 14.5 31 16 C20.5 17.5 17.5 20.5 16 31 C14.5 20.5 11.5 17.5 1 16 C11.5 14.5 14.5 11.5 16 1 Z"
-                fill="url(#visionStarGrad)"
-              />
-              <defs>
-                <linearGradient id="visionStarGrad" x1="0" y1="0" x2="32" y2="32">
-                  <stop offset="0%" stopColor="#FF5F6D" />
-                  <stop offset="55%" stopColor="#EF4444" />
-                  <stop offset="100%" stopColor="#B91C1C" />
-                </linearGradient>
-              </defs>
-            </svg>
-            {!settings.sidebarCollapsed && (
-              <div className="min-w-0">
-                <div className="font-[var(--font-display)] text-[17px] font-medium tracking-[0.2em] text-white leading-none">
-                  VISION
-                </div>
-                <div className="mt-1 truncate text-[10px] text-[#A29BB8]">
-                  Your Spatial AI Assistant
-                </div>
-              </div>
-            )}
-          </button>
-          {!settings.sidebarCollapsed && (
-            <button
-              type="button"
-              onClick={() =>
-                handleUpdateSettings({ sidebarCollapsed: !settings.sidebarCollapsed })
-              }
-              title="Collapse sidebar"
-              aria-label="Collapse sidebar"
-              className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-[#7D7794] transition-colors hover:bg-white/[0.06] hover:text-white"
-            >
-              <PanelLeftClose className="h-3.5 w-3.5" />
-            </button>
-          )}
-        </div>
-
-        {settings.sidebarCollapsed && (
-          <div className="relative z-10 flex justify-center pb-2">
-            <button
-              type="button"
-              onClick={() => handleUpdateSettings({ sidebarCollapsed: false })}
-              title="Expand sidebar"
-              aria-label="Expand sidebar"
-              className="flex h-7 w-7 items-center justify-center rounded-lg text-[#7D7794] hover:bg-white/[0.06] hover:text-white"
-            >
-              <PanelLeftOpen className="h-3.5 w-3.5" />
-            </button>
-          </div>
+            onSelectThread={(id) => {
+              setActiveThreadId(id);
+              setChatError(null);
+              setChatErrorCode(null);
+              navigateWorkspace('chat');
+            }}
+          />
         )}
-
-        {/* 12-Item Desktop Navigation */}
-        <nav className="relative z-10 flex-1 overflow-y-auto px-2.5 py-1 space-y-0.5" aria-label="Primary navigation">
-          {NAV_ITEMS.map((item) => {
-            const Icon = item.icon;
-            const active =
-              section === item.key ||
-              (item.key === 'chat' && section === 'conversations' && !educationOpen) ||
-              (item.key === 'education' && section === 'chat' && educationOpen);
-            return (
-              <button
-                key={item.key}
-                type="button"
-                onClick={() => {
-                  if (item.key === 'spatial') {
-                    if (spatialState.mode === 'off') {
-                      spatialStore.setMode('hologram', 'Spatial Studio opened');
-                    }
-                    setSection('spatial');
-                  } else {
-                    if (spatialState.mode !== 'off') {
-                      spatialStore.setMode('off');
-                    }
-                    if (item.key === 'education') {
-                      setEducationTab('dashboard');
-                      setEducationOpen(true);
-                      setSection('education');
-                    } else if (item.key === 'chat') {
-                      setEducationOpen(false);
-                      setSection('chat');
-                    } else if (item.key === 'research') {
-                      setEducationOpen(false);
-                      setSection('research');
-                    } else if (item.key === 'diagnostics') {
-                      setSettingsInitialTab('performance');
-                      setSection('diagnostics');
-                    } else if (item.key === 'settings') {
-                      setSettingsInitialTab('appearance');
-                      setSection('settings');
-                    } else {
-                      setSection(item.key);
-                    }
-                  }
-                }}
-                title={settings.sidebarCollapsed ? item.label : undefined}
-                aria-label={item.label}
-                aria-current={active ? 'page' : undefined}
-                className={`group relative flex w-full items-center rounded-xl py-2.5 text-[13px] font-medium transition-all duration-150 whitespace-nowrap ${
-                  settings.sidebarCollapsed ? 'justify-center px-0' : 'gap-3 px-3'
-                } ${
-                  active
-                    ? 'border border-red-500/55 bg-gradient-to-r from-[#DC2626]/38 via-[#991B1B]/18 to-transparent text-white shadow-[0_0_20px_rgba(220,38,38,0.2)]'
-                    : 'border border-transparent text-[#A8A1BF] hover:bg-white/[0.04] hover:text-white'
-                }`}
-              >
-                <Icon
-                  className={`h-4 w-4 shrink-0 transition ${
-                    active ? 'text-white' : 'text-[#847D9B] group-hover:text-white'
-                  }`}
-                />
-                {!settings.sidebarCollapsed && (
-                  <>
-                    <span className="flex-1 text-left truncate">{item.label}</span>
-                    {item.badge && (
-                      <span className="rounded-md bg-violet-500/20 px-1.5 py-0.5 text-[10px] font-medium text-violet-300">
-                        {item.badge}
-                      </span>
-                    )}
-                  </>
-                )}
-              </button>
-            );
-          })}
-        </nav>
-
-        {/* Bottom Workspace Profile + Readiness */}
-        <div className="relative z-10 space-y-2 border-t border-white/[0.07] p-2.5">
-          {authUser ? (
-            <div
-              className={`flex items-center rounded-xl border border-white/[0.08] bg-[#0D0814]/85 p-2 text-[12px] ${
-                settings.sidebarCollapsed ? 'justify-center' : 'justify-between gap-2'
-              }`}
-            >
-              <div className="flex min-w-0 items-center gap-2.5">
-                <span className="grid h-8 w-8 shrink-0 place-items-center rounded-full border border-white/15 bg-gradient-to-br from-violet-500/35 to-red-500/30 text-[12px] font-semibold text-white">
-                  {(authUser.displayName || authUser.email || 'U').slice(0, 1).toUpperCase()}
-                </span>
-                {!settings.sidebarCollapsed && (
-                  <div className="min-w-0">
-                    <div className="truncate text-[12px] font-medium text-white">
-                      {authUser.displayName || authUser.email?.split('@')[0] || 'Signed in'}
-                    </div>
-                    <div className="truncate text-[10px] text-[#8E87A5]">
-                      {authUser.email || 'Google Account'}
-                    </div>
-                  </div>
-                )}
-              </div>
-              {!settings.sidebarCollapsed && (
-                <button
-                  type="button"
-                  onClick={() => void handleSignOut()}
-                  aria-label="Sign out"
-                  title="Sign out"
-                  className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-[#7D7794] hover:bg-white/[0.08] hover:text-white"
-                >
-                  <LogOut className="h-3.5 w-3.5" />
-                </button>
-              )}
-            </div>
-          ) : (
-            <button
-              type="button"
-              onClick={() => void handleSignIn()}
-              disabled={authLoading}
-              title={settings.sidebarCollapsed ? 'Sign in' : undefined}
-              className={`flex w-full items-center rounded-xl border border-white/[0.08] bg-[#0D0814]/85 p-2 text-left text-[12px] text-[#E4DFF2] transition hover:border-violet-400/40 hover:bg-[#140D20] disabled:opacity-50 ${
-                settings.sidebarCollapsed ? 'justify-center' : 'gap-2.5'
-              }`}
-            >
-              <span className="grid h-8 w-8 shrink-0 place-items-center rounded-full border border-white/15 bg-gradient-to-br from-violet-500/30 to-red-500/25 text-white">
-                <LogIn className="h-3.5 w-3.5" />
-              </span>
-              {!settings.sidebarCollapsed && (
-                <div className="min-w-0 flex-1">
-                  <div className="truncate font-medium text-white">Local Workspace</div>
-                  <div className="truncate text-[10px] text-[#8E87A5]">Sign in for cloud sync</div>
-                </div>
-              )}
-            </button>
-          )}
-
-          <button
-            type="button"
-            onClick={() => {
-              setSettingsInitialTab('performance');
-              setSection('diagnostics');
-            }}
-            className={`flex w-full items-center rounded-xl border border-emerald-500/20 bg-[#08120F]/75 py-2 text-[11px] transition hover:border-emerald-400/40 ${
-              settings.sidebarCollapsed ? 'justify-center px-0' : 'justify-between gap-2 px-3'
-            }`}
-          >
-            <div className="flex min-w-0 items-center gap-2">
-              <span
-                className={`h-2 w-2 shrink-0 rounded-full ${
-                  egressStatus.offline ? 'bg-amber-400' : 'bg-emerald-400'
-                }`}
-              />
-              {!settings.sidebarCollapsed && (
-                <div className="min-w-0 text-left leading-tight">
-                  <div className="truncate font-medium text-emerald-300">
-                    {egressStatus.offline ? 'Local Mode' : 'System Ready'}
-                  </div>
-                  <div className="truncate text-[9.5px] text-[#84968F]">
-                    {egressStatus.offline ? 'Offline SQLite' : 'v3.0 Desktop UI'}
-                  </div>
-                </div>
-              )}
-            </div>
-          </button>
-        </div>
-      </aside>
-
-      {/* Mobile Top Bar & Slide Drawer */}
-      <div className="md:hidden fixed top-0 left-0 right-0 z-40 flex items-center justify-between border-b border-white/[0.08] bg-[#060309]/95 px-4 py-3 backdrop-blur-xl">
-        <div className="flex items-center gap-2.5">
-          <svg width="20" height="20" viewBox="0 0 32 32" aria-hidden="true">
-            <path
-              d="M16 1 C17.5 11.5 20.5 14.5 31 16 C20.5 17.5 17.5 20.5 16 31 C14.5 20.5 11.5 17.5 1 16 C11.5 14.5 14.5 11.5 16 1 Z"
-              fill="#EF4444"
-            />
-          </svg>
-          <span className="font-[var(--font-display)] text-[15px] font-medium tracking-[0.2em] text-white">
-            VISION
-          </span>
-        </div>
-        <button
-          type="button"
-          onClick={() => setMobileMenuOpen((v) => !v)}
-          aria-label="Toggle navigation menu"
-          className="flex h-8 w-8 items-center justify-center rounded-lg text-[#A8A1BF] hover:text-white"
-        >
-          {mobileMenuOpen ? <X className="h-4 w-4" /> : <Menu className="h-4 w-4" />}
-        </button>
-      </div>
-
-      {mobileMenuOpen && (
-        <div
-          className="md:hidden fixed inset-0 z-40 bg-black/70 pt-14"
-          onClick={() => setMobileMenuOpen(false)}
-        >
-          <nav
-            className="w-60 h-full border-r border-white/[0.06] bg-[#07070A] p-3 space-y-1"
-            onClick={(e) => e.stopPropagation()}
-          >
-            {NAV_ITEMS.map((item) => {
-              const Icon = item.icon;
-              const active =
-                section === item.key ||
-                (item.key === 'chat' && section === 'conversations');
-              return (
-                <button
-                  key={item.key}
-                  type="button"
-                  onClick={() => {
-                    if (item.key === 'spatial') {
-                      if (spatialState.mode === 'off') {
-                        spatialStore.setMode('hologram', 'Spatial Studio opened');
-                      }
-                    } else if (spatialState.mode !== 'off') {
-                      spatialStore.setMode('off');
-                    }
-                    setSection(item.key);
-                    setMobileMenuOpen(false);
-                  }}
-                  className={`flex w-full items-center gap-3 rounded-lg px-3.5 py-2.5 text-[13px] font-medium ${
-                    active ? 'bg-[#DC2626]/14 text-[#F2F2F5]' : 'text-[#8B8B96]'
-                  }`}
-                >
-                  <Icon className={`h-4 w-4 shrink-0 ${active ? 'text-[#EF4444]' : ''}`} />
-                  <span>{item.label}</span>
-                </button>
-              );
-            })}
-            {authUser ? (
-              <button
-                type="button"
-                onClick={() => {
-                  setMobileMenuOpen(false);
-                  void handleSignOut();
-                }}
-                className="mt-4 flex w-full items-center gap-3 border-t border-white/[0.06] px-3.5 pt-4 pb-2 text-[13px] text-[#8B8B96]"
-              >
-                <LogOut className="h-4 w-4 shrink-0" />
-                <span className="truncate">Sign out</span>
-              </button>
-            ) : (
-              <button
-                type="button"
-                onClick={() => {
-                  setMobileMenuOpen(false);
-                  void handleSignIn();
-                }}
-                className="mt-4 flex w-full items-center gap-3 border-t border-white/[0.06] px-3.5 pt-4 pb-2 text-[13px] text-[#C4C4CE]"
-              >
-                <LogIn className="h-4 w-4 shrink-0 text-[#EF4444]" />
-                <span>Sign in for Memory</span>
-              </button>
-            )}
-          </nav>
-        </div>
-      )}
-
-      {/* Main Content Stage — 9 Dedicated Workspaces */}
-      <main className="flex-1 min-w-0 h-full pt-[53px] md:pt-0">
-        {section === 'home' && (
+        {section === 'home' && coreControlsOpen && (
+          <div className="vc-core-stage">
+            <button type="button" className="vc-core-return" onClick={() => setCoreControlsOpen(false)}>← Back to overview</button>
+            <div className="vc-core-body">
           <Dashboard
             emotion={emotion}
             sphereState={sphereState}
@@ -3017,6 +2743,8 @@ export default function App() {
               setSection('education');
             }}
           />
+            </div>
+          </div>
         )}
 
         {(section === 'chat' || section === 'conversations' || section === 'education' || section === 'research') && (
@@ -3168,6 +2896,7 @@ export default function App() {
             }}
           />
         )}
+        </div>
       </main>
 
       {/* Compact Floating Assistant Simulation Overlay (strictly opt-in) */}
@@ -3367,3 +3096,4 @@ export default function App() {
     </div>
   );
 }
+

@@ -114,7 +114,7 @@ export const ChatInterface: React.FC<ChatInterfaceProps> = ({
   };
 
   return (
-    <div className="flex h-full w-full overflow-hidden bg-[#050507]">
+    <div className="vc-chat-interface flex h-full w-full overflow-hidden bg-[#050507]">
       {/* Thread List */}
       <aside className="hidden sm:flex w-[264px] shrink-0 flex-col border-r border-white/[0.06] bg-[#08080B]">
         <div className="flex items-center justify-between px-4 pt-4 pb-3">
@@ -631,7 +631,7 @@ export const ChatInterface: React.FC<ChatInterfaceProps> = ({
                   type="submit"
                   disabled={!draft.trim() || isGenerating}
                   aria-label={isGenerating ? 'Generating response' : 'Send message'}
-                  className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-[#DC2626] text-white transition-colors hover:bg-[#EF4444] disabled:bg-white/[0.08] disabled:text-[#5C5C66]"
+                  className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-[#64e1c3] text-[#082b25] transition-colors hover:bg-[#9af4dc] disabled:bg-white/[0.08] disabled:text-[#5C5C66]"
                 >
                   {isGenerating ? (
                     <Loader2 className="h-4 w-4 animate-spin" />
@@ -647,3 +647,4 @@ export const ChatInterface: React.FC<ChatInterfaceProps> = ({
     </div>
   );
 };
+

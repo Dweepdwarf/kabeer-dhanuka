@@ -248,10 +248,10 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
 
   // Scoped CSS variable override so Settings renders in obsidian + crimson without changing main app theme
   const crimsonScopeStyle = {
-    '--jarvis-accent': '#DC2626',
-    '--jarvis-accent-soft': '#EF4444',
-    '--jarvis-accent-tint': 'rgba(220, 38, 38, 0.14)',
-    '--jarvis-accent-glow': 'rgba(220, 38, 38, 0.24)',
+    '--jarvis-accent': '#64e1c3',
+    '--jarvis-accent-soft': '#a6f3df',
+    '--jarvis-accent-tint': 'rgba(100, 225, 195, 0.14)',
+    '--jarvis-accent-glow': 'rgba(100, 225, 195, 0.24)',
   } as React.CSSProperties;
 
   const handleToggleQuickSilent = async () => {
@@ -421,7 +421,7 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
   return (
     <div
       style={crimsonScopeStyle}
-      className="relative flex h-full w-full bg-[#030208] text-[#F4F3F8]"
+      className="vc-settings-workspace relative flex h-full w-full bg-[#030208] text-[#F4F3F8]"
     >
       {/* Desktop sidebar */}
       <aside className="hidden w-60 shrink-0 border-r border-white/[0.08] bg-[#060309] md:block">
@@ -872,4 +872,5 @@ const SubTabBar: React.FC<{
     ))}
   </div>
 );
+
 
