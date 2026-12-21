@@ -1,9 +1,11 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity,
+  Compass,
   Cpu,
   Database,
   Eye,
+  GraduationCap,
   Home,
   LogIn,
   LogOut,
@@ -14,6 +16,7 @@ import {
   PanelLeftOpen,
   PlugZap,
   Settings,
+  Wrench,
   X,
 } from 'lucide-react';
 import { onAuthStateChanged, type User } from 'firebase/auth';
@@ -176,14 +179,20 @@ const NAV_ITEMS: Array<{
   key: NavSection;
   label: string;
   icon: React.ComponentType<{ className?: string }>;
+  badge?: string;
 }> = [
   { key: 'home', label: 'Home', icon: Home },
-  { key: 'chat', label: 'Conversations', icon: MessageSquare },
+  { key: 'chat', label: 'Chat', icon: MessageSquare },
+  { key: 'education', label: 'Education', icon: GraduationCap, badge: 'Auto' },
+  { key: 'vision', label: 'Vision', icon: Eye },
+  { key: 'spatial', label: 'Spatial', icon: Orbit },
   { key: 'automation', label: 'Automation', icon: Cpu },
   { key: 'integrations', label: 'Integrations', icon: PlugZap },
   { key: 'memory', label: 'Memory', icon: Database },
-  { key: 'activity', label: 'Activity', icon: Activity },
+  { key: 'research', label: 'Research', icon: Compass },
+  { key: 'tools', label: 'Tools', icon: Wrench },
   { key: 'settings', label: 'Settings', icon: Settings },
+  { key: 'diagnostics', label: 'Diagnostics', icon: Activity },
 ];
 
 function loadInitialSettings(): JarvisSettings {
@@ -215,6 +224,10 @@ function loadInitialSettings(): JarvisSettings {
           typeof parsed.masterMicEnabled === 'boolean'
             ? parsed.masterMicEnabled
             : DEFAULT_SETTINGS.masterMicEnabled,
+        wakePhrases:
+          Array.isArray(parsed.wakePhrases) && parsed.wakePhrases.length > 0
+            ? parsed.wakePhrases
+            : DEFAULT_SETTINGS.wakePhrases,
         sleepCommands: Array.isArray(parsed.sleepCommands)
           ? parsed.sleepCommands
           : DEFAULT_SETTINGS.sleepCommands,
@@ -541,24 +554,9 @@ export default function App() {
     }
   }, []);
 
-  // Check OpenRouter readiness + offer Setup Wizard once when not yet configured
+  // Refresh provider readiness silently without auto-popping an API-key wizard on arrival
   useEffect(() => {
-    let cancelled = false;
-    let dismissed = false;
-    try {
-      dismissed = window.localStorage.getItem(WIZARD_DISMISSED_KEY) === '1';
-    } catch {
-      dismissed = false;
-    }
-
-    void refreshOpenRouterStatus().then((overview) => {
-      if (!cancelled && overview && !overview.providers.openrouter.configured && !dismissed) {
-        setWizardOpen(true);
-      }
-    });
-    return () => {
-      cancelled = true;
-    };
+    void refreshOpenRouterStatus();
   }, [refreshOpenRouterStatus]);
 
   // Subscribe to persistent SpatialStore and isolated Exclusive Sphere Control
@@ -705,6 +703,7 @@ export default function App() {
           listeningMode: next.listeningMode,
           masterMicEnabled: next.masterMicEnabled,
           wakeWordEnabled: next.wakeWordEnabled,
+          wakePhrases: next.wakePhrases,
           sleepCommands: next.sleepCommands,
           preferredLanguage: next.preferredLanguage,
           autoLanguageDetection: next.autoLanguageDetection,
@@ -2079,6 +2078,7 @@ export default function App() {
       listeningMode: cur.listeningMode,
       masterMicEnabled: cur.masterMicEnabled,
       wakeWordEnabled: cur.wakeWordEnabled,
+      wakePhrases: cur.wakePhrases,
       sleepCommands: cur.sleepCommands,
       preferredLanguage: cur.preferredLanguage,
       autoLanguageDetection: cur.autoLanguageDetection,
@@ -2195,6 +2195,40 @@ export default function App() {
     stopVoiceSession,
     wakeStandbyActive,
   ]);
+
+  const handleWakeVision = useCallback(async () => {
+    const cur = settingsRef.current;
+    const primaryWake = (cur.wakePhrases?.[0] || 'vision').trim();
+    if (!cur.masterMicEnabled) {
+      handleUpdateSettings({ masterMicEnabled: true, wakeWordEnabled: true, listeningMode: 'wake-word' });
+    } else if (!cur.wakeWordEnabled) {
+      handleUpdateSettings({ wakeWordEnabled: true, listeningMode: 'wake-word' });
+    }
+    setChatError(null);
+    setSphereState('idle');
+    setVoiceActive(true);
+    const cfg = await buildVoiceConfig();
+    cfg.masterMicEnabled = true;
+    cfg.wakeWordEnabled = true;
+    cfg.listeningMode = 'wake-word';
+    cfg.wakePhrases = cur.wakePhrases?.length ? cur.wakePhrases : ['vision', 'hey vision'];
+    pushActivity('voice', 'VISION Wake Armed', `Listening locally for "${primaryWake}".`);
+    await voiceOrchestrator.startWakeStandby(cfg, buildVoiceCallbacks());
+  }, [buildVoiceCallbacks, buildVoiceConfig, handleUpdateSettings, pushActivity]);
+
+  const handleSleepVision = useCallback(() => {
+    voiceOrchestrator.interruptPlayback();
+    const cur = settingsRef.current;
+    const primaryWake = (cur.wakePhrases?.[0] || 'vision').trim();
+    if (conversationActive || voiceOrchestrator.isConversationActive) {
+      voiceOrchestrator.endConversation(`Sleeping · Say "${primaryWake}" to wake.`);
+    } else {
+      stopVoiceSession();
+      setVoiceCaption(`Sleeping · Click Wake or say "${primaryWake}" to listen.`);
+    }
+    setSphereState('sleeping');
+    pushActivity('voice', 'VISION Sleep', 'Sphere entered sleep mode.');
+  }, [conversationActive, pushActivity, stopVoiceSession]);
 
   const handleToggleConversationMic = useCallback(async () => {
     const cur = settingsRef.current;
@@ -2530,51 +2564,105 @@ export default function App() {
   );
 
   return (
-    <div className="relative flex h-full w-full overflow-hidden bg-[#050507] text-[#F2F2F5]">
-      {/* Collapsible Desktop Sidebar */}
+    <div className="relative flex h-full w-full overflow-hidden bg-[#030208] text-[#F4F3F8]">
+      {/* Desktop Sidebar Rail */}
       <aside
-        className={`hidden md:flex shrink-0 flex-col border-r border-white/[0.06] bg-[#07070A] transition-[width] duration-200 ease-out ${
-          settings.sidebarCollapsed ? 'w-[64px]' : 'w-[228px]'
+        className={`relative hidden md:flex shrink-0 flex-col overflow-hidden border-r border-red-500/15 bg-[#060309] transition-[width] duration-200 ease-out ${
+          settings.sidebarCollapsed ? 'w-[68px]' : 'w-[228px]'
         }`}
       >
+        {/* Subtle crimson ambient edge glow matching VISION desktop reference */}
         <div
-          className={`flex items-center pt-6 pb-5 ${
-            settings.sidebarCollapsed ? 'justify-center px-2' : 'justify-between px-5'
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-0"
+          style={{
+            background:
+              'radial-gradient(ellipse 140% 45% at 0% 8%, rgba(220,38,38,0.16), transparent 65%), radial-gradient(ellipse 130% 40% at 0% 96%, rgba(220,38,38,0.14), transparent 62%)',
+          }}
+        />
+
+        {/* Brand Mark */}
+        <div
+          className={`relative z-10 flex items-center pt-5 pb-4 ${
+            settings.sidebarCollapsed ? 'justify-center px-2' : 'justify-between px-4'
           }`}
         >
-          {!settings.sidebarCollapsed && (
-            <div className="min-w-0">
-              <div className="text-[15px] font-medium tracking-[0.22em] text-[#F2F2F5]">
-                VISION
-              </div>
-              <div className="mt-0.5 text-[10.5px] text-[#5C5C66]">
-                Autonomous Sphere 2.0
-              </div>
-            </div>
-          )}
           <button
             type="button"
-            onClick={() =>
-              handleUpdateSettings({ sidebarCollapsed: !settings.sidebarCollapsed })
-            }
-            title={settings.sidebarCollapsed ? 'Expand sidebar' : 'Collapse sidebar'}
-            aria-label={settings.sidebarCollapsed ? 'Expand sidebar' : 'Collapse sidebar'}
-            className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-[#7A7A86] transition-colors hover:bg-white/[0.05] hover:text-[#F2F2F5]"
+            onClick={() => {
+              if (spatialState.mode !== 'off') spatialStore.setMode('off');
+              setSection('home');
+            }}
+            className="flex min-w-0 items-center gap-3 text-left"
           >
-            {settings.sidebarCollapsed ? (
-              <PanelLeftOpen className="h-4 w-4" />
-            ) : (
-              <PanelLeftClose className="h-4 w-4" />
+            {/* 4-point crimson star mark */}
+            <svg
+              width="28"
+              height="28"
+              viewBox="0 0 32 32"
+              aria-hidden="true"
+              className="shrink-0 drop-shadow-[0_0_12px_rgba(239,68,68,0.65)]"
+            >
+              <path
+                d="M16 1 C17.5 11.5 20.5 14.5 31 16 C20.5 17.5 17.5 20.5 16 31 C14.5 20.5 11.5 17.5 1 16 C11.5 14.5 14.5 11.5 16 1 Z"
+                fill="url(#visionStarGrad)"
+              />
+              <defs>
+                <linearGradient id="visionStarGrad" x1="0" y1="0" x2="32" y2="32">
+                  <stop offset="0%" stopColor="#FF5F6D" />
+                  <stop offset="55%" stopColor="#EF4444" />
+                  <stop offset="100%" stopColor="#B91C1C" />
+                </linearGradient>
+              </defs>
+            </svg>
+            {!settings.sidebarCollapsed && (
+              <div className="min-w-0">
+                <div className="font-[var(--font-display)] text-[17px] font-medium tracking-[0.2em] text-white leading-none">
+                  VISION
+                </div>
+                <div className="mt-1 truncate text-[10px] text-[#A29BB8]">
+                  Your Spatial AI Assistant
+                </div>
+              </div>
             )}
           </button>
+          {!settings.sidebarCollapsed && (
+            <button
+              type="button"
+              onClick={() =>
+                handleUpdateSettings({ sidebarCollapsed: !settings.sidebarCollapsed })
+              }
+              title="Collapse sidebar"
+              aria-label="Collapse sidebar"
+              className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-[#7D7794] transition-colors hover:bg-white/[0.06] hover:text-white"
+            >
+              <PanelLeftClose className="h-3.5 w-3.5" />
+            </button>
+          )}
         </div>
 
-        <nav className="flex-1 overflow-y-auto px-2.5 space-y-0.5" aria-label="Primary navigation">
+        {settings.sidebarCollapsed && (
+          <div className="relative z-10 flex justify-center pb-2">
+            <button
+              type="button"
+              onClick={() => handleUpdateSettings({ sidebarCollapsed: false })}
+              title="Expand sidebar"
+              aria-label="Expand sidebar"
+              className="flex h-7 w-7 items-center justify-center rounded-lg text-[#7D7794] hover:bg-white/[0.06] hover:text-white"
+            >
+              <PanelLeftOpen className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        )}
+
+        {/* 12-Item Desktop Navigation */}
+        <nav className="relative z-10 flex-1 overflow-y-auto px-2.5 py-1 space-y-0.5" aria-label="Primary navigation">
           {NAV_ITEMS.map((item) => {
             const Icon = item.icon;
             const active =
               section === item.key ||
-              (item.key === 'chat' && section === 'conversations');
+              (item.key === 'chat' && section === 'conversations' && !educationOpen) ||
+              (item.key === 'education' && section === 'chat' && educationOpen);
             return (
               <button
                 key={item.key}
@@ -2584,127 +2672,169 @@ export default function App() {
                     if (spatialState.mode === 'off') {
                       spatialStore.setMode('hologram', 'Spatial Studio opened');
                     }
-                  } else if (spatialState.mode !== 'off') {
-                    spatialStore.setMode('off');
+                    setSection('spatial');
+                  } else {
+                    if (spatialState.mode !== 'off') {
+                      spatialStore.setMode('off');
+                    }
+                    if (item.key === 'education') {
+                      setEducationTab('dashboard');
+                      setEducationOpen(true);
+                      setSection('education');
+                    } else if (item.key === 'chat') {
+                      setEducationOpen(false);
+                      setSection('chat');
+                    } else if (item.key === 'research') {
+                      setEducationOpen(false);
+                      setSection('research');
+                    } else if (item.key === 'diagnostics') {
+                      setSettingsInitialTab('performance');
+                      setSection('diagnostics');
+                    } else if (item.key === 'settings') {
+                      setSettingsInitialTab('appearance');
+                      setSection('settings');
+                    } else {
+                      setSection(item.key);
+                    }
                   }
-                  setSection(item.key);
                 }}
                 title={settings.sidebarCollapsed ? item.label : undefined}
                 aria-label={item.label}
                 aria-current={active ? 'page' : undefined}
-                className={`group relative flex w-full items-center rounded-lg py-2.5 text-[13px] font-medium transition-colors duration-150 whitespace-nowrap ${
+                className={`group relative flex w-full items-center rounded-xl py-2.5 text-[13px] font-medium transition-all duration-150 whitespace-nowrap ${
                   settings.sidebarCollapsed ? 'justify-center px-0' : 'gap-3 px-3'
                 } ${
                   active
-                    ? 'bg-[#DC2626]/12 text-[#F2F2F5]'
-                    : 'text-[#8B8B96] hover:bg-white/[0.03] hover:text-[#D4D4DC]'
+                    ? 'border border-red-500/55 bg-gradient-to-r from-[#DC2626]/38 via-[#991B1B]/18 to-transparent text-white shadow-[0_0_20px_rgba(220,38,38,0.2)]'
+                    : 'border border-transparent text-[#A8A1BF] hover:bg-white/[0.04] hover:text-white'
                 }`}
               >
-                {active && (
-                  <span
-                    aria-hidden="true"
-                    className="absolute left-0 top-2 bottom-2 w-[2px] rounded-full bg-[#DC2626]"
-                  />
-                )}
                 <Icon
-                  className={`h-4 w-4 shrink-0 ${
-                    active ? 'text-[#EF4444]' : 'text-[#5C5C66] group-hover:text-[#9A9AA6]'
+                  className={`h-4 w-4 shrink-0 transition ${
+                    active ? 'text-white' : 'text-[#847D9B] group-hover:text-white'
                   }`}
                 />
                 {!settings.sidebarCollapsed && (
-                  <span className="flex-1 text-left">{item.label}</span>
+                  <>
+                    <span className="flex-1 text-left truncate">{item.label}</span>
+                    {item.badge && (
+                      <span className="rounded-md bg-violet-500/20 px-1.5 py-0.5 text-[10px] font-medium text-violet-300">
+                        {item.badge}
+                      </span>
+                    )}
+                  </>
                 )}
               </button>
             );
           })}
         </nav>
 
-        <div className="border-t border-white/[0.06] p-2.5 space-y-1">
-          <button
-            type="button"
-            onClick={() => {
-              setSettingsInitialTab('database');
-              setSection('settings');
-            }}
-            title={
-              egressStatus.offline
-                ? 'Offline local mode active'
-                : egressStatus.leavingDevice
-                  ? `Leaving device (${egressStatus.privacyLevel})`
-                  : 'Kept on device'
-            }
-            className={`flex w-full items-center rounded-xl py-1.5 text-[11px] transition-colors hover:bg-white/[0.03] ${
-              settings.sidebarCollapsed ? 'justify-center px-0' : 'gap-2.5 px-3.5'
-            }`}
-          >
-            <span
-              className={`h-2 w-2 shrink-0 rounded-full ${
-                egressStatus.offline
-                  ? 'bg-rose-400'
-                  : egressStatus.leavingDevice
-                    ? 'bg-amber-400'
-                    : 'bg-emerald-400'
-              }`}
-            />
-            {!settings.sidebarCollapsed && (
-              <span className="truncate text-[#8B8B96]">
-                {egressStatus.offline
-                  ? 'Offline · local only'
-                  : egressStatus.leavingDevice
-                    ? `Cloud · ${egressStatus.privacyLevel}`
-                    : 'On-device private'}
-              </span>
-            )}
-          </button>
+        {/* Bottom Workspace Profile + Readiness */}
+        <div className="relative z-10 space-y-2 border-t border-white/[0.07] p-2.5">
           {authUser ? (
             <div
-              className={`flex items-center rounded-xl py-2 text-[12px] text-[#A1A1AA] ${
-                settings.sidebarCollapsed ? 'justify-center px-0' : 'justify-between gap-2 px-3'
+              className={`flex items-center rounded-xl border border-white/[0.08] bg-[#0D0814]/85 p-2 text-[12px] ${
+                settings.sidebarCollapsed ? 'justify-center' : 'justify-between gap-2'
               }`}
             >
-              {!settings.sidebarCollapsed && (
-                <span className="truncate min-w-0" title={authUser.email ?? 'Signed in'}>
-                  {authUser.email ?? 'Signed in'}
+              <div className="flex min-w-0 items-center gap-2.5">
+                <span className="grid h-8 w-8 shrink-0 place-items-center rounded-full border border-white/15 bg-gradient-to-br from-violet-500/35 to-red-500/30 text-[12px] font-semibold text-white">
+                  {(authUser.displayName || authUser.email || 'U').slice(0, 1).toUpperCase()}
                 </span>
+                {!settings.sidebarCollapsed && (
+                  <div className="min-w-0">
+                    <div className="truncate text-[12px] font-medium text-white">
+                      {authUser.displayName || authUser.email?.split('@')[0] || 'Signed in'}
+                    </div>
+                    <div className="truncate text-[10px] text-[#8E87A5]">
+                      {authUser.email || 'Google Account'}
+                    </div>
+                  </div>
+                )}
+              </div>
+              {!settings.sidebarCollapsed && (
+                <button
+                  type="button"
+                  onClick={() => void handleSignOut()}
+                  aria-label="Sign out"
+                  title="Sign out"
+                  className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-[#7D7794] hover:bg-white/[0.08] hover:text-white"
+                >
+                  <LogOut className="h-3.5 w-3.5" />
+                </button>
               )}
-              <button
-                type="button"
-                onClick={() => void handleSignOut()}
-                aria-label="Sign out"
-                title="Sign out"
-                className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-[#5C5C66] hover:bg-white/[0.06] hover:text-[#F2F2F5]"
-              >
-                <LogOut className="h-3.5 w-3.5" />
-              </button>
             </div>
           ) : (
             <button
               type="button"
               onClick={() => void handleSignIn()}
               disabled={authLoading}
-              title={settings.sidebarCollapsed ? 'Sign in for Memory' : undefined}
-              aria-label="Sign in for Memory"
-              className={`flex w-full items-center rounded-xl py-2.5 text-[13px] text-[#C4C4CE] transition-colors hover:bg-white/[0.04] hover:text-[#F2F2F5] whitespace-nowrap disabled:opacity-50 ${
-                settings.sidebarCollapsed ? 'justify-center px-0' : 'gap-3 px-3.5'
+              title={settings.sidebarCollapsed ? 'Sign in' : undefined}
+              className={`flex w-full items-center rounded-xl border border-white/[0.08] bg-[#0D0814]/85 p-2 text-left text-[12px] text-[#E4DFF2] transition hover:border-violet-400/40 hover:bg-[#140D20] disabled:opacity-50 ${
+                settings.sidebarCollapsed ? 'justify-center' : 'gap-2.5'
               }`}
             >
-              <LogIn className="h-4 w-4 shrink-0 text-[var(--jarvis-accent-soft)]" />
-              {!settings.sidebarCollapsed && <span>Sign in for Memory</span>}
+              <span className="grid h-8 w-8 shrink-0 place-items-center rounded-full border border-white/15 bg-gradient-to-br from-violet-500/30 to-red-500/25 text-white">
+                <LogIn className="h-3.5 w-3.5" />
+              </span>
+              {!settings.sidebarCollapsed && (
+                <div className="min-w-0 flex-1">
+                  <div className="truncate font-medium text-white">Local Workspace</div>
+                  <div className="truncate text-[10px] text-[#8E87A5]">Sign in for cloud sync</div>
+                </div>
+              )}
             </button>
           )}
+
+          <button
+            type="button"
+            onClick={() => {
+              setSettingsInitialTab('performance');
+              setSection('diagnostics');
+            }}
+            className={`flex w-full items-center rounded-xl border border-emerald-500/20 bg-[#08120F]/75 py-2 text-[11px] transition hover:border-emerald-400/40 ${
+              settings.sidebarCollapsed ? 'justify-center px-0' : 'justify-between gap-2 px-3'
+            }`}
+          >
+            <div className="flex min-w-0 items-center gap-2">
+              <span
+                className={`h-2 w-2 shrink-0 rounded-full ${
+                  egressStatus.offline ? 'bg-amber-400' : 'bg-emerald-400'
+                }`}
+              />
+              {!settings.sidebarCollapsed && (
+                <div className="min-w-0 text-left leading-tight">
+                  <div className="truncate font-medium text-emerald-300">
+                    {egressStatus.offline ? 'Local Mode' : 'System Ready'}
+                  </div>
+                  <div className="truncate text-[9.5px] text-[#84968F]">
+                    {egressStatus.offline ? 'Offline SQLite' : 'v3.0 Desktop UI'}
+                  </div>
+                </div>
+              )}
+            </div>
+          </button>
         </div>
       </aside>
 
       {/* Mobile Top Bar & Slide Drawer */}
-      <div className="md:hidden fixed top-0 left-0 right-0 z-40 flex items-center justify-between border-b border-white/[0.06] bg-[#07070A] px-4 py-3">
-        <span className="text-[14px] font-medium tracking-[0.2em] text-[#F2F2F5]">
-          VISION
-        </span>
+      <div className="md:hidden fixed top-0 left-0 right-0 z-40 flex items-center justify-between border-b border-white/[0.08] bg-[#060309]/95 px-4 py-3 backdrop-blur-xl">
+        <div className="flex items-center gap-2.5">
+          <svg width="20" height="20" viewBox="0 0 32 32" aria-hidden="true">
+            <path
+              d="M16 1 C17.5 11.5 20.5 14.5 31 16 C20.5 17.5 17.5 20.5 16 31 C14.5 20.5 11.5 17.5 1 16 C11.5 14.5 14.5 11.5 16 1 Z"
+              fill="#EF4444"
+            />
+          </svg>
+          <span className="font-[var(--font-display)] text-[15px] font-medium tracking-[0.2em] text-white">
+            VISION
+          </span>
+        </div>
         <button
           type="button"
           onClick={() => setMobileMenuOpen((v) => !v)}
           aria-label="Toggle navigation menu"
-          className="flex h-8 w-8 items-center justify-center rounded-lg text-[#8B8B96] hover:text-[#F2F2F5]"
+          className="flex h-8 w-8 items-center justify-center rounded-lg text-[#A8A1BF] hover:text-white"
         >
           {mobileMenuOpen ? <X className="h-4 w-4" /> : <Menu className="h-4 w-4" />}
         </button>
@@ -2802,6 +2932,7 @@ export default function App() {
             isOnline={isOnline}
             cameraActive={visionState.status === 'active'}
             cameraStateLabel={visionState.continuousState}
+            userDisplayName={authUser?.displayName || authUser?.email || null}
             visionSignal={visionState.sphereSignal}
             brainCue={null}
             liveTaskStatus={liveTaskStatus ? { stage: liveTaskStatus.stage } : null}
@@ -2829,7 +2960,10 @@ export default function App() {
             onSendMessage={handleSendMessage}
             onToggleConversationMic={() => void handleToggleConversationMic()}
             onToggleWakeStandby={() => void handleToggleWakeStandby()}
+            onWakeVision={() => void handleWakeVision()}
+            onSleepVision={handleSleepVision}
             onToggleMasterMic={handleToggleMasterMic}
+            onUpdateSettings={handleUpdateSettings}
             onInterruptSpeech={handleInterruptSpeech}
             onEnterFloatingMode={handleEnterFloatingMode}
             onNavigate={(next) => {
@@ -2838,7 +2972,28 @@ export default function App() {
               } else if (next !== 'spatial' && spatialState.mode !== 'off') {
                 spatialStore.setMode('off');
               }
+              if (next === 'diagnostics') {
+                setSettingsInitialTab('performance');
+              } else if (next === 'education') {
+                setEducationTab('dashboard');
+                setEducationOpen(true);
+              } else if (next === 'chat' || next === 'research') {
+                setEducationOpen(false);
+              }
               setSection(next);
+            }}
+            onOpenDiagnostics={() => {
+              setSettingsInitialTab('performance');
+              setSection('diagnostics');
+            }}
+            onToggleCamera={() => {
+              if (visionState.status === 'active') {
+                visionOrchestrator.stopAll();
+              } else {
+                void visionOrchestrator.startCamera(
+                  visionState.settings.camera.primaryDeviceId || undefined,
+                );
+              }
             }}
             onOpenHologram={() => {
               spatialStore.setMode('hologram', 'Hologram Mode activated');
@@ -2852,22 +3007,25 @@ export default function App() {
               setEducationTab(nextTab);
               setEducationSubjectId(subjId);
               setEducationOpen(true);
-              setSection('chat');
+              setSection('education');
             }}
             onQuickStartTeach={(prompt) => {
               setEducationTab('lessons');
               setEducationSubjectId(null);
               setEducationPendingPrompt(prompt);
               setEducationOpen(true);
-              setSection('chat');
+              setSection('education');
             }}
           />
         )}
 
-        {(section === 'chat' || section === 'conversations') && (
+        {(section === 'chat' || section === 'conversations' || section === 'education' || section === 'research') && (
           <ChatWorkspace
-            mode={educationOpen ? 'learning' : 'chat'}
-            onModeChange={(nextMode) => setEducationOpen(nextMode === 'learning')}
+            mode={section === 'education' || educationOpen ? 'learning' : 'chat'}
+            onModeChange={(nextMode) => {
+              setEducationOpen(nextMode === 'learning');
+              setSection(nextMode === 'learning' ? 'education' : 'chat');
+            }}
             threads={threads}
             activeThreadId={activeThreadId}
             isGenerating={isGenerating}
@@ -2938,14 +3096,14 @@ export default function App() {
           />
         )}
 
-        {section === 'automation' && (
+        {(section === 'automation' || section === 'tools') && (
           <AutomationWorkspace
             onOpenIntegrations={() => setSection('integrations')}
           />
         )}
 
         {section === 'integrations' && (
-          <div className="h-full overflow-y-auto bg-[#050507] px-6 py-8 md:px-10">
+          <div className="h-full overflow-y-auto bg-[#030208] px-6 py-8 md:px-10">
             <div className="mx-auto max-w-5xl">
               <IntegrationsCentrePanel
                 onOpenKeyVault={() => {
@@ -2986,10 +3144,10 @@ export default function App() {
           />
         )}
 
-        {section === 'settings' && (
+        {(section === 'settings' || section === 'diagnostics') && (
           <SettingsPanel
-            key={settingsInitialTab ?? 'default'}
-            initialTab={settingsInitialTab}
+            key={section === 'diagnostics' ? 'diagnostics' : (settingsInitialTab ?? 'default')}
+            initialTab={section === 'diagnostics' ? 'performance' : settingsInitialTab}
             settings={settings}
             emotion={emotion}
             sphereState={sphereState}

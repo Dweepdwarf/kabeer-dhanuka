@@ -394,6 +394,8 @@ export interface SpatialManipulationState {
   pointer: { x: number; y: number } | null;
   activeGesture: string;
   locked: boolean;
+  pinchReleased?: boolean;
+  isDoublePinch?: boolean;
   timestampMs: number;
 }
 

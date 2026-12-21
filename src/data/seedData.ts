@@ -47,6 +47,7 @@ export const DEFAULT_SETTINGS: JarvisSettings = {
   listeningMode: 'wake-word',
   masterMicEnabled: true,
   wakeWordEnabled: true,
+  wakePhrases: ['vision', 'hey vision', 'jarvis', 'hey jarvis'],
   sleepCommands: ['goodbye vision', 'go to sleep', 'bye vision', 'sleep vision', 'standby', 'goodbye jarvis', 'bye jarvis', 'sleep jarvis'],
   chimeEnabled: true,
   speechPace: 1.15,

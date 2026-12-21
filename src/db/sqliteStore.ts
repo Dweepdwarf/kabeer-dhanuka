@@ -21,7 +21,8 @@ export type LocalRecordType =
   | 'emotional_pattern'
   | 'memory_version'
   | 'memory_feedback'
-  | 'attachment';
+  | 'attachment'
+  | 'cognitive_state';
 
 export interface LocalSyncRecord {
   scopeKey: string;
@@ -76,6 +77,8 @@ export interface LocalStatusSummary {
   projectsCount: number;
   preferencesCount: number;
   attachmentsCount: number;
+  learningRecordsCount: number;
+  cognitiveUpdatedAt: string | null;
   lastSuccessfulSyncAt: string | null;
   lastSyncError: string | null;
 }
@@ -613,6 +616,31 @@ export function getLocalSqliteStatus(scopeKey: string): LocalStatusSummary {
     (statusMap.failed ?? 0) +
     (statusMap.conflict ?? 0);
 
+  const cognitiveRow = db
+    .prepare(
+      `SELECT payload_json, updated_at_ms FROM local_sync_records
+       WHERE scope_key = ? AND record_type = 'cognitive_state' AND deleted = 0
+       ORDER BY updated_at_ms DESC LIMIT 1`,
+    )
+    .get(scopeKey) as { payload_json: string; updated_at_ms: number } | undefined;
+
+  let learningRecordsCount = 0;
+  let cognitiveUpdatedAt: string | null = null;
+  if (cognitiveRow) {
+    cognitiveUpdatedAt = new Date(Number(cognitiveRow.updated_at_ms)).toISOString();
+    try {
+      const parsed = JSON.parse(String(cognitiveRow.payload_json ?? '{}')) as {
+        learningRecords?: unknown[];
+        goals?: unknown[];
+      };
+      if (Array.isArray(parsed.learningRecords)) {
+        learningRecordsCount = parsed.learningRecords.length;
+      }
+    } catch {
+      learningRecordsCount = 0;
+    }
+  }
+
   return {
     engine: 'sqlite',
     driver: 'node:sqlite',
@@ -635,6 +663,8 @@ export function getLocalSqliteStatus(scopeKey: string): LocalStatusSummary {
     projectsCount: typeMap.project ?? 0,
     preferencesCount: typeMap.preference ?? 0,
     attachmentsCount: Number(attRow?.cnt ?? 0),
+    learningRecordsCount,
+    cognitiveUpdatedAt,
     lastSuccessfulSyncAt: getSyncMeta(scopeKey, 'last_successful_sync_at'),
     lastSyncError: getSyncMeta(scopeKey, 'last_sync_error'),
   };
@@ -700,6 +730,7 @@ export function restoreLocalBackup(
     'memory_version',
     'memory_feedback',
     'attachment',
+    'cognitive_state',
   ]);
 
   let imported = 0;

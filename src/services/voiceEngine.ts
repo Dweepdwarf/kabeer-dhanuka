@@ -337,13 +337,41 @@ export function getEmotionalVoiceModulation(params: {
  * Detects wake word ("Vision", "Hey Vision", plus Hindi/Urdu/Assamese variants
  * and legacy "Jarvis" alias) and extracts any trailing command spoken in the same breath.
  */
-export function detectWakeWord(transcript: string, wakeWord = 'vision'): WakeWordMatch {
+export function detectWakeWord(
+  transcript: string,
+  wakeWord: string | string[] = 'vision',
+): WakeWordMatch {
   const clean = transcript.trim();
+  const phrases = Array.isArray(wakeWord)
+    ? Array.from(new Set(wakeWord.map((p) => p.trim().toLowerCase()).filter(Boolean)))
+    : [wakeWord.trim().toLowerCase() || 'vision'];
+  const primaryPhrase = phrases[0] || 'vision';
+
   if (!clean) {
-    return { detected: false, keyword: wakeWord, trailingCommand: '' };
+    return { detected: false, keyword: primaryPhrase, trailingCommand: '' };
   }
 
-  const normalizedWake = wakeWord.trim().toLowerCase() || 'vision';
+  // First check explicit custom phrases (longest first so "hey vision" beats "vision")
+  if (Array.isArray(wakeWord) && phrases.length > 0) {
+    const sortedPhrases = [...phrases].sort((a, b) => b.length - a.length);
+    for (const phrase of sortedPhrases) {
+      const escapedPhrase = phrase.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/\s+/g, '\\s+');
+      const phrasePattern = new RegExp(
+        `(?:^|\\b)(?:hey|ok|okay|hi|hello|yo)?\\s*${escapedPhrase}[,!?.:;\\s-]*([\\s\\S]*)$`,
+        'i',
+      );
+      const customMatch = clean.match(phrasePattern);
+      if (customMatch) {
+        return {
+          detected: true,
+          keyword: phrase,
+          trailingCommand: (customMatch[1] ?? '').replace(/^[,!?.:;\s-]+/, '').trim(),
+        };
+      }
+    }
+  }
+
+  const normalizedWake = primaryPhrase;
   const escaped = normalizedWake.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
   // Match English greetings + wake word ("Vision", "Hey Vision", or explicit configured word)

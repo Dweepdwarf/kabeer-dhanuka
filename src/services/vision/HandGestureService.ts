@@ -3,8 +3,43 @@ import type {
   GestureEvent,
   HandGestureName,
   NormalizedPoint,
+  SpatialManipulationState,
   TrackedHand,
 } from '../../types/vision';
+
+export const SUPPORTED_24_GESTURES: readonly HandGestureName[] = [
+  'Open palm',
+  'Closed fist',
+  'Thumbs up',
+  'Thumbs down',
+  'Pointing',
+  'Peace sign',
+  'Three-finger gesture',
+  'Four-finger gesture',
+  'Pinch',
+  'Raised index finger',
+  'Raised little finger',
+  'OK sign',
+  'Stop gesture',
+  'Hand waving',
+  'Two-finger scroll',
+  'Palm cursor',
+  'Finger tap',
+  'Thumb shortcut',
+  'Swipe left',
+  'Swipe right',
+  'Two-hand open palms',
+  'Two-hand spread',
+  'Two-hand pinch',
+  'Two-hand close fists',
+] as const;
+
+export interface HandGestureOptions {
+  sensitivity?: number;
+  cooldownMs?: number;
+  confidenceMin?: number;
+  disabledGestures?: HandGestureName[];
+}
 
 export const HAND_CONNECTIONS: Array<[number, number]> = [
   [0, 1], [1, 2], [2, 3], [3, 4],
@@ -158,11 +193,19 @@ export class HandGestureService {
   private history = new Map<string, HandHistoryEntry>();
   private lastStableGesture: HandGestureName = 'None';
   private lastTwoHandDist: number | null = null;
+  private lastTwoHandAngleDeg: number | null = null;
+  private lastGestureEmitMs = 0;
+  private wasPinching = false;
+  private lastPinchStartMs = 0;
 
   reset(): void {
     this.history.clear();
     this.lastStableGesture = 'None';
     this.lastTwoHandDist = null;
+    this.lastTwoHandAngleDeg = null;
+    this.lastGestureEmitMs = 0;
+    this.wasPinching = false;
+    this.lastPinchStartMs = 0;
   }
 
   processHands(
@@ -174,11 +217,22 @@ export class HandGestureService {
     timestampMs: number,
     mirror: boolean,
     detectGestures: boolean,
-  ): { hands: TrackedHand[]; gestureEvent: GestureEvent | null; entered: boolean; exited: boolean } {
+    options?: HandGestureOptions,
+  ): {
+    hands: TrackedHand[];
+    gestureEvent: GestureEvent | null;
+    entered: boolean;
+    exited: boolean;
+    spatialManipulation: SpatialManipulationState;
+  } {
     const seenKeys = new Set<string>();
     const prevCount = this.history.size;
     const hands: TrackedHand[] = [];
     let gestureEvent: GestureEvent | null = null;
+    const cooldownMs = options?.cooldownMs ?? 220;
+    const confidenceMin = options?.confidenceMin ?? 0.5;
+    const sensitivity = options?.sensitivity ?? 1.0;
+    const disabledSet = new Set<HandGestureName>(options?.disabledGestures ?? []);
 
     rawHands.forEach((raw, idx) => {
       if (raw.landmarks.length < 21) return;
@@ -253,7 +307,31 @@ export class HandGestureService {
       if (!seenKeys.has(k)) this.history.delete(k);
     }
 
-    // Two-hand gestures
+    const canEmit = (name: HandGestureName, conf: number) =>
+      name !== 'None' &&
+      conf >= confidenceMin &&
+      !disabledSet.has(name) &&
+      timestampMs - this.lastGestureEmitMs >= cooldownMs;
+
+    let swipeDirection: 'left' | 'right' | null = null;
+    let twoHandScaleDelta = 1;
+    let twoHandRotationDeltaDeg = 0;
+    let pinchReleased = false;
+    let isDoublePinch = false;
+
+    const primary = hands[0];
+    const isPinchingNow = Boolean(primary && (primary.gesture === 'Pinch' || primary.gesture === 'OK sign'));
+    if (this.wasPinching && !isPinchingNow) {
+      pinchReleased = true;
+    } else if (!this.wasPinching && isPinchingNow) {
+      if (this.lastPinchStartMs > 0 && timestampMs - this.lastPinchStartMs <= 420) {
+        isDoublePinch = true;
+      }
+      this.lastPinchStartMs = timestampMs;
+    }
+    this.wasPinching = isPinchingNow;
+
+    // Two-hand gestures & manipulation
     if (detectGestures && hands.length === 2) {
       const bothOpen =
         (hands[0].gesture === 'Open palm' || hands[0].gesture === 'Stop gesture') &&
@@ -262,10 +340,28 @@ export class HandGestureService {
         hands[0].center.x - hands[1].center.x,
         hands[0].center.y - hands[1].center.y,
       );
+      const angleDeg =
+        (Math.atan2(
+          hands[1].center.y - hands[0].center.y,
+          hands[1].center.x - hands[0].center.x,
+        ) *
+          180) /
+        Math.PI;
+
+      if (this.lastTwoHandDist !== null && this.lastTwoHandDist > 0.02) {
+        twoHandScaleDelta = Number((d / this.lastTwoHandDist).toFixed(3));
+      }
+      if (this.lastTwoHandAngleDeg !== null) {
+        let delta = angleDeg - this.lastTwoHandAngleDeg;
+        if (delta > 180) delta -= 360;
+        if (delta < -180) delta += 360;
+        twoHandRotationDeltaDeg = Number(delta.toFixed(2));
+      }
+
       if (bothOpen) {
         const spreading = this.lastTwoHandDist !== null && d - this.lastTwoHandDist > 0.04;
         const gestureName: HandGestureName = spreading ? 'Two-hand spread' : 'Two-hand open palms';
-        if (gestureName !== this.lastStableGesture) {
+        if (gestureName !== this.lastStableGesture && canEmit(gestureName, 0.84)) {
           gestureEvent = {
             id: `gest-${timestampMs}`,
             gesture: gestureName,
@@ -276,39 +372,114 @@ export class HandGestureService {
             timestampIso: new Date().toISOString(),
           };
           this.lastStableGesture = gestureName;
+          this.lastGestureEmitMs = timestampMs;
         }
       }
       this.lastTwoHandDist = d;
+      this.lastTwoHandAngleDeg = angleDeg;
     } else {
       this.lastTwoHandDist = null;
-      const primary = hands[0];
-      if (
-        detectGestures &&
-        primary &&
-        primary.gesture !== 'None' &&
-        primary.gestureDurationMs >= 260 &&
-        primary.gesture !== this.lastStableGesture
-      ) {
-        gestureEvent = {
-          id: `gest-${timestampMs}`,
-          gesture: primary.gesture,
-          previousGesture: this.lastStableGesture,
-          handedness: primary.handedness,
-          confidence: primary.gestureConfidence,
-          durationMs: primary.gestureDurationMs,
-          timestampIso: new Date().toISOString(),
-        };
-        this.lastStableGesture = primary.gesture;
+      this.lastTwoHandAngleDeg = null;
+      if (detectGestures && primary) {
+        // Directional swipe check across recent x history
+        const histKey = `${primary.handedness}-0`;
+        const hEntry = this.history.get(histKey);
+        const swipeThreshold = 0.24 / Math.max(0.5, sensitivity);
+        if (hEntry && hEntry.xs.length >= 4) {
+          const spanX = hEntry.xs[hEntry.xs.length - 1] - hEntry.xs[0];
+          if (Math.abs(spanX) >= swipeThreshold) {
+            swipeDirection = spanX > 0 ? 'right' : 'left';
+            const swipeName: HandGestureName = swipeDirection === 'right' ? 'Swipe right' : 'Swipe left';
+            if (canEmit(swipeName, Math.min(primary.confidence, 0.9))) {
+              gestureEvent = {
+                id: `gest-${timestampMs}`,
+                gesture: swipeName,
+                previousGesture: this.lastStableGesture,
+                handedness: primary.handedness,
+                confidence: Math.min(primary.confidence, 0.9),
+                durationMs: primary.gestureDurationMs,
+                timestampIso: new Date().toISOString(),
+              };
+              this.lastStableGesture = swipeName;
+              this.lastGestureEmitMs = timestampMs;
+            }
+          }
+        }
+
+        if (
+          !gestureEvent &&
+          primary.gesture !== 'None' &&
+          primary.gestureDurationMs >= 260 &&
+          primary.gesture !== this.lastStableGesture &&
+          canEmit(primary.gesture, Math.min(primary.gestureConfidence, primary.confidence))
+        ) {
+          gestureEvent = {
+            id: `gest-${timestampMs}`,
+            gesture: primary.gesture,
+            previousGesture: this.lastStableGesture,
+            handedness: primary.handedness,
+            confidence: primary.gestureConfidence,
+            durationMs: primary.gestureDurationMs,
+            timestampIso: new Date().toISOString(),
+          };
+          this.lastStableGesture = primary.gesture;
+          this.lastGestureEmitMs = timestampMs;
+        } else if (primary.gesture === 'None') {
+          this.lastStableGesture = 'None';
+        }
       } else if (!primary || primary.gesture === 'None') {
         this.lastStableGesture = 'None';
       }
     }
+
+    const spatialManipulation: SpatialManipulationState = {
+      handCount: hands.length,
+      activeHandedness:
+        hands.length === 2 ? 'Both' : primary ? primary.handedness : 'Unknown',
+      confidence: primary ? primary.confidence : 0,
+      isOpenPalm: Boolean(primary && primary.gesture === 'Open palm'),
+      isPinching: isPinchingNow,
+      isClosedFist: Boolean(primary && primary.gesture === 'Closed fist'),
+      isPointing: Boolean(primary && primary.gesture === 'Pointing'),
+      isTwoFingerScroll: Boolean(primary && primary.gesture === 'Two-finger scroll'),
+      isPalmCursor: Boolean(primary && primary.gesture === 'Palm cursor'),
+      isThumbShortcut: Boolean(primary && primary.gesture === 'Thumb shortcut'),
+      fingerTapTriggered: Boolean(primary && primary.gesture === 'Finger tap'),
+      twoHandPinchActive:
+        hands.length === 2 &&
+        (hands[0].gesture === 'Pinch' || hands[0].gesture === 'OK sign') &&
+        (hands[1].gesture === 'Pinch' || hands[1].gesture === 'OK sign'),
+      twoHandOpenPalmsActive:
+        hands.length === 2 &&
+        hands[0].gesture === 'Open palm' &&
+        hands[1].gesture === 'Open palm',
+      twoHandClosedFistsActive:
+        hands.length === 2 &&
+        hands[0].gesture === 'Closed fist' &&
+        hands[1].gesture === 'Closed fist',
+      scrollDeltaY: primary ? primary.velocity.dy : 0,
+      depthScaleDelta: 1,
+      palmCursor: primary ? primary.center : null,
+      swipeDirection,
+      dragDeltaX: primary ? primary.velocity.dx : 0,
+      dragDeltaY: primary ? primary.velocity.dy : 0,
+      rotationDeltaDeg: primary ? primary.palmRotationDeg : 0,
+      twoHandScaleDelta,
+      twoHandRotationDeltaDeg,
+      pointer: primary?.landmarks[8] ? { x: primary.landmarks[8].x, y: primary.landmarks[8].y } : null,
+      activeGesture: gestureEvent?.gesture ?? primary?.gesture ?? 'None',
+      locked: false,
+      pinchReleased,
+      isDoublePinch,
+      timestampMs,
+    };
 
     return {
       hands,
       gestureEvent,
       entered: prevCount === 0 && this.history.size > 0,
       exited: prevCount > 0 && this.history.size === 0,
+      spatialManipulation,
     };
   }
 }

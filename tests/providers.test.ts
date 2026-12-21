@@ -124,9 +124,6 @@ describe('Multi-Provider Hybrid Intelligence Orchestrator', () => {
   let lastGeminiArgs: Record<string, unknown> | null = null;
 
   before(async () => {
-    // Seed synthetic test keys into vault scope (distinct prefix-valid dummy values)
-    credentialVault.setSecret(TEST_SCOPE, 'groq', 'gsk_test_0000000000000000000000001');
-    credentialVault.setSecret(TEST_SCOPE, 'cerebras', 'csk-test-0000000000000000000000002');
     credentialVault.setSecret(TEST_SCOPE, 'openrouter', 'sk-or-v1-test000000000000000000003');
 
     groqMock = await startMockServer(async (req, res) => {
@@ -335,6 +332,8 @@ describe('Multi-Provider Hybrid Intelligence Orchestrator', () => {
       cerebrasBaseUrl: `${cerebrasMock.url}/v1`,
       openRouterBaseUrl: `${openRouterMock.url}/api/v1`,
       geminiKeyOverride: 'test-gemini-env-key',
+      groqApiKeyOverride: 'gsk_test_0000000000000000000000001',
+      cerebrasApiKeyOverride: 'csk-test-0000000000000000000000002',
       geminiClientFactory: () => fakeGeminiClient as never,
     });
 
@@ -353,8 +352,6 @@ describe('Multi-Provider Hybrid Intelligence Orchestrator', () => {
     for (const p of ['gemini', 'groq', 'cerebras', 'openrouter', 'ollama'] as const) {
       replaceProviderModels(TEST_SCOPE, p, []);
     }
-    credentialVault.removeSecret(TEST_SCOPE, 'groq');
-    credentialVault.removeSecret(TEST_SCOPE, 'cerebras');
     credentialVault.removeSecret(TEST_SCOPE, 'openrouter');
     for (const m of [groqMock, cerebrasMock, openRouterMock, ollamaMock]) {
       m.server.closeAllConnections?.();

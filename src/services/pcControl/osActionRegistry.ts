@@ -318,48 +318,49 @@ export async function executeOsAction(input: {
 
   // 3. Forward to local Windows Python daemon when configured & reachable
   let backend: OsActionExecutionResult['backend'] = 'preview_simulation';
-  let resultSummary = `Prepared ${input.actionId} (${JSON.stringify(inputs)}). Run /pc_agent/daemon.py on Windows for native OS dispatch.`;
+  let executed = false;
+  let resultSummary = `PC Agent is not connected. Run pc_agent/daemon.py on Windows and set JARVIS_PC_AGENT_URL (plus JARVIS_PC_AGENT_TOKEN) to execute ${input.actionId}.`;
 
   const daemonUrl = (process.env.JARVIS_PC_AGENT_URL ?? '').trim().replace(/\/+$/, '');
+  const daemonToken = (process.env.JARVIS_PC_AGENT_TOKEN ?? '').trim();
   if (daemonUrl && /^http:\/\/127\.0\.0\.1(:\d+)?$/i.test(daemonUrl)) {
     try {
+      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+      if (daemonToken) {
+        headers['Authorization'] = `Bearer ${daemonToken}`;
+      }
       const res = await fetch(`${daemonUrl}/execute`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers,
         body: JSON.stringify({ actionId: input.actionId, inputs }),
-        signal: AbortSignal.timeout(300),
+        signal: AbortSignal.timeout(1500),
       });
       if (res.ok) {
         const d = (await res.json()) as { message?: string };
         backend = 'windows_daemon';
+        executed = true;
         resultSummary = d.message || `Executed ${input.actionId} on Windows.`;
+      } else if (res.status === 401 || res.status === 403) {
+        resultSummary = `PC Agent rejected the request (${res.status}). Check that JARVIS_PC_AGENT_TOKEN matches pc_agent/daemon.py.`;
+      } else {
+        resultSummary = `PC Agent returned HTTP ${res.status} while attempting ${input.actionId}.`;
       }
     } catch {
-      // Clean fallback to preview description
+      resultSummary = `Could not reach PC Agent at ${daemonUrl}. Ensure pc_agent/daemon.py is running locally.`;
     }
-  } else {
-    // Crisp human-readable preview summary
-    if (input.actionId === 'window.open_app') resultSummary = `Opened ${String(inputs.app ?? 'application')}.`;
-    else if (input.actionId === 'window.snap') resultSummary = `Snapped ${String(inputs.window ?? 'active window')} ${String(inputs.position ?? 'left')}.`;
-    else if (input.actionId === 'system.screenshot') resultSummary = `Captured ${String(inputs.target ?? 'active_window')} screenshot.`;
-    else if (input.actionId === 'audio.volume') resultSummary = `Adjusted volume (${String(inputs.mode ?? 'set')} ${String(inputs.value ?? '')}).`;
-    else if (input.actionId === 'audio.mute') resultSummary = inputs.muted ? 'System audio muted.' : 'System audio unmuted.';
-    else if (input.actionId === 'system.lock') resultSummary = 'Lock screen triggered.';
-    else if (input.actionId === 'system.dnd') resultSummary = inputs.enabled ? 'Do Not Disturb enabled.' : 'Do Not Disturb disabled.';
-    else if (input.actionId === 'system.night_mode') resultSummary = inputs.enabled ? 'Night Light enabled.' : 'Night Light disabled.';
   }
 
   const auditEntry = appendAuditChainEntry({
     brain,
     actionId: input.actionId,
     tier: policy.effectiveTier,
-    decision: 'executed',
+    decision: executed ? 'executed' : 'blocked',
     inputs,
     resultSummary,
   });
 
   return {
-    ok: true,
+    ok: executed,
     actionId: input.actionId,
     policy,
     resultSummary,

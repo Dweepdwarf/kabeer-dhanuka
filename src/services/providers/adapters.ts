@@ -31,6 +31,8 @@ export interface AdapterRuntimeOverrides {
   cerebrasBaseUrl?: string;
   openRouterBaseUrl?: string;
   geminiKeyOverride?: string;
+  groqApiKeyOverride?: string;
+  cerebrasApiKeyOverride?: string;
   geminiClientFactory?: (apiKey: string) => GoogleGenAI;
 }
 
@@ -819,11 +821,16 @@ export function createDefaultAdapters(overrides?: AdapterRuntimeOverrides): Reco
     },
   };
 
+  const getGroqKey = () =>
+    (overrides?.groqApiKeyOverride ?? process.env.GROQ_API_KEY ?? '').trim();
+  const getCerebrasKey = () =>
+    (overrides?.cerebrasApiKeyOverride ?? process.env.CEREBRAS_API_KEY ?? '').trim();
+
   const groqAdapter: ProviderAdapter = {
     id: 'groq',
-    isConfigured: (scopeKey) => Boolean(credentialVault.getSecret(scopeKey, 'groq')),
-    async discoverModels(scopeKey, _policy, timeoutMs = 8_000) {
-      const apiKey = credentialVault.getSecret(scopeKey, 'groq');
+    isConfigured: () => Boolean(getGroqKey()),
+    async discoverModels(_scopeKey, _policy, timeoutMs = 8_000) {
+      const apiKey = getGroqKey();
       if (!apiKey) {
         return { ok: false, models: [], latencyMs: 0, error: 'Groq API key not configured.', errorCategory: 'auth_error' };
       }
@@ -835,8 +842,8 @@ export function createDefaultAdapters(overrides?: AdapterRuntimeOverrides): Reco
         timeoutMs,
       });
     },
-    async invoke({ scopeKey, model, request }) {
-      const apiKey = credentialVault.getSecret(scopeKey, 'groq');
+    async invoke({ model, request }) {
+      const apiKey = getGroqKey();
       if (!apiKey) {
         return { ok: false, text: '', providerId: 'groq', modelId: model.modelId, ttftMs: null, totalMs: 0, promptTokens: 0, completionTokens: 0, errorCategory: 'auth_error', errorMessage: 'Groq API key not configured.' };
       }
@@ -853,9 +860,9 @@ export function createDefaultAdapters(overrides?: AdapterRuntimeOverrides): Reco
 
   const cerebrasAdapter: ProviderAdapter = {
     id: 'cerebras',
-    isConfigured: (scopeKey) => Boolean(credentialVault.getSecret(scopeKey, 'cerebras')),
-    async discoverModels(scopeKey, _policy, timeoutMs = 8_000) {
-      const apiKey = credentialVault.getSecret(scopeKey, 'cerebras');
+    isConfigured: () => Boolean(getCerebrasKey()),
+    async discoverModels(_scopeKey, _policy, timeoutMs = 8_000) {
+      const apiKey = getCerebrasKey();
       if (!apiKey) {
         return { ok: false, models: [], latencyMs: 0, error: 'Cerebras API key not configured.', errorCategory: 'auth_error' };
       }
@@ -867,8 +874,8 @@ export function createDefaultAdapters(overrides?: AdapterRuntimeOverrides): Reco
         timeoutMs,
       });
     },
-    async invoke({ scopeKey, model, request }) {
-      const apiKey = credentialVault.getSecret(scopeKey, 'cerebras');
+    async invoke({ model, request }) {
+      const apiKey = getCerebrasKey();
       if (!apiKey) {
         return { ok: false, text: '', providerId: 'cerebras', modelId: model.modelId, ttftMs: null, totalMs: 0, promptTokens: 0, completionTokens: 0, errorCategory: 'auth_error', errorMessage: 'Cerebras API key not configured.' };
       }

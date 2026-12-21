@@ -1,6 +1,7 @@
 export type NavSection =
   | 'home'
   | 'chat'
+  | 'education'
   | 'vision'
   | 'spatial'
   | 'automation'
@@ -8,11 +9,13 @@ export type NavSection =
   | 'creative'
   | 'conversations'
   | 'memory'
+  | 'research'
   | 'intelligence'
   | 'agents'
   | 'tools'
   | 'projects'
   | 'activity'
+  | 'diagnostics'
   | 'settings';
 
 export type SphereState =
@@ -370,6 +373,7 @@ export interface JarvisSettings {
   listeningMode: ListeningMode;
   masterMicEnabled: boolean;
   wakeWordEnabled: boolean;
+  wakePhrases: string[];
   sleepCommands: string[];
   chimeEnabled: boolean;
   speechPace: number; // 0.7 to 1.4

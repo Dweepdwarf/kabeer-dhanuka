@@ -10,6 +10,7 @@ import {
   createEphemeralNeonPool,
   createPool,
   reconfigureNeonPool,
+  registerNeonUrlProvider,
   sanitizeDatabaseError,
   validateNeonConnectionUrl,
 } from './src/db/index.ts';
@@ -17,8 +18,11 @@ import {
   buildUnifiedVisionSystemPrompt,
   getCentralModelConfig,
   getProviderRoutingPolicy,
+  hydrateModelConfigFromSnapshot,
   NVIDIA_DIRECT_BASE_URL,
   NVIDIA_DIRECT_DEFAULT_MODEL_ID,
+  type PersistedModelConfigShape,
+  setModelConfigPersistenceHandler,
   updateCentralModelConfig,
   updateProviderRoutingPolicy,
   VISION_CENTRAL_MODEL_ID,
@@ -56,6 +60,10 @@ import {
 import { mountEducationRoutes } from './src/services/education/educationRoutes.ts';
 import { loadEducationState } from './src/services/education/educationStore.ts';
 import { mountCognitiveRoutes } from './src/services/cognitive/cognitiveRoutes.ts';
+import {
+  loadCognitiveState,
+  registerCognitiveSyncListener,
+} from './src/services/cognitive/cognitiveStore.ts';
 import {
   completeCognitiveTurn,
   processIncomingCognitiveTurn,
@@ -219,6 +227,7 @@ import {
   clearResponseCache,
 } from './src/services/responseCache.ts';
 import {
+  clearVaultNeonUrl,
   type EncryptedVaultBundle,
   getUnlockedSecret,
   getVaultStatus,
@@ -296,16 +305,20 @@ import {
 } from './src/db/hybridMemoryEngine.ts';
 import {
   optionalAuth,
+  requireHostedAuthOrLocal,
   type AuthRequest,
 } from './src/middleware/auth.ts';
 import { validateChatRequest } from './src/services/chatHelpers.ts';
 import {
+  clearPersistedNeonUrl,
   clearScopeCredentials,
   credentialVault,
   exportNonSecretConfig,
   getStorageModeInfo,
   getUserAiPreferences,
+  loadPersistedNeonUrl,
   resolveScopeKey,
+  savePersistedNeonUrl,
   updateUserAiPreferences,
 } from './src/services/credentialStore.ts';
 import cookieParser from 'cookie-parser';
@@ -431,6 +444,24 @@ import type {
 import type { BrainId } from './src/types/multiBrain.ts';
 
 dotenv.config();
+
+// Server-only persistence for central model config & provider routing policy
+const MODEL_CONFIG_FILE = path.resolve(process.cwd(), '.data', 'vision-model-config.json');
+try {
+  if (fs.existsSync(MODEL_CONFIG_FILE)) {
+    const parsed = JSON.parse(fs.readFileSync(MODEL_CONFIG_FILE, 'utf8')) as PersistedModelConfigShape;
+    hydrateModelConfigFromSnapshot(parsed);
+  }
+} catch {
+  // Non-fatal: fall back to default/env model config
+}
+setModelConfigPersistenceHandler((snapshot) => {
+  const dir = path.dirname(MODEL_CONFIG_FILE);
+  if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const tmp = `${MODEL_CONFIG_FILE}.${process.pid}.tmp`;
+  fs.writeFileSync(tmp, JSON.stringify(snapshot, null, 2), { encoding: 'utf8', mode: 0o600 });
+  fs.renameSync(tmp, MODEL_CONFIG_FILE);
+});
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -3012,10 +3043,95 @@ async function startServer() {
   const DB_MIGRATION_NOTE =
     'Every VISION installation connects to its own personal Neon PostgreSQL database. Local SQLite works offline with no account or cloud database required.';
 
+  // Read non-secret Firebase project identifier from applet config for scope display.
+  let firebaseProjectId: string | null = null;
+  try {
+    const fbCfgPath = path.resolve(process.cwd(), 'firebase-applet-config.json');
+    if (fs.existsSync(fbCfgPath)) {
+      const parsed = JSON.parse(fs.readFileSync(fbCfgPath, 'utf8')) as { projectId?: string };
+      if (typeof parsed.projectId === 'string' && parsed.projectId.trim()) {
+        firebaseProjectId = parsed.projectId.trim();
+      }
+    }
+  } catch {
+    firebaseProjectId = null;
+  }
+
+  // Persist Neon URL resolution across server restarts using AES-256-GCM storage.
+  registerNeonUrlProvider(() => getUnlockedSecret('neonDatabaseUrl') || loadPersistedNeonUrl());
+
+  // Mirror AI learning / cognitive state into SQLite so it syncs automatically to Neon PostgreSQL.
+  const cognitiveToDbScope = new Map<string, string>();
+  function syncCognitiveLearningToSqlite(cognitiveScope: string, dataScope: string): void {
+    try {
+      const state = loadCognitiveState(cognitiveScope);
+      const updatedAtMs = Date.parse(state.lastUpdatedAt) || Date.now();
+      upsertLocalRecord({
+        scopeKey: dataScope,
+        recordType: 'cognitive_state',
+        recordId: 'primary',
+        payload: {
+          version: state.version,
+          lastUpdatedAt: state.lastUpdatedAt,
+          settings: state.settings,
+          learningRecords: state.learningRecords,
+          goals: state.goals,
+          emotionPatterns: state.emotion.patterns,
+          reflectionHistory: state.reflectionHistory,
+          behavioralPolicies: state.behavioralPolicies,
+          continuity: state.continuity,
+        },
+        updatedAtMs,
+        title: 'AI Learning & Cognitive Memory',
+        keywords: state.learningRecords
+          .slice(0, 30)
+          .map((r) => r.content)
+          .join(' ')
+          .slice(0, 400),
+      });
+    } catch {
+      // Keep local cognitive file functional even if SQLite mirror fails
+    }
+  }
+
+  registerCognitiveSyncListener((cognitiveScope, state) => {
+    const dataScope = cognitiveToDbScope.get(cognitiveScope);
+    if (!dataScope) return;
+    const updatedAtMs = Date.parse(state.lastUpdatedAt) || Date.now();
+    upsertLocalRecord({
+      scopeKey: dataScope,
+      recordType: 'cognitive_state',
+      recordId: 'primary',
+      payload: {
+        version: state.version,
+        lastUpdatedAt: state.lastUpdatedAt,
+        settings: state.settings,
+        learningRecords: state.learningRecords,
+        goals: state.goals,
+        emotionPatterns: state.emotion.patterns,
+        reflectionHistory: state.reflectionHistory,
+        behavioralPolicies: state.behavioralPolicies,
+        continuity: state.continuity,
+      },
+      updatedAtMs,
+      title: 'AI Learning & Cognitive Memory',
+      keywords: state.learningRecords
+        .slice(0, 30)
+        .map((r) => r.content)
+        .join(' ')
+        .slice(0, 400),
+    });
+    if (isAutoSyncEnabled(dataScope) && createPool()) {
+      void syncScopeWithActiveNeon(dataScope).catch(() => undefined);
+    }
+  });
+
   async function resolveDatabaseDataScope(req: AuthRequest): Promise<string> {
     const owner = getMemoryOwner(req);
     const localUser = await getOrCreateUser(owner.uid, owner.email);
-    return `uid_${localUser.id}`;
+    const dataScope = `uid_${localUser.id}`;
+    cognitiveToDbScope.set(getScopeFromReq(req), dataScope);
+    return dataScope;
   }
 
   // Conversation snapshots are stored locally first and enter the existing NEON sync queue.
@@ -3068,8 +3184,10 @@ async function startServer() {
 
   app.get('/api/database/status', optionalAuth, async (req: AuthRequest, res) => {
     const dataScope = await resolveDatabaseDataScope(req);
+    syncCognitiveLearningToSqlite(getScopeFromReq(req), dataScope);
     const local = getLocalSqliteStatus(dataScope);
     const neon = await checkNeonHealth();
+    const owner = getMemoryOwner(req);
 
     res.json({
       ok: true,
@@ -3080,6 +3198,13 @@ async function startServer() {
           ? `postgresql://••••@${neon.host}/${neon.database ?? 'neondb'}`
           : null,
       autoSyncEnabled: isAutoSyncEnabled(dataScope),
+      accountScope: {
+        signedIn: Boolean(req.user?.uid),
+        uid: owner.uid,
+        email: req.user?.email ?? null,
+        dataScope,
+        firebaseProjectId,
+      },
       migrationNote: DB_MIGRATION_NOTE,
     });
   });
@@ -3104,17 +3229,28 @@ async function startServer() {
         return;
       }
       const scopeKey = getScopeFromReq(req);
-      const existingOr = credentialVault.getSecret(scopeKey, 'openrouter') || getUnlockedSecret('openRouterApiKey') || '';
-      // rotateVaultKey preserves the existing provider key and encrypts the Neon URL at rest.
-      const rotated = rotateVaultKey({ openRouterApiKey: existingOr, neonDatabaseUrl: validated.url });
+      // Persist AES-256-GCM encrypted URL so Neon reconnects automatically across server restarts.
+      savePersistedNeonUrl(validated.url);
+      let vaultInfo = { initialized: false, hasNeonUrl: true, version: 0 };
+      try {
+        const existingOr = credentialVault.getSecret(scopeKey, 'openrouter') || getUnlockedSecret('openRouterApiKey') || '';
+        const rotated = rotateVaultKey({ openRouterApiKey: existingOr, neonDatabaseUrl: validated.url });
+        vaultInfo = {
+          initialized: rotated.status.initialized,
+          hasNeonUrl: rotated.status.hasNeonUrl,
+          version: rotated.status.version,
+        };
+      } catch {
+        // Primary AES-256-GCM Neon persistence succeeded; keep connection active.
+      }
       reconfigureNeonPool(validated.url);
       const pool = createPool();
       if (!pool) throw new Error('Neon connection pool could not be initialized.');
       const migration = await runNeonMigrations(pool);
       const finalHealth = await checkNeonHealth();
-      // Start the first owner-scoped sync immediately after a verified connection.
-      // The sync engine preserves local SQLite records if any cloud operation fails.
+      // Mirror latest AI learning state and start the first owner-scoped sync.
       const dataScope = await resolveDatabaseDataScope(req);
+      syncCognitiveLearningToSqlite(scopeKey, dataScope);
       const initialSync = finalHealth.connected && finalHealth.migrationUpToDate
         ? await syncScopeWithActiveNeon(dataScope)
         : null;
@@ -3122,7 +3258,7 @@ async function startServer() {
       res.json({
         ok: finalHealth.connected && finalHealth.migrationUpToDate,
         neon: finalHealth,
-        vault: { initialized: rotated.status.initialized, hasNeonUrl: rotated.status.hasNeonUrl, version: rotated.status.version },
+        vault: vaultInfo,
         migration: { applied: migration.applied, version: migration.version, tablesMissing: migration.missingTables },
         sync: initialSync ? {
           ok: initialSync.ok,
@@ -3191,12 +3327,15 @@ async function startServer() {
   app.delete('/api/database/neon', optionalAuth, async (req: AuthRequest, res) => {
     const dataScope = await resolveDatabaseDataScope(req);
     setAutoSyncEnabled(dataScope, false);
+    clearPersistedNeonUrl();
+    clearVaultNeonUrl();
     reconfigureNeonPool(null);
     res.json({ ok: true });
   });
 
   app.post('/api/database/sync', optionalAuth, async (req: AuthRequest, res) => {
     const dataScope = await resolveDatabaseDataScope(req);
+    syncCognitiveLearningToSqlite(getScopeFromReq(req), dataScope);
     const result = await syncScopeWithActiveNeon(dataScope);
     res.json({ ok: result.ok, result });
   });
@@ -5740,6 +5879,7 @@ async function startServer() {
   // =========================================================================
   // Phase 4 — Policy Engine, Hash-Chain Audit Log, Kill Switch & PC Control
   // =========================================================================
+  app.use('/api/v2/pc', requireHostedAuthOrLocal);
   app.get('/api/v2/pc/policy', (_req, res) => {
     res.json({
       ok: true,

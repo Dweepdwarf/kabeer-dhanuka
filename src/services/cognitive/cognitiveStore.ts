@@ -180,6 +180,13 @@ export function loadCognitiveState(scope: string): CognitiveStateSnapshot {
   return state;
 }
 
+type CognitiveSyncListener = (scopeKey: string, state: CognitiveStateSnapshot) => void;
+let cognitiveSyncListener: CognitiveSyncListener | null = null;
+
+export function registerCognitiveSyncListener(listener: CognitiveSyncListener | null): void {
+  cognitiveSyncListener = listener;
+}
+
 export function saveCognitiveState(scope: string, state: CognitiveStateSnapshot): CognitiveStateSnapshot {
   const key = safeScopeKey(scope);
   enforceCognitiveBounds(state);
@@ -187,6 +194,13 @@ export function saveCognitiveState(scope: string, state: CognitiveStateSnapshot)
   const filePath = resolveConfinedPath(`${key}.state.json`);
   writeJsonAtomic(filePath, state);
   stateCache.set(key, state);
+  if (cognitiveSyncListener) {
+    try {
+      cognitiveSyncListener(key, state);
+    } catch {
+      // Never break local cognitive writes if sync mirror fails
+    }
+  }
   return state;
 }
 

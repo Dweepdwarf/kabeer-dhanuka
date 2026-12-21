@@ -105,6 +105,11 @@ function loadMasterSecret(): string {
 
   // Local development fallback key generated once via CSPRNG and stored outside git (.data/, 0600).
   // Final Windows desktop build replaces this with Windows Credential Manager / DPAPI.
+  if (process.env.NODE_ENV === 'production') {
+    console.warn(
+      '[VISION Vault] CREDENTIAL_ENCRYPTION_KEY is not set in production — falling back to local .data/.vault.key. Configure CREDENTIAL_ENCRYPTION_KEY in your secret manager before storing production credentials.',
+    );
+  }
   const generated = crypto.randomBytes(32).toString('hex');
   writeFileSecure(VAULT_KEY_FILE, generated);
   return generated;
@@ -812,3 +817,77 @@ export function exportNonSecretConfig(scopeKey: string): {
     storage: getStorageModeInfo(),
   };
 }
+
+// --- Persistent AES-256-GCM Neon PostgreSQL URL Storage (survives restarts) ---
+
+const NEON_CONFIG_FILE = path.join(DATA_DIR, 'neon-config.enc.json');
+
+interface PersistedNeonConfigFile {
+  version: 1;
+  salt: string;
+  updatedAt: string;
+  iv: string;
+  tag: string;
+  ciphertext: string;
+  mask: string;
+}
+
+export function savePersistedNeonUrl(connectionUrl: string): { mask: string; updatedAt: string } {
+  const clean = connectionUrl.trim();
+  const salt = crypto.randomBytes(16).toString('hex');
+  const encrypted = encryptSecret(clean, salt);
+  const updatedAt = new Date().toISOString();
+  const payload: PersistedNeonConfigFile = {
+    version: 1,
+    salt,
+    updatedAt,
+    ...encrypted,
+    mask: maskSecretKey(clean),
+  };
+  writeFileSecure(NEON_CONFIG_FILE, JSON.stringify(payload, null, 2));
+  return { mask: payload.mask, updatedAt };
+}
+
+export function loadPersistedNeonUrl(): string | null {
+  try {
+    if (!fs.existsSync(NEON_CONFIG_FILE)) return null;
+    const parsed = JSON.parse(fs.readFileSync(NEON_CONFIG_FILE, 'utf8')) as Partial<PersistedNeonConfigFile>;
+    if (
+      !parsed ||
+      parsed.version !== 1 ||
+      typeof parsed.salt !== 'string' ||
+      typeof parsed.iv !== 'string' ||
+      typeof parsed.tag !== 'string' ||
+      typeof parsed.ciphertext !== 'string'
+    ) {
+      return null;
+    }
+    const decrypted = decryptSecret(
+      {
+        iv: parsed.iv,
+        tag: parsed.tag,
+        ciphertext: parsed.ciphertext,
+        mask: parsed.mask ?? '',
+        updatedAt: parsed.updatedAt ?? '',
+        lastVerifiedAt: null,
+        lastVerificationOk: null,
+        lastError: null,
+      },
+      parsed.salt,
+    );
+    return decrypted && decrypted.trim() ? decrypted.trim() : null;
+  } catch {
+    return null;
+  }
+}
+
+export function clearPersistedNeonUrl(): boolean {
+  try {
+    if (!fs.existsSync(NEON_CONFIG_FILE)) return false;
+    fs.unlinkSync(NEON_CONFIG_FILE);
+    return true;
+  } catch {
+    return false;
+  }
+}
+

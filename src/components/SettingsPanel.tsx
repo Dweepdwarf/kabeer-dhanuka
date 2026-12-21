@@ -32,7 +32,6 @@ import { IntelligenceView } from './settings/IntelligenceView';
 import { VoicePersonalityView } from './settings/VoicePersonalityView';
 import { MemorySyncPanel } from './settings/MemorySyncPanel';
 import { PcControlPanel } from './settings/PcControlPanel';
-import { ApiSecretsPanel } from './settings/ApiSecretsPanel';
 import { AiProvidersPanel } from './settings/AiProvidersPanel';
 import { AppearanceExperienceView } from './settings/AppearanceExperienceView';
 import { PerformanceDiagnosticsView } from './settings/PerformanceDiagnosticsView';
@@ -422,10 +421,10 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
   return (
     <div
       style={crimsonScopeStyle}
-      className="relative flex h-full w-full bg-[#050507] text-[#F2F2F5]"
+      className="relative flex h-full w-full bg-[#030208] text-[#F4F3F8]"
     >
       {/* Desktop sidebar */}
-      <aside className="hidden w-60 shrink-0 border-r border-white/[0.068] bg-[#07070A] md:block">
+      <aside className="hidden w-60 shrink-0 border-r border-white/[0.08] bg-[#060309] md:block">
         {sidebarContent}
       </aside>
 
@@ -550,6 +549,9 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
             {section === 'voice' && (
               <VoicePersonalityView
                 initialSubTab={voiceSubTab}
+                settings={settings}
+                onUpdateSettings={handleWrappedUpdateSettings}
+                onCredentialsChanged={onCredentialsChanged}
                 onOpenSecurity={() => navigate('security')}
                 onSaveStateChange={handleSaveStateChange}
               />
@@ -598,7 +600,10 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
               </div>
             )}
             {section === 'integrations' && (
-              <IntegrationsCentrePanel onOpenKeyVault={() => navigate('security')} />
+              <IntegrationsCentrePanel
+                onOpenKeyVault={() => navigate('security')}
+                onOpenDatabase={() => navigate('memory', 'database')}
+              />
             )}
             {(section === 'pc' || section === 'workflows') && (
               <div className="space-y-6">
@@ -632,19 +637,18 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
             )}
             {section === 'security' && (
               <div className="space-y-6">
-                <div className="border-b border-white/[0.068] pb-5">
-                  <p className="text-[11px] font-medium uppercase tracking-[0.14em] text-[#8B8B96]">
-                    Encrypted Credential Vault
+                <div className="border-b border-white/[0.08] pb-5">
+                  <p className="text-[11px] font-medium uppercase tracking-[0.14em] text-[#A29BB8]">
+                    Desktop Safety &amp; Providers
                   </p>
-                  <h2 className="mt-1.5 text-[24px] font-semibold tracking-[-0.025em] text-[#F2F2F5]">
-                    Security, Privacy &amp; Key Vault
+                  <h2 className="mt-1.5 font-[var(--font-display)] text-[24px] font-semibold tracking-[-0.025em] text-white">
+                    Privacy &amp; Safety
                   </h2>
-                  <p className="mt-1.5 text-[13px] text-[#8B8B96]">
-                    Central AES-256-GCM vault for NVIDIA Direct, OpenRouter, ElevenLabs, Google/Meta, Messaging, Spotify, Productivity, and Windows PC Agent credentials.
+                  <p className="mt-1.5 text-[13px] text-[#9891AF]">
+                    Manage active AI routing, encrypted local vault status, config export, and safety controls. API keys are managed server-side via environment variables or only when needed.
                   </p>
                 </div>
                 <AiProvidersPanel />
-                <ApiSecretsPanel onCredentialsChanged={onCredentialsChanged} />
                 <SecuritySettingsSection onCredentialsChanged={onCredentialsChanged} />
               </div>
             )}

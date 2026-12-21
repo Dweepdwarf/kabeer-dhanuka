@@ -305,6 +305,82 @@ export const PcControlPanel: React.FC = () => {
         </div>
       )}
 
+      {/* One-Click Desktop Apps & Window Controls */}
+      <div className="space-y-3 rounded-2xl border border-white/[0.08] bg-[#0A0614]/80 p-4">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h3 className="text-[13.5px] font-medium text-white">Desktop Apps &amp; Quick Controls</h3>
+            <p className="text-[11.5px] text-[#9891AF]">
+              Allowlisted apps routed through the local Windows PC Agent (127.0.0.1:8788).
+            </p>
+          </div>
+          <span className="text-[11px] text-[#847D9B]">12 apps · policy gated</span>
+        </div>
+        <div className="grid grid-cols-2 gap-2 sm:grid-cols-4 md:grid-cols-6">
+          {[
+            'Chrome',
+            'Edge',
+            'VS Code',
+            'Spotify',
+            'WhatsApp',
+            'File Explorer',
+            'Notepad',
+            'Calculator',
+            'Terminal',
+            'Task Manager',
+            'Settings',
+            'Firefox',
+          ].map((appName) => (
+            <button
+              key={appName}
+              type="button"
+              onClick={async () => {
+                const res = await fetch('/api/v2/pc/execute', {
+                  method: 'POST',
+                  headers: { 'Content-Type': 'application/json' },
+                  body: JSON.stringify({ actionId: 'window.open_app', inputs: { app: appName } }),
+                });
+                const d = (await res.json().catch(() => ({}))) as { resultSummary?: string; error?: string };
+                setBanner(d.resultSummary || d.error || `Requested launch for ${appName}.`);
+                void loadAll();
+              }}
+              className="rounded-xl border border-white/[0.08] bg-white/[0.03] px-3 py-2 text-center text-[12px] text-[#E4DFF2] transition hover:border-red-500/45 hover:bg-red-500/10 hover:text-white"
+            >
+              {appName}
+            </button>
+          ))}
+        </div>
+        <div className="flex flex-wrap gap-2 border-t border-white/[0.06] pt-3">
+          {[
+            { label: 'Snap Left', actionId: 'window.snap', inputs: { position: 'left' } },
+            { label: 'Snap Right', actionId: 'window.snap', inputs: { position: 'right' } },
+            { label: 'Maximize', actionId: 'window.snap', inputs: { position: 'maximize' } },
+            { label: 'Minimize', actionId: 'window.snap', inputs: { position: 'minimize' } },
+            { label: 'Screenshot', actionId: 'system.screenshot', inputs: { target: 'full' } },
+            { label: 'Mute Audio', actionId: 'audio.mute', inputs: { muted: true } },
+            { label: 'Lock PC', actionId: 'system.lock', inputs: {} },
+          ].map((ctrl) => (
+            <button
+              key={ctrl.label}
+              type="button"
+              onClick={async () => {
+                const res = await fetch('/api/v2/pc/execute', {
+                  method: 'POST',
+                  headers: { 'Content-Type': 'application/json' },
+                  body: JSON.stringify({ actionId: ctrl.actionId, inputs: ctrl.inputs }),
+                });
+                const d = (await res.json().catch(() => ({}))) as { resultSummary?: string; error?: string };
+                setBanner(d.resultSummary || d.error || `Requested ${ctrl.label}.`);
+                void loadAll();
+              }}
+              className="rounded-lg border border-white/[0.09] bg-[#0D0918] px-3 py-1.5 text-[11.5px] font-medium text-[#D5D0E6] transition hover:border-violet-400/50 hover:text-white"
+            >
+              {ctrl.label}
+            </button>
+          ))}
+        </div>
+      </div>
+
       {/* Quick Compound Fast-Path Runner */}
       <form onSubmit={handleRunFastCmd} className="flex flex-wrap items-center gap-2 rounded-xl border border-white/[0.08] bg-white/[0.025] p-4">
         <input

@@ -67,19 +67,28 @@ import {
   type WorkflowTriggerType,
 } from './workflowEngine.ts';
 
-const BASE_COOKIE_OPTIONS = {
-  httpOnly: true,
-  secure: true,
-  sameSite: 'none' as const,
-  path: '/',
-};
+function isHttpsRequest(req: express.Request): boolean {
+  const proto = typeof req.headers['x-forwarded-proto'] === 'string'
+    ? req.headers['x-forwarded-proto'].split(',')[0].trim().toLowerCase()
+    : '';
+  return req.secure || proto === 'https';
+}
 
-const STATE_COOKIE_OPTIONS = {
-  httpOnly: true,
-  secure: true,
-  sameSite: 'none' as const,
-  path: '/auth/callback',
-};
+function buildCookieOptions(
+  req: express.Request,
+  cookiePath: string,
+  extra?: { maxAge?: number },
+): express.CookieOptions {
+  const secure = isHttpsRequest(req);
+  return {
+    httpOnly: true,
+    secure,
+    sameSite: secure ? 'none' : 'lax',
+    ...(secure ? { partitioned: true } : {}),
+    path: cookiePath,
+    ...extra,
+  };
+}
 
 function scopeFromReq(req: AuthRequest): string {
   return resolveScopeKey(req.user?.uid ?? null);
@@ -142,10 +151,11 @@ export function mountPhase5Routes(app: express.Express): void {
       return;
     }
     const { state, nonce } = createMetaOAuthState(scopeKey);
-    res.cookie(META_STATE_COOKIE_NAME, nonce, {
-      ...STATE_COOKIE_OPTIONS,
-      maxAge: 10 * 60 * 1000,
-    });
+    res.cookie(
+      META_STATE_COOKIE_NAME,
+      nonce,
+      buildCookieOptions(req, '/auth/callback', { maxAge: 10 * 60 * 1000 }),
+    );
 
     const params = new URLSearchParams({
       client_id: appId,
@@ -166,7 +176,7 @@ export function mountPhase5Routes(app: express.Express): void {
     const state = typeof req.query['state'] === 'string' ? req.query['state'] : undefined;
     const stateNonce = req.cookies?.[META_STATE_COOKIE_NAME] as string | undefined;
 
-    res.clearCookie(META_STATE_COOKIE_NAME, STATE_COOKIE_OPTIONS);
+    res.clearCookie(META_STATE_COOKIE_NAME, buildCookieOptions(req, '/auth/callback'));
 
     const check = consumeMetaOAuthState(state, stateNonce);
     if (error || !code || !check.valid) {
@@ -211,10 +221,11 @@ export function mountPhase5Routes(app: express.Express): void {
         connectedAtIso: new Date().toISOString(),
       });
 
-      res.cookie(META_SESSION_COOKIE_NAME, sessionId, {
-        ...BASE_COOKIE_OPTIONS,
-        maxAge: 7 * 24 * 60 * 60 * 1000,
-      });
+      res.cookie(
+        META_SESSION_COOKIE_NAME,
+        sessionId,
+        buildCookieOptions(req, '/', { maxAge: 7 * 24 * 60 * 60 * 1000 }),
+      );
       logPhase5Audit(
         check.scopeKey,
         'instagram_connected',
@@ -247,7 +258,7 @@ export function mountPhase5Routes(app: express.Express): void {
     if (!requireSameOrigin(req, res)) return;
     const sid = req.cookies?.[META_SESSION_COOKIE_NAME] as string | undefined;
     deleteMetaSession(sid);
-    res.clearCookie(META_SESSION_COOKIE_NAME, BASE_COOKIE_OPTIONS);
+    res.clearCookie(META_SESSION_COOKIE_NAME, buildCookieOptions(req, '/'));
     res.json({ ok: true });
   });
 

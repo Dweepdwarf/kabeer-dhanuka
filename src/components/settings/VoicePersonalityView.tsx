@@ -5,24 +5,35 @@ import {
   CheckCircle2,
   ChevronDown,
   ChevronRight,
+  Eye,
+  EyeOff,
   Heart,
+  KeyRound,
   Loader2,
   Mic,
   MicOff,
   Pause,
   Play,
+  Plus,
   RefreshCw,
   Search,
   Sparkles,
   Square,
+  Trash2,
   Volume2,
+  X,
   XCircle,
 } from 'lucide-react';
 import {
   fetchElevenLabsVoices,
   previewElevenLabsVoice,
+  removeElevenLabsKey,
+  saveElevenLabsKey,
+  testElevenLabsConnection,
   type ElevenLabsVoiceOption,
 } from '../../services/aiClient';
+import { DEFAULT_SLEEP_COMMANDS } from '../../services/voiceEngine';
+import type { JarvisSettings } from '../../types/jarvis';
 import type {
   ConversationModeId,
   PersistentVoiceSettings,
@@ -34,6 +45,9 @@ export type VoiceSubTab = 'library' | 'studio' | 'tuning' | 'conversation' | 'pe
 
 interface VoicePersonalityViewProps {
   initialSubTab?: string;
+  settings?: JarvisSettings;
+  onUpdateSettings?: (patch: Partial<JarvisSettings>) => void;
+  onCredentialsChanged?: () => void;
   onOpenSecurity: () => void;
   onSaveStateChange?: (state: 'idle' | 'saving' | 'saved' | 'error') => void;
 }
@@ -73,9 +87,14 @@ function isVoiceSubTab(v?: string): v is VoiceSubTab {
   return v === 'library' || v === 'studio' || v === 'tuning' || v === 'conversation' || v === 'personality';
 }
 
+const DEFAULT_WAKE_PHRASES = ['vision', 'hey vision', 'jarvis', 'hey jarvis'];
+
 export const VoicePersonalityView: React.FC<VoicePersonalityViewProps> = ({
   initialSubTab,
-  onOpenSecurity,
+  settings,
+  onUpdateSettings,
+  onCredentialsChanged,
+  onOpenSecurity: _onOpenSecurity,
   onSaveStateChange,
 }) => {
   const [subTab, setSubTab] = useState<VoiceSubTab>(() =>
@@ -93,9 +112,19 @@ export const VoicePersonalityView: React.FC<VoicePersonalityViewProps> = ({
 
   // ElevenLabs key state & authentic voice library
   const [elConfigured, setElConfigured] = useState<boolean | null>(null);
+  const [elMaskedHint, setElMaskedHint] = useState<string | null>(null);
+  const [elKeyPanelOpen, setElKeyPanelOpen] = useState(false);
+  const [elKeyDraft, setElKeyDraft] = useState('');
+  const [elKeyVisible, setElKeyVisible] = useState(false);
+  const [elKeyBusy, setElKeyBusy] = useState(false);
+  const [elSubInfo, setElSubInfo] = useState<string | null>(null);
   const [voices, setVoices] = useState<ElevenLabsVoiceOption[]>([]);
   const [voicesLoading, setVoicesLoading] = useState(false);
   const [voicesError, setVoicesError] = useState<string | null>(null);
+
+  // Wake-up & Sleep phrase draft inputs
+  const [wakeDraft, setWakeDraft] = useState('');
+  const [sleepDraft, setSleepDraft] = useState('');
 
   // Library filters
   const [libFilter, setLibFilter] = useState<'all' | 'mine' | 'favorites' | 'recent'>('all');
@@ -210,11 +239,20 @@ export const VoicePersonalityView: React.FC<VoicePersonalityViewProps> = ({
         }
       }
       let configured = false;
+      let hint: string | null = null;
       if (credRes?.ok) {
         const j = await credRes.json().catch(() => null);
         configured = Boolean(j?.providers?.elevenlabs?.configured);
+        hint =
+          typeof j?.providers?.elevenlabs?.maskedKey === 'string'
+            ? j.providers.elevenlabs.maskedKey
+            : null;
       }
       setElConfigured(configured);
+      setElMaskedHint(hint);
+      if (!configured) {
+        setElKeyPanelOpen(true);
+      }
       if (configured) {
         await loadVoices();
       }
@@ -288,6 +326,149 @@ export const VoicePersonalityView: React.FC<VoicePersonalityViewProps> = ({
       body: JSON.stringify({ apiKey: voice.voiceId }),
     }).catch(() => {});
     setNotice({ ok: true, text: `Active voice changed to ${voice.name}.` });
+  };
+
+  const handleSaveElevenLabsKey = async () => {
+    const trimmed = elKeyDraft.trim();
+    if (!trimmed) {
+      setNotice({ ok: false, text: 'Paste your ElevenLabs API key before saving.' });
+      return;
+    }
+    setElKeyBusy(true);
+    setNotice(null);
+    setElSubInfo(null);
+    try {
+      const res = await saveElevenLabsKey(trimmed, false);
+      setElKeyDraft('');
+      setElKeyVisible(false);
+      setElConfigured(true);
+      setElMaskedHint(res.status?.maskedKey ?? null);
+      const sub = res.verification?.subscription;
+      if (sub?.tier || sub?.characterLimit) {
+        const parts: string[] = [];
+        if (sub.tier) parts.push(`Plan: ${sub.tier}`);
+        if (typeof sub.characterCount === 'number' && typeof sub.characterLimit === 'number') {
+          parts.push(`${sub.characterCount.toLocaleString()} / ${sub.characterLimit.toLocaleString()} chars`);
+        }
+        setElSubInfo(parts.join(' · '));
+      }
+      setElKeyPanelOpen(false);
+      onCredentialsChanged?.();
+      await loadVoices();
+      setNotice({ ok: true, text: 'ElevenLabs API key saved and verified.' });
+    } catch (err) {
+      setNotice({
+        ok: false,
+        text: err instanceof Error ? err.message : 'Unable to save ElevenLabs API key.',
+      });
+    } finally {
+      setElKeyBusy(false);
+    }
+  };
+
+  const handleTestElevenLabsKey = async () => {
+    setElKeyBusy(true);
+    setNotice(null);
+    try {
+      const res = await testElevenLabsConnection(elKeyDraft.trim() || undefined);
+      const parts: string[] = [];
+      if (res.tier) parts.push(`Plan: ${res.tier}`);
+      if (typeof res.characterCount === 'number' && typeof res.characterLimit === 'number') {
+        parts.push(`${res.characterCount.toLocaleString()} / ${res.characterLimit.toLocaleString()} chars`);
+      }
+      if (typeof res.latencyMs === 'number') parts.push(`${res.latencyMs} ms`);
+      const summary = parts.join(' · ');
+      setElSubInfo(summary || null);
+      setNotice({
+        ok: true,
+        text: summary ? `ElevenLabs connected (${summary}).` : 'ElevenLabs connection verified.',
+      });
+    } catch (err) {
+      setNotice({
+        ok: false,
+        text: err instanceof Error ? err.message : 'ElevenLabs verification failed.',
+      });
+    } finally {
+      setElKeyBusy(false);
+    }
+  };
+
+  const handleRemoveElevenLabsKey = async () => {
+    setElKeyBusy(true);
+    setNotice(null);
+    try {
+      await removeElevenLabsKey();
+      setElConfigured(false);
+      setElMaskedHint(null);
+      setElSubInfo(null);
+      setVoices([]);
+      setElKeyPanelOpen(true);
+      onCredentialsChanged?.();
+      setNotice({ ok: true, text: 'ElevenLabs API key removed from encrypted vault.' });
+    } catch (err) {
+      setNotice({
+        ok: false,
+        text: err instanceof Error ? err.message : 'Unable to remove ElevenLabs API key.',
+      });
+    } finally {
+      setElKeyBusy(false);
+    }
+  };
+
+  const activeWakePhrases = useMemo(() => {
+    if (vs?.wakeWordPhrases && vs.wakeWordPhrases.length > 0) return vs.wakeWordPhrases;
+    if (settings?.wakePhrases && settings.wakePhrases.length > 0) return settings.wakePhrases;
+    return DEFAULT_WAKE_PHRASES;
+  }, [settings?.wakePhrases, vs?.wakeWordPhrases]);
+
+  const activeSleepPhrases = useMemo(() => {
+    if (vs?.sleepPhrases && vs.sleepPhrases.length > 0) return vs.sleepPhrases;
+    if (settings?.sleepCommands && settings.sleepCommands.length > 0) return settings.sleepCommands;
+    return DEFAULT_SLEEP_COMMANDS.slice(0, 6);
+  }, [settings?.sleepCommands, vs?.sleepPhrases]);
+
+  const commitWakePhrases = useCallback(
+    async (nextList: string[]) => {
+      const cleaned = Array.from(
+        new Set(nextList.map((p) => p.trim().toLowerCase()).filter((p) => p.length >= 2 && p.length <= 40)),
+      ).slice(0, 8);
+      if (cleaned.length === 0) return;
+      onUpdateSettings?.({ wakePhrases: cleaned });
+      await persistPatch({ wakeWordPhrases: cleaned }, true);
+      setNotice({ ok: true, text: `Wake-up phrases updated (${cleaned[0]}${cleaned.length > 1 ? ` +${cleaned.length - 1}` : ''}).` });
+    },
+    [onUpdateSettings, persistPatch],
+  );
+
+  const commitSleepPhrases = useCallback(
+    async (nextList: string[]) => {
+      const cleaned = Array.from(
+        new Set(nextList.map((p) => p.trim().toLowerCase()).filter((p) => p.length >= 2 && p.length <= 60)),
+      ).slice(0, 16);
+      if (cleaned.length === 0) return;
+      onUpdateSettings?.({ sleepCommands: cleaned });
+      await persistPatch({ sleepPhrases: cleaned }, true);
+      setNotice({ ok: true, text: `Sleep phrases updated (${cleaned.length} active).` });
+    },
+    [onUpdateSettings, persistPatch],
+  );
+
+  const handleAddWakePhrase = () => {
+    const clean = wakeDraft.trim().toLowerCase();
+    if (clean.length < 2) return;
+    setWakeDraft('');
+    if (!activeWakePhrases.includes(clean)) {
+      void commitWakePhrases([...activeWakePhrases, clean]);
+    }
+  };
+
+  const handleAddSleepPhrase = () => {
+    const clean = sleepDraft.trim().toLowerCase();
+    if (clean.length < 2) return;
+    setSleepDraft('');
+    if (!activeSleepPhrases.includes(clean)) {
+      void commitSleepPhrases([...activeSleepPhrases, clean]);
+    }
   };
 
   const handleToggleFavorite = (voiceId: string) => {
@@ -551,21 +732,112 @@ export const VoicePersonalityView: React.FC<VoicePersonalityViewProps> = ({
             ElevenLabs powers every spoken response across all 22 specialist brains. Zero silent browser or local TTS fallbacks.
           </p>
         </div>
-        <div className="flex items-center gap-2 text-[12px]">
-          <span
-            className={`h-2 w-2 rounded-full ${
-              elConfigured ? 'bg-emerald-400' : elConfigured === false ? 'bg-amber-400' : 'bg-[#6E6E78]'
-            }`}
-          />
-          <span className={elConfigured ? 'text-emerald-400' : 'text-[#A1A1AA]'}>
-            {elConfigured === null
-              ? 'Checking ElevenLabs…'
-              : elConfigured
-                ? `Connected · ${voices.length} voices`
-                : 'ElevenLabs API key missing'}
-          </span>
+        <div className="flex flex-wrap items-center gap-3 text-[12px]">
+          <div className="flex items-center gap-2">
+            <span
+              className={`h-2 w-2 rounded-full ${
+                elConfigured ? 'bg-emerald-400' : elConfigured === false ? 'bg-amber-400' : 'bg-[#6E6E78]'
+              }`}
+            />
+            <span className={elConfigured ? 'text-emerald-400' : 'text-[#A1A1AA]'}>
+              {elConfigured === null
+                ? 'Checking ElevenLabs…'
+                : elConfigured
+                  ? `Connected · ${voices.length} voices`
+                  : 'ElevenLabs API key missing'}
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setElKeyPanelOpen((v) => !v)}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-white/[0.1] bg-[#101016] px-3 py-1.5 text-[11.5px] font-medium text-[#E4E4EA] transition hover:border-[#DC2626]/50 hover:text-white"
+          >
+            <KeyRound className="h-3.5 w-3.5 text-[#EF4444]" />
+            {elKeyPanelOpen ? 'Hide Key' : elConfigured ? 'Manage Key' : 'Add Key'}
+          </button>
         </div>
       </div>
+
+      {/* Inline ElevenLabs API Key Panel */}
+      {elKeyPanelOpen && (
+        <div className="rounded-xl border border-[#DC2626]/25 bg-[#0D080E] p-5 space-y-3.5">
+          <div className="flex flex-wrap items-start justify-between gap-2">
+            <div>
+              <h3 className="flex items-center gap-2 text-[14px] font-medium text-[#F2F2F5]">
+                <KeyRound className="h-4 w-4 text-[#EF4444]" />
+                ElevenLabs API Key
+              </h3>
+              <p className="mt-0.5 text-[12px] text-[#9891AF]">
+                Stored encrypted on the local server vault — never in browser localStorage.
+                {elConfigured && elMaskedHint ? (
+                  <>
+                    {' '}Current key: <span className="font-mono text-[#E4E4EA]">{elMaskedHint}</span>
+                  </>
+                ) : null}
+                {elSubInfo ? <span className="ml-2 text-emerald-400">{elSubInfo}</span> : null}
+              </p>
+            </div>
+            {elConfigured && (
+              <button
+                type="button"
+                disabled={elKeyBusy}
+                onClick={() => void handleRemoveElevenLabsKey()}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-red-500/30 bg-red-500/10 px-2.5 py-1.5 text-[11px] font-medium text-red-300 transition hover:bg-red-500/20 disabled:opacity-50"
+              >
+                <Trash2 className="h-3 w-3" />
+                Remove Key
+              </button>
+            )}
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="relative min-w-[240px] flex-1">
+              <input
+                type={elKeyVisible ? 'text' : 'password'}
+                value={elKeyDraft}
+                onChange={(e) => setElKeyDraft(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    e.preventDefault();
+                    void handleSaveElevenLabsKey();
+                  }
+                }}
+                placeholder={elConfigured ? 'Enter a new key to replace current…' : 'Paste your ElevenLabs key (sk_…)'}
+                autoComplete="off"
+                spellCheck={false}
+                className="w-full rounded-lg border border-white/[0.1] bg-[#08060B] py-2 pl-3 pr-9 font-mono text-[12px] text-[#F2F2F5] placeholder-[#6E6E78] outline-none focus:border-[#DC2626]/60"
+              />
+              <button
+                type="button"
+                onClick={() => setElKeyVisible((v) => !v)}
+                aria-label={elKeyVisible ? 'Hide API key' : 'Show API key'}
+                className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[#8B8B96] hover:text-white"
+              >
+                {elKeyVisible ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
+              </button>
+            </div>
+            <button
+              type="button"
+              disabled={elKeyBusy || !elKeyDraft.trim()}
+              onClick={() => void handleSaveElevenLabsKey()}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-[#DC2626] px-4 py-2 text-[12px] font-medium text-white transition hover:bg-[#EF4444] disabled:opacity-45"
+            >
+              {elKeyBusy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Check className="h-3.5 w-3.5" />}
+              Save &amp; Verify
+            </button>
+            {(elConfigured || elKeyDraft.trim()) && (
+              <button
+                type="button"
+                disabled={elKeyBusy}
+                onClick={() => void handleTestElevenLabsKey()}
+                className="rounded-lg border border-white/[0.1] bg-[#101016] px-3.5 py-2 text-[12px] text-[#E4E4EA] transition hover:border-white/[0.2] disabled:opacity-45"
+              >
+                Test Connection
+              </button>
+            )}
+          </div>
+        </div>
+      )}
 
       {/* Sub-navigation underline tabs */}
       <div className="flex gap-1 overflow-x-auto border-b border-white/[0.068]">
@@ -690,7 +962,7 @@ export const VoicePersonalityView: React.FC<VoicePersonalityViewProps> = ({
                       <div className="flex flex-wrap gap-2">
                         <button
                           type="button"
-                          onClick={onOpenSecurity}
+                          onClick={() => setElKeyPanelOpen(true)}
                           className="rounded-lg bg-[#DC2626] px-4 py-2 text-[12px] font-medium text-white transition hover:bg-[#EF4444]"
                         >
                           Add ElevenLabs Key
@@ -888,10 +1160,10 @@ export const VoicePersonalityView: React.FC<VoicePersonalityViewProps> = ({
                   <span>Add ELEVENLABS_API_KEY in Connections & Security to generate live audio previews.</span>
                   <button
                     type="button"
-                    onClick={onOpenSecurity}
+                    onClick={() => setElKeyPanelOpen(true)}
                     className="font-medium text-[#EF4444] hover:underline"
                   >
-                    Open Connections
+                    Add ElevenLabs Key
                   </button>
                 </div>
               )}
@@ -1249,6 +1521,145 @@ export const VoicePersonalityView: React.FC<VoicePersonalityViewProps> = ({
                       </button>
                     );
                   })}
+                </div>
+              </div>
+
+              {/* Wake-Up & Sleep Phrases */}
+              <div className="space-y-5 border-t border-white/[0.068] pt-6">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div>
+                    <h3 className="text-[14px] font-medium text-[#F2F2F5]">Wake-Up &amp; Sleep Phrases</h3>
+                    <p className="mt-0.5 text-[12px] text-[#8B8B96]">
+                      Detected locally in the browser so waking up or putting VISION to sleep never wastes API tokens.
+                    </p>
+                  </div>
+                  {settings && onUpdateSettings && (
+                    <div className="shrink-0">
+                      <InlineToggle
+                        label="Wake-Word Standby"
+                        checked={settings.wakeWordEnabled}
+                        onChange={(v) => onUpdateSettings({ wakeWordEnabled: v })}
+                      />
+                    </div>
+                  )}
+                </div>
+
+                <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
+                  {/* Wake-Up Phrases */}
+                  <div className="space-y-3 rounded-xl border border-white/[0.08] bg-[#0B0B0F] p-4">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[12.5px] font-medium text-[#F2F2F5]">Wake-Up Phrases</span>
+                      <button
+                        type="button"
+                        onClick={() => void commitWakePhrases(DEFAULT_WAKE_PHRASES)}
+                        className="text-[11px] text-[#9891AF] hover:text-white"
+                      >
+                        Reset defaults
+                      </button>
+                    </div>
+                    <div className="flex flex-wrap gap-1.5">
+                      {activeWakePhrases.map((phrase) => (
+                        <span
+                          key={phrase}
+                          className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-500/25 bg-emerald-500/[0.08] px-2.5 py-1 text-[11.5px] text-emerald-200"
+                        >
+                          <span>&ldquo;{phrase}&rdquo;</span>
+                          {activeWakePhrases.length > 1 && (
+                            <button
+                              type="button"
+                              aria-label={`Remove wake phrase ${phrase}`}
+                              onClick={() =>
+                                void commitWakePhrases(activeWakePhrases.filter((p) => p !== phrase))
+                              }
+                              className="text-emerald-300/70 hover:text-white"
+                            >
+                              <X className="h-3 w-3" />
+                            </button>
+                          )}
+                        </span>
+                      ))}
+                    </div>
+                    <div className="flex gap-2">
+                      <input
+                        type="text"
+                        value={wakeDraft}
+                        onChange={(e) => setWakeDraft(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') {
+                            e.preventDefault();
+                            handleAddWakePhrase();
+                          }
+                        }}
+                        placeholder="e.g. hey buddy, computer"
+                        className="flex-1 rounded-lg border border-white/[0.1] bg-[#14141B] px-3 py-1.5 text-[12px] text-[#F2F2F5] placeholder-[#6E6E78] outline-none focus:border-[#DC2626]/55"
+                      />
+                      <button
+                        type="button"
+                        onClick={handleAddWakePhrase}
+                        className="inline-flex items-center gap-1 rounded-lg border border-white/[0.12] bg-[#14141B] px-3 py-1.5 text-[12px] text-[#F2F2F5] hover:border-[#DC2626]/50"
+                      >
+                        <Plus className="h-3.5 w-3.5" /> Add
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* Sleep Phrases */}
+                  <div className="space-y-3 rounded-xl border border-white/[0.08] bg-[#0B0B0F] p-4">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[12.5px] font-medium text-[#F2F2F5]">Sleep Phrases</span>
+                      <button
+                        type="button"
+                        onClick={() => void commitSleepPhrases(DEFAULT_SLEEP_COMMANDS.slice(0, 6))}
+                        className="text-[11px] text-[#9891AF] hover:text-white"
+                      >
+                        Reset defaults
+                      </button>
+                    </div>
+                    <div className="flex flex-wrap gap-1.5">
+                      {activeSleepPhrases.map((phrase) => (
+                        <span
+                          key={phrase}
+                          className="inline-flex items-center gap-1.5 rounded-lg border border-violet-500/25 bg-violet-500/[0.08] px-2.5 py-1 text-[11.5px] text-violet-200"
+                        >
+                          <span>&ldquo;{phrase}&rdquo;</span>
+                          {activeSleepPhrases.length > 1 && (
+                            <button
+                              type="button"
+                              aria-label={`Remove sleep phrase ${phrase}`}
+                              onClick={() =>
+                                void commitSleepPhrases(activeSleepPhrases.filter((p) => p !== phrase))
+                              }
+                              className="text-violet-300/70 hover:text-white"
+                            >
+                              <X className="h-3 w-3" />
+                            </button>
+                          )}
+                        </span>
+                      ))}
+                    </div>
+                    <div className="flex gap-2">
+                      <input
+                        type="text"
+                        value={sleepDraft}
+                        onChange={(e) => setSleepDraft(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') {
+                            e.preventDefault();
+                            handleAddSleepPhrase();
+                          }
+                        }}
+                        placeholder="e.g. rest now, go quiet"
+                        className="flex-1 rounded-lg border border-white/[0.1] bg-[#14141B] px-3 py-1.5 text-[12px] text-[#F2F2F5] placeholder-[#6E6E78] outline-none focus:border-[#DC2626]/55"
+                      />
+                      <button
+                        type="button"
+                        onClick={handleAddSleepPhrase}
+                        className="inline-flex items-center gap-1 rounded-lg border border-white/[0.12] bg-[#14141B] px-3 py-1.5 text-[12px] text-[#F2F2F5] hover:border-[#DC2626]/50"
+                      >
+                        <Plus className="h-3.5 w-3.5" /> Add
+                      </button>
+                    </div>
+                  </div>
                 </div>
               </div>
 

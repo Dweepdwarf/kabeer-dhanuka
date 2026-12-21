@@ -217,81 +217,30 @@ describe('ElevenLabs streaming TTS client (loopback mock HTTP server)', () => {
     rejectPcmWith403 = false;
   });
 
-  it('enforces exact fallback order ElevenLabs -> Kokoro -> Piper -> Browser', async () => {
-    const mockWav = Buffer.from('RIFFtest');
+  it('enforces exclusive ElevenLabs policy without falling back to local or browser TTS', async () => {
+    await assert.rejects(
+      synthesizeWithFallback({
+        text: 'Hello Vision',
+        elevenLabsApiKey: '',
+      }),
+      (err: Error) => err.name === 'TtsUnavailableError',
+    );
 
-    // Case 1: ElevenLabs fails -> Kokoro succeeds
-    const kRes = await synthesizeWithFallback({
-      text: 'Hello Vision',
-      adapters: {
-        streamElevenLabs: async () => {
-          throw new Error('429 rate limited');
+    await assert.rejects(
+      synthesizeWithFallback({
+        text: 'Hello Vision',
+        adapters: {
+          streamElevenLabs: async () => {
+            throw new Error('429 rate limited');
+          },
         },
-        synthKokoro: async () => ({
-          wav: mockWav,
-          sampleRate: 24000,
-          synthMs: 42,
-          audioDurationMs: 500,
-          rtf: 0.08,
-          profileId: 'jarvis_core',
-          styleUsed: 'neutral',
-          detectedLang: 'en-GB',
-        }),
-      },
-    });
-    assert.equal(kRes.engine, 'kokoro');
-    assert.equal(kRes.fallbackUsed, true);
-    assert.deepEqual(kRes.attempted, ['elevenlabs', 'kokoro']);
-    assert.match(kRes.fallbackReason ?? '', /429/);
-
-    // Case 2: ElevenLabs + Kokoro fail -> Piper succeeds
-    const pRes = await synthesizeWithFallback({
-      text: 'Hello Vision',
-      adapters: {
-        streamElevenLabs: async () => {
-          throw new Error('offline');
-        },
-        synthKokoro: async () => {
-          throw new Error('kokoro missing');
-        },
-        synthPiper: async () => ({
-          wav: mockWav,
-          sampleRate: 22050,
-          synthMs: 30,
-          audioDurationMs: 450,
-          rtf: 0.06,
-          profileId: 'jarvis_core',
-          styleUsed: 'neutral',
-          detectedLang: 'en-GB',
-        }),
-      },
-    });
-    assert.equal(pRes.engine, 'piper');
-    assert.deepEqual(pRes.attempted, ['elevenlabs', 'kokoro', 'piper']);
-
-    // Case 3: All fail -> Browser TTS signal
-    const bRes = await synthesizeWithFallback({
-      text: 'Hello Vision',
-      adapters: {
-        streamElevenLabs: async () => {
-          throw new Error('offline');
-        },
-        synthKokoro: async () => {
-          throw new Error('kokoro missing');
-        },
-        synthPiper: async () => {
-          throw new Error('piper missing');
-        },
-      },
-    });
-    assert.equal(bRes.engine, 'browser');
-    assert.equal(bRes.outputFormat, 'browser_signal');
-    assert.deepEqual(bRes.attempted, ['elevenlabs', 'kokoro', 'piper', 'browser']);
+      }),
+      /429|rate limited|unavailable/i,
+    );
   });
 
   it('aborts barge-in immediately (<150 ms) without falling back', async () => {
     const controller = new AbortController();
-    let kokoroCalled = false;
     const t0 = performance.now();
     const promise = synthesizeWithFallback({
       text: 'Interrupt me immediately.',
@@ -301,15 +250,10 @@ describe('ElevenLabs streaming TTS client (loopback mock HTTP server)', () => {
           controller.abort();
           throw new DOMException('aborted', 'AbortError');
         },
-        synthKokoro: async () => {
-          kokoroCalled = true;
-          throw new Error('should never run');
-        },
       },
     });
     await assert.rejects(promise, (err: Error) => err.name === 'AbortError');
     const elapsed = performance.now() - t0;
-    assert.equal(kokoroCalled, false);
     assert.ok(elapsed < 150, `Expected <150ms barge-in abort, got ${elapsed}ms`);
   });
 });

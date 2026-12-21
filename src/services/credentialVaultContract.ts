@@ -1,11 +1,9 @@
 /**
  * Central credential storage contract for VISION.
  *
- * Strictly limited to the 4 external credentials required by the architecture:
- *   1. OpenRouter API Key   — Primary NVIDIA Nemotron 3.5 Super VL intelligence
- *   2. NVIDIA Direct API Key — Backup NVIDIA-hosted Nemotron 3.5 Super VL endpoint
- *   3. ElevenLabs API Key   — Exclusive text-to-speech voice generation
- *   4. ElevenLabs Voice ID  — Identifies the single shared VISION voice
+ * Manages encrypted external credentials across 6 groups (24 provider IDs):
+ *   - Core AI & Voice: OpenRouter, NVIDIA Direct, ElevenLabs API Key, ElevenLabs Voice ID
+ *   - Google & Meta, Communication, Media (Spotify), Productivity/Search, Windows Desktop Agent
  *
  * Security invariants:
  * 1. Never return complete stored secrets across any IPC/HTTP boundary.

@@ -292,6 +292,33 @@ function getProviderFromModelId(modelId: string): string {
   return idx > 0 ? modelId.slice(0, idx) : 'openrouter';
 }
 
+export function computeModelPerformanceScore(input: {
+  attempts: number;
+  successes: number;
+  avgTtftMs: number | null;
+  avgTokensPerSec: number | null;
+  avgLatencyMs: number | null;
+  toolCallsTotal?: number;
+  toolCallsSucceeded?: number;
+}): number {
+  const attempts = Math.max(1, input.attempts);
+  const successRate = Math.max(0, Math.min(1, input.successes / attempts));
+  const ttft = input.avgTtftMs ?? 2000;
+  const ttftScore = Math.max(0, Math.min(1, 1 - ttft / 6000));
+  const tps = input.avgTokensPerSec ?? 20;
+  const tpsScore = Math.max(0, Math.min(1, tps / 80));
+  const latency = input.avgLatencyMs ?? 4000;
+  const latScore = Math.max(0, Math.min(1, 1 - latency / 15000));
+  const toolScore =
+    input.toolCallsTotal && input.toolCallsTotal > 0
+      ? Math.max(0, Math.min(1, (input.toolCallsSucceeded ?? 0) / input.toolCallsTotal))
+      : 0.7;
+
+  return Math.round(
+    (successRate * 40 + ttftScore * 20 + tpsScore * 15 + latScore * 15 + toolScore * 10) * 10,
+  ) / 10;
+}
+
 interface InternalModelStat extends ModelRuntimeMetrics {
   consecutiveFailures: number;
   cooldownUntilMs: number | null;
@@ -367,6 +394,7 @@ export class NeuralRequestManager {
   private lastFailoverNotice: string | null = null;
   private lastFailoverAtIso: string | null = null;
   private lastErrorMessage: string | null = null;
+  private accountQuotaUntilMs: number | null = null;
 
   constructor(options?: {
     maxConcurrency?: number;
@@ -404,6 +432,7 @@ export class NeuralRequestManager {
     this.lastFailoverNotice = null;
     this.lastFailoverAtIso = null;
     this.lastErrorMessage = null;
+    this.accountQuotaUntilMs = null;
   }
 
   private getOrCreateStat(modelId: string, catalog?: OpenRouterModelInfo[]): InternalModelStat {
@@ -887,6 +916,22 @@ export class NeuralRequestManager {
       };
     }
 
+    if (this.accountQuotaUntilMs && this.accountQuotaUntilMs > this.nowFn()) {
+      return {
+        ok: false,
+        error: {
+          status: 429,
+          code: 'RATE_LIMITED',
+          message: ALL_FREE_UNAVAILABLE_NOTICE,
+          retryable: false,
+        },
+        primaryModel: preferredPrimary,
+        attemptedModels: [],
+        failoverNotice: ALL_FREE_UNAVAILABLE_NOTICE,
+        elapsedMs: this.nowFn() - startMs,
+      };
+    }
+
     try {
       await this.acquireSlot(req.signal, req.priority ?? (req.purpose?.includes('memory') ? 'background' : 'high'));
     } catch {
@@ -1061,6 +1106,21 @@ export class NeuralRequestManager {
         retryNotes.push(`${model}: ${kind} (${res.error.code})`);
         this.recordFailure(model, callElapsed, kind, res.error, req.catalog, retryAfterMs);
 
+        if (kind === 'daily_quota') {
+          this.accountQuotaUntilMs = this.nowFn() + (retryAfterMs ?? DAILY_QUOTA_DEFAULT_COOLDOWN_MS);
+          this.failedRequests += 1;
+          this.lastErrorMessage = res.error.message;
+          return {
+            ok: false,
+            error: res.error,
+            primaryModel: preferredPrimary,
+            attemptedModels,
+            failoverNotice: ALL_FREE_UNAVAILABLE_NOTICE,
+            elapsedMs: this.nowFn() - startMs,
+            diagnostics: { attempts: attemptedModels.length, retryNotes },
+          };
+        }
+
         if (kind === 'cancelled' || kind === 'invalid_key') {
           this.failedRequests += 1;
           return {
@@ -1165,6 +1225,7 @@ export class NeuralRequestManager {
       lastFailoverNotice: this.lastFailoverNotice,
       lastFailoverAtIso: this.lastFailoverAtIso,
       lastErrorMessage: this.lastErrorMessage,
+      accountQuotaActive: Boolean(this.accountQuotaUntilMs && this.accountQuotaUntilMs > now),
       models,
     };
   }

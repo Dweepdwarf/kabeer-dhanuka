@@ -24,6 +24,61 @@ export type BrainId =
  */
 export type ComplexityLevel = 0 | 1 | 2 | 3 | 4;
 
+export type AdaptiveThinkingLevel = 0 | 1 | 2 | 3;
+
+export type LocalIntentCategory =
+  | 'conversation'
+  | 'math_or_time'
+  | 'camera'
+  | 'computer'
+  | 'memory'
+  | 'command'
+  | 'agent'
+  | 'question'
+  | 'research'
+  | 'creative'
+  | 'follow_up';
+
+export interface PipelineTimingMetrics {
+  turnId: string;
+  recordedAtIso: string;
+  thinkingLevel: AdaptiveThinkingLevel;
+  intentCategory: LocalIntentCategory;
+  model: string;
+  source: string;
+  intentRecognitionMs: number;
+  contextPrepMs: number;
+  modelTtftMs: number | null;
+  tokensPerSec: number | null;
+  totalResponseMs: number;
+  toolExecMs: number;
+  failoverDelayMs: number;
+  localProcessingMs: number;
+  networkModelMs: number;
+  cacheHit: boolean;
+  historyTurnsSent: number;
+  historyTurnsDropped: number;
+  historySummarized: boolean;
+  usedFallback: boolean;
+}
+
+export interface PerformanceTelemetrySnapshot {
+  sampleCount: number;
+  cacheHitCount: number;
+  cacheHitRatePct: number | null;
+  avgIntentRecognitionMs: number | null;
+  avgContextPrepMs: number | null;
+  avgModelTtftMs: number | null;
+  avgTokensPerSec: number | null;
+  avgTotalResponseMs: number | null;
+  avgToolExecMs: number | null;
+  avgFailoverDelayMs: number | null;
+  avgLocalProcessingMs: number | null;
+  avgNetworkModelMs: number | null;
+  levelCounts: Record<'0' | '1' | '2' | '3', number>;
+  recentTurns: PipelineTimingMetrics[];
+}
+
 export interface MediaModelEntry {
   id: string;
   name: string;
@@ -218,6 +273,7 @@ export interface NeuralManagerSnapshot {
   lastFailoverNotice: string | null;
   lastFailoverAtIso: string | null;
   lastErrorMessage: string | null;
+  accountQuotaActive?: boolean;
   models: ModelRuntimeMetrics[];
 }
 

@@ -10,6 +10,9 @@ coverage/
 !.env.example
 .data/
 data/*.db*
+# Runtime-mutated local workspace state (if previously tracked, run: git rm --cached data/cognitive/*.json data/education/*.json)
+data/cognitive/*.json
+data/education/*.json
 
 # Never commit Google OAuth client files or local credential exports
 client_secret*.json

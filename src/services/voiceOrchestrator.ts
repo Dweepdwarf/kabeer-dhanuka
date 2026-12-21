@@ -157,7 +157,7 @@ export class BrowserSpeechRecognitionService implements ISpeechRecognitionServic
   }
 
   startWakeWordListener(
-    keyword: string,
+    keyword: string | string[],
     onDetected: (trailingCommand: string) => void,
     options?: {
       lang?: string;
@@ -534,6 +534,7 @@ export interface VoiceOrchestratorConfig {
   listeningMode: ListeningMode;
   masterMicEnabled: boolean;
   wakeWordEnabled: boolean;
+  wakePhrases?: string[];
   sleepCommands?: string[];
   preferredLanguage: VoiceLanguage;
   autoLanguageDetection: boolean;
@@ -1499,9 +1500,11 @@ export class VoiceOrchestrator {
           'Wake-word standby · Tab hidden (browser may pause listening)',
         );
       } else {
+        const primaryWake =
+          (this.config?.wakePhrases ?? []).find((p) => p.trim())?.trim() || 'Vision';
         this.setStatus(
           'standby-wake',
-          'Wake-word standby · Listening locally for "Vision"',
+          `Wake-word standby · Listening locally for "${primaryWake}"`,
         );
       }
     };
@@ -1911,14 +1914,19 @@ export class VoiceOrchestrator {
     this.streamPlayer.cancel();
 
     const lang = this.config.preferredLanguage === 'auto' ? 'en-IN' : this.config.preferredLanguage;
+    const wakeTargets =
+      this.config.wakePhrases && this.config.wakePhrases.length > 0
+        ? this.config.wakePhrases
+        : ['vision', 'hey vision'];
+    const primaryWake = wakeTargets[0] || 'Vision';
     const isHidden = typeof document !== 'undefined' && document.hidden;
     const defaultCaption = isHidden
       ? 'Wake-word standby · Tab hidden (browser may pause listening)'
-      : 'Wake-word standby · Listening locally for "Vision"';
+      : `Wake-word standby · Listening locally for "${primaryWake}"`;
     this.setStatus('standby-wake', customCaption || defaultCaption);
 
     this.stt.startWakeWordListener(
-      'vision',
+      wakeTargets,
       (trailingCommand) => {
         if (!this.active || !this.config || !this.config.masterMicEnabled) return;
         this.touchActivity();

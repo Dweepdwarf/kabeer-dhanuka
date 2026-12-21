@@ -153,12 +153,13 @@ export interface EmotionalTurnState {
 
 const MODEL_ID_REGEX = /^[a-zA-Z0-9._:/-]{3,160}$/;
 
+function readServerEnv(key: string): string {
+  if (typeof process === 'undefined' || !process.env) return '';
+  return (process.env[key] ?? '').trim();
+}
+
 function resolveConfiguredModelId(): string {
-  const envOverride = (
-    process.env.VISION_MODEL_ID ??
-    process.env.OPENROUTER_MODEL ??
-    ''
-  ).trim();
+  const envOverride = readServerEnv('VISION_MODEL_ID') || readServerEnv('OPENROUTER_MODEL');
 
   if (envOverride && MODEL_ID_REGEX.test(envOverride)) {
     return envOverride;
@@ -193,10 +194,41 @@ let centralConfig: VisionCentralModelConfig = {
   supportsVideoUrls: true,
   privacyNotice:
     'The free hosted OpenRouter endpoint (nvidia/nemotron-3.5-super-vl:free) is a public trial endpoint; provider logging may apply. Confidential or sensitive data is blocked from leaving this device without explicit user approval.',
-  appName: (process.env.OPENROUTER_APP_NAME ?? 'VISION').trim().slice(0, 64) || 'VISION',
-  siteUrl: (process.env.OPENROUTER_SITE_URL ?? '').trim(),
+  appName: readServerEnv('OPENROUTER_APP_NAME').slice(0, 64) || 'VISION',
+  siteUrl: readServerEnv('OPENROUTER_SITE_URL'),
   updatedAt: new Date().toISOString(),
 };
+
+export interface PersistedModelConfigShape {
+  version: 1;
+  centralConfig?: Partial<VisionCentralModelConfig>;
+  providerPolicy?: Partial<ProviderRoutingPolicy>;
+}
+
+let persistenceHandler: ((snapshot: PersistedModelConfigShape) => void) | null = null;
+
+/**
+ * Registers a server-side persistence callback (called whenever config or routing policy changes).
+ * Keeps this module browser-safe with zero Node.js built-in imports.
+ */
+export function setModelConfigPersistenceHandler(
+  handler: ((snapshot: PersistedModelConfigShape) => void) | null,
+): void {
+  persistenceHandler = handler;
+}
+
+function savePersistedModelConfig(): void {
+  if (!persistenceHandler) return;
+  try {
+    persistenceHandler({
+      version: 1,
+      centralConfig: getCentralModelConfig(),
+      providerPolicy: getProviderRoutingPolicy(),
+    });
+  } catch {
+    // Non-fatal: keep running with in-memory config if persistence fails
+  }
+}
 
 export function isAutoRouterModel(modelId: string): boolean {
   const lower = modelId.trim().toLowerCase();
@@ -278,6 +310,7 @@ export function updateCentralModelConfig(
     siteUrl: typeof patch.siteUrl === 'string' ? patch.siteUrl.trim().slice(0, 240) : centralConfig.siteUrl,
     updatedAt: new Date().toISOString(),
   };
+  savePersistedModelConfig();
 
   return { ok: true, config: getCentralModelConfig() };
 }
@@ -301,10 +334,11 @@ export function resetCentralModelConfig(): void {
     cacheTtlMs: 1000 * 60 * 60 * 6,
     updatedAt: new Date().toISOString(),
   };
+  savePersistedModelConfig();
 }
 
 function resolveConfiguredNvidiaModelId(): string {
-  const envVal = (process.env.NVIDIA_MODEL_ID ?? '').trim();
+  const envVal = readServerEnv('NVIDIA_MODEL_ID');
   if (envVal && MODEL_ID_REGEX.test(envVal) && !isAutoRouterModel(envVal)) {
     return envVal;
   }
@@ -321,6 +355,55 @@ let providerPolicy: ProviderRoutingPolicy = {
   openrouterModelId: resolveConfiguredModelId(),
   updatedAt: new Date().toISOString(),
 };
+
+/**
+ * Hydrates in-memory central config and provider routing policy from a persisted server snapshot.
+ */
+export function hydrateModelConfigFromSnapshot(saved: PersistedModelConfigShape | null): void {
+  if (!saved || saved.version !== 1) return;
+  if (saved.centralConfig && typeof saved.centralConfig === 'object') {
+    const s = saved.centralConfig;
+    centralConfig = {
+      ...centralConfig,
+      ...(typeof s.modelId === 'string' && MODEL_ID_REGEX.test(s.modelId) ? { modelId: s.modelId } : {}),
+      ...(typeof s.requestTimeoutMs === 'number' ? { requestTimeoutMs: s.requestTimeoutMs } : {}),
+      ...(typeof s.ttftTimeoutMs === 'number' ? { ttftTimeoutMs: s.ttftTimeoutMs } : {}),
+      ...(typeof s.maxRetries === 'number' ? { maxRetries: s.maxRetries } : {}),
+      ...(typeof s.retryBaseDelayMs === 'number' ? { retryBaseDelayMs: s.retryBaseDelayMs } : {}),
+      ...(typeof s.maxRetryDelayMs === 'number' ? { maxRetryDelayMs: s.maxRetryDelayMs } : {}),
+      ...(typeof s.maxConcurrentRequests === 'number' ? { maxConcurrentRequests: s.maxConcurrentRequests } : {}),
+      ...(typeof s.maxQueueSize === 'number' ? { maxQueueSize: s.maxQueueSize } : {}),
+      ...(typeof s.maxToolRounds === 'number' ? { maxToolRounds: s.maxToolRounds } : {}),
+      ...(typeof s.cacheTtlMs === 'number' ? { cacheTtlMs: s.cacheTtlMs } : {}),
+      ...(typeof s.appName === 'string' && s.appName.trim() ? { appName: s.appName.trim().slice(0, 64) } : {}),
+      ...(typeof s.siteUrl === 'string' ? { siteUrl: s.siteUrl.trim().slice(0, 240) } : {}),
+      allowModelSwitching: false,
+      allowAutoRouter: false,
+      allowPaidEscalation: false,
+    };
+  }
+  if (saved.providerPolicy && typeof saved.providerPolicy === 'object') {
+    const p = saved.providerPolicy;
+    providerPolicy = {
+      ...providerPolicy,
+      ...(p.primaryProvider === 'nvidia' || p.primaryProvider === 'openrouter'
+        ? { primaryProvider: p.primaryProvider }
+        : {}),
+      ...(p.backupProvider === null || p.backupProvider === 'nvidia' || p.backupProvider === 'openrouter'
+        ? { backupProvider: p.backupProvider }
+        : {}),
+      ...(typeof p.autoFailoverEnabled === 'boolean' ? { autoFailoverEnabled: p.autoFailoverEnabled } : {}),
+      ...(typeof p.openrouterEnabled === 'boolean' ? { openrouterEnabled: p.openrouterEnabled } : {}),
+      ...(typeof p.nvidiaEnabled === 'boolean' ? { nvidiaEnabled: p.nvidiaEnabled } : {}),
+      ...(typeof p.nvidiaModelId === 'string' && MODEL_ID_REGEX.test(p.nvidiaModelId) && !isAutoRouterModel(p.nvidiaModelId)
+        ? { nvidiaModelId: p.nvidiaModelId }
+        : {}),
+      ...(typeof p.openrouterModelId === 'string' && MODEL_ID_REGEX.test(p.openrouterModelId)
+        ? { openrouterModelId: p.openrouterModelId }
+        : {}),
+    };
+  }
+}
 
 export function getProviderRoutingPolicy(): ProviderRoutingPolicy {
   return { ...providerPolicy };
@@ -395,6 +478,7 @@ export function updateProviderRoutingPolicy(
     openrouterModelId: nextOpenRouterModelId,
     updatedAt: new Date().toISOString(),
   };
+  savePersistedModelConfig();
 
   return { ok: true, policy: getProviderRoutingPolicy() };
 }
@@ -410,6 +494,7 @@ export function resetProviderRoutingPolicy(): void {
     openrouterModelId: resolveConfiguredModelId(),
     updatedAt: new Date().toISOString(),
   };
+  savePersistedModelConfig();
 }
 
 /**

@@ -272,6 +272,7 @@ export function restoreVault(
 export function rotateVaultKey(input: {
   openRouterApiKey?: string;
   neonDatabaseUrl?: string;
+  clearNeonDatabaseUrl?: boolean;
   recoveryPhrase?: string;
 }): { status: VaultStatusSummary; recoveryPhrase: string; bundle: EncryptedVaultBundle } {
   const existing = loadVaultBundleFromDisk();
@@ -290,8 +291,9 @@ export function rotateVaultKey(input: {
       typeof input.openRouterApiKey === 'string' && input.openRouterApiKey.trim()
         ? input.openRouterApiKey.trim()
         : currentSecrets.openRouterApiKey,
-    neonDatabaseUrl:
-      typeof input.neonDatabaseUrl === 'string' && input.neonDatabaseUrl.trim()
+    neonDatabaseUrl: input.clearNeonDatabaseUrl
+      ? ''
+      : typeof input.neonDatabaseUrl === 'string' && input.neonDatabaseUrl.trim()
         ? input.neonDatabaseUrl.trim()
         : currentSecrets.neonDatabaseUrl,
   };
@@ -303,6 +305,13 @@ export function rotateVaultKey(input: {
   unlockedMasterKey = masterKey;
   unlockedSecrets = { ...nextSecrets, updatedAt: bundle.updatedAt };
   return { status: getVaultStatus(), recoveryPhrase, bundle };
+}
+
+export function clearVaultNeonUrl(): void {
+  if (!unlockedSecrets) return;
+  if (unlockedSecrets.neonDatabaseUrl) {
+    rotateVaultKey({ openRouterApiKey: unlockedSecrets.openRouterApiKey, clearNeonDatabaseUrl: true });
+  }
 }
 
 export function getUnlockedSecret(name: 'openRouterApiKey' | 'neonDatabaseUrl'): string {

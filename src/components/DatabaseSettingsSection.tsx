@@ -225,7 +225,7 @@ export const DatabaseSettingsSection: React.FC = () => {
             Database &amp; Synchronization
           </h2>
           <p className="mt-1 max-w-[68ch] text-[12.5px] text-[#8B8B96]">
-            Local SQLite is always JARVIS&apos;s primary memory store and works offline with no login required. Connect your own personal Neon PostgreSQL database below for encrypted cloud backup and sync.
+            Local SQLite stores memories, chats, and AI learning offline with no login required. Connect your personal Neon PostgreSQL URL below to persist encrypted cloud backups scoped to your Firebase account.
           </p>
         </div>
         <button
@@ -273,11 +273,34 @@ export const DatabaseSettingsSection: React.FC = () => {
           {local && (
             <div className="grid grid-cols-2 gap-x-4 gap-y-1 pt-1 text-[12px] text-[#7A7A86]">
               <span>Memories: {local.memoriesCount}</span>
+              <span>AI Learning: {local.learningRecordsCount ?? 0}</span>
               <span>Conversations: {local.conversationsCount}</span>
               <span>Messages: {local.messagesCount}</span>
               <span>Projects: {local.projectsCount}</span>
               <span>Preferences: {local.preferencesCount}</span>
-              <span>Attachments meta: {local.attachmentsCount}</span>
+            </div>
+          )}
+          {local?.cognitiveUpdatedAt && (
+            <div className="text-[11px] text-[#6B6B76]">
+              AI learning mirrored: {new Date(local.cognitiveUpdatedAt).toLocaleString()}
+            </div>
+          )}
+          {status?.accountScope && (
+            <div className="mt-2 rounded-lg border border-white/[0.06] bg-[#06060A] px-3 py-2 text-[11px] text-[#9A9AA6]">
+              <div>
+                Firebase Scope:{' '}
+                <span className="text-[#E4E4EA]">
+                  {status.accountScope.signedIn
+                    ? status.accountScope.email || 'Signed In'
+                    : 'Local Workspace (Offline)'}
+                </span>
+              </div>
+              <div className="mt-0.5 text-[#6B6B76]">
+                Sync ID: <code className="text-[#C4C4CE]">{status.accountScope.dataScope}</code>
+                {status.accountScope.firebaseProjectId
+                  ? ` · Project: ${status.accountScope.firebaseProjectId}`
+                  : ''}
+              </div>
             </div>
           )}
         </div>
@@ -384,7 +407,7 @@ export const DatabaseSettingsSection: React.FC = () => {
           <span>Connect Your Own Neon Database</span>
         </div>
         <p className="text-[12px] text-[#8B8B96]">
-          Each user brings their own Neon account and database. Your connection string is encrypted with AES-256-GCM on the backend only and never stored in browser storage, logs, or source code.
+          Your Neon connection URL is encrypted with AES-256-GCM on the server, persists automatically across restarts, and never appears in browser storage or logs. All AI learning records, goals, conversations, and memories sync under your Firebase scope.
         </p>
 
         <div className="flex flex-col gap-2 sm:flex-row">
@@ -450,8 +473,8 @@ export const DatabaseSettingsSection: React.FC = () => {
           <li>Create a free or paid account at neon.tech and create your own PostgreSQL project.</li>
           <li>Copy the pooled PostgreSQL connection string ending with <code className="text-[#C4C4CE]">?sslmode=require</code>.</li>
           <li>Paste it into the field above and click <span className="text-[#C4C4CE]">Test Connection</span> to verify access.</li>
-          <li>Click <span className="text-[#C4C4CE]">Connect Database</span>—JARVIS stores it encrypted on the server and automatically creates all 20 required Memory Centre tables.</li>
-          <li>Disconnecting Neon never deletes your local SQLite memories; you can reconnect anytime to resume syncing.</li>
+          <li>Click <span className="text-[#C4C4CE]">Connect Database</span>—VISION encrypts it on the server, creates all 20 required tables, and immediately syncs your local memories &amp; AI learning records.</li>
+          <li>Disconnecting Neon clears the saved URL cleanly without deleting your local SQLite memories; you can reconnect anytime to resume syncing.</li>
         </ol>
       </div>
 

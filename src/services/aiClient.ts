@@ -992,6 +992,8 @@ export interface DatabaseStatusResponse {
     projectsCount: number;
     preferencesCount: number;
     attachmentsCount: number;
+    learningRecordsCount?: number;
+    cognitiveUpdatedAt?: string | null;
     lastSuccessfulSyncAt: string | null;
     lastSyncError: string | null;
   };
@@ -1012,6 +1014,13 @@ export interface DatabaseStatusResponse {
   };
   neonMaskedUrl: string | null;
   autoSyncEnabled: boolean;
+  accountScope?: {
+    signedIn: boolean;
+    uid: string;
+    email: string | null;
+    dataScope: string;
+    firebaseProjectId: string | null;
+  };
   migrationNote: string;
 }
 

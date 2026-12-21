@@ -99,9 +99,9 @@ export const SETTINGS_SECTIONS: SettingsSectionMeta[] = [
   },
   {
     id: 'security',
-    label: 'Security & Privacy',
-    shortLabel: 'Security & Privacy',
-    description: 'Encrypted AES-256-GCM Key Vault, AI providers, security audit, and emergency stop controls',
+    label: 'Privacy & Safety',
+    shortLabel: 'Privacy & Safety',
+    description: 'AI routing status, local encryption summary, backup export, and emergency stop controls',
     icon: ShieldCheck,
     group: 'system',
   },

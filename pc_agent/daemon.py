@@ -46,6 +46,20 @@ APP_MAP_WIN = {
     "spotify": "spotify.exe",
     "whatsapp": "whatsapp:",
     "whatsapp desktop": "whatsapp:",
+    "telegram": "tg:",
+    "telegram desktop": "tg:",
+    "discord": "discord:",
+    "discord desktop": "discord:",
+    "slack": "slack:",
+    "slack desktop": "slack:",
+    "instagram": "https://www.instagram.com/",
+    "youtube": "https://www.youtube.com/",
+    "youtube music": "https://music.youtube.com/",
+    "onedrive": "https://onedrive.live.com/",
+    "dropbox": "https://www.dropbox.com/",
+    "trello": "https://trello.com/",
+    "notion": "https://www.notion.so/",
+    "github": "https://github.com/",
     "word": "winword.exe",
     "microsoft word": "winword.exe",
     "excel": "excel.exe",
@@ -222,9 +236,10 @@ def _win_open_app(app_name: str) -> str:
         return f"App '{app_name}' is not on the local launch allowlist."
     if not IS_WINDOWS:
         return f"[Preview on {platform.system()}] Would launch {target}."
-    if target == "whatsapp:":
-        os.startfile(target)  # type: ignore[attr-defined]
-    elif target.startswith("ms-settings:"):
+    if target.startswith("https://"):
+        import webbrowser
+        webbrowser.open(target)
+    elif target.endswith(":") or target.startswith("ms-settings:"):
         os.startfile(target)  # type: ignore[attr-defined]
     else:
         subprocess.Popen([target], shell=False)
@@ -403,6 +418,41 @@ def execute_action(payload: ExecutePayload) -> Dict[str, Any]:
             msg = _win_open_app(str(inp.get("app", "")))
         elif aid == "window.snap":
             msg = _win_snap_window(str(inp.get("position", "left")), str(inp.get("window", "")))
+        elif aid == "window.focus":
+            target_win = str(inp.get("window", "")).strip()
+            if not IS_WINDOWS:
+                msg = f"[Preview on {platform.system()}] Would focus '{target_win}'."
+            else:
+                import win32gui  # type: ignore
+                needle = target_win.lower()
+                matches: List[int] = []
+                def _find_focus(h: int, out: List[int]) -> None:
+                    if win32gui.IsWindowVisible(h) and needle in win32gui.GetWindowText(h).lower():
+                        out.append(h)
+                win32gui.EnumWindows(_find_focus, matches)
+                if matches:
+                    win32gui.SetForegroundWindow(matches[0])
+                    msg = f"Focused '{target_win}'."
+                else:
+                    msg = f"No visible window matching '{target_win}'."
+        elif aid == "window.close":
+            target_win = str(inp.get("window", "")).strip()
+            if not IS_WINDOWS:
+                msg = f"[Preview on {platform.system()}] Would close '{target_win}'."
+            else:
+                import win32con  # type: ignore
+                import win32gui  # type: ignore
+                needle = target_win.lower()
+                matches = []
+                def _find_close(h: int, out: List[int]) -> None:
+                    if win32gui.IsWindowVisible(h) and needle in win32gui.GetWindowText(h).lower():
+                        out.append(h)
+                win32gui.EnumWindows(_find_close, matches)
+                if matches:
+                    win32gui.PostMessage(matches[0], win32con.WM_CLOSE, 0, 0)
+                    msg = f"Sent close request to '{target_win}'."
+                else:
+                    msg = f"No visible window matching '{target_win}'."
         elif aid == "audio.volume":
             msg = _win_set_volume(str(inp.get("mode", "set")), float(inp.get("value", 10)))
         elif aid == "audio.mute":
@@ -502,66 +552,4 @@ if __name__ == "__main__":
     import uvicorn
 
     uvicorn.run(app, host="127.0.0.1", port=8788, log_level="warning")
-
-# Allowlisted desktop app bridge. Local bearer auth is mandatory; no LAN exposure.
-@app.get("/desktop/apps", dependencies=[Depends(_verify_google_token)])
-def desktop_apps() -> Dict[str, Any]:
-    from whatsapp_desktop import list_supported_apps
-    return {"ok": True, **list_supported_apps()}
-
-
-@app.post("/desktop/apps/{app_id}/launch", dependencies=[Depends(_verify_google_token)])
-def desktop_app_launch(app_id: str) -> Dict[str, Any]:
-    if _KILL_SWITCH:
-        raise HTTPException(status_code=423, detail="PC agent kill switch is engaged.")
-    from whatsapp_desktop import launch_app
-    try:
-        return {"ok": True, **launch_app(app_id)}
-    except ValueError as exc:
-        raise HTTPException(status_code=404, detail=str(exc)) from exc
-    except Exception as exc:
-        raise HTTPException(status_code=502, detail=str(exc)[:240]) from exc
-
-
-@app.get("/desktop/apps/{app_id}/inspect", dependencies=[Depends(_verify_google_token)])
-def desktop_app_inspect(app_id: str, max_controls: int = Query(default=80, ge=1, le=150)) -> Dict[str, Any]:
-    if _KILL_SWITCH:
-        raise HTTPException(status_code=423, detail="PC agent kill switch is engaged.")
-    from whatsapp_desktop import inspect_app_foreground
-    try:
-        return {"ok": True, **inspect_app_foreground(app_id, max_controls)}
-    except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
-    except Exception as exc:
-        raise HTTPException(status_code=502, detail=str(exc)[:240]) from exc
-
-
-@app.get("/whatsapp/status", dependencies=[Depends(_verify_google_token)])
-def whatsapp_status() -> Dict[str, Any]:
-    from whatsapp_desktop import get_status
-    return {"ok": True, **get_status()}
-
-
-@app.post("/whatsapp/launch", dependencies=[Depends(_verify_google_token)])
-def whatsapp_launch() -> Dict[str, Any]:
-    if _KILL_SWITCH:
-        raise HTTPException(status_code=423, detail="PC agent kill switch is engaged.")
-    from whatsapp_desktop import launch
-    try:
-        return {"ok": True, **launch()}
-    except Exception as exc:
-        raise HTTPException(status_code=502, detail=str(exc)[:240]) from exc
-
-
-@app.get("/whatsapp/inspect", dependencies=[Depends(_verify_google_token)])
-def whatsapp_inspect(max_controls: int = Query(default=80, ge=1, le=150)) -> Dict[str, Any]:
-    if _KILL_SWITCH:
-        raise HTTPException(status_code=423, detail="PC agent kill switch is engaged.")
-    from whatsapp_desktop import inspect_active_window
-    try:
-        return {"ok": True, **inspect_active_window(max_controls)}
-    except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
-    except Exception as exc:
-        raise HTTPException(status_code=502, detail=str(exc)[:240]) from exc
 

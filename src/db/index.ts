@@ -15,6 +15,11 @@ declare global {
   var _neonMigratedUrl: string | undefined;
   var _neonMigrationInFlight: Promise<boolean> | undefined;
   var _neonDisconnectedExplicitly: boolean | undefined;
+  var _neonUrlProvider: (() => string | null) | undefined;
+}
+
+export function registerNeonUrlProvider(provider: () => string | null): void {
+  global._neonUrlProvider = provider;
 }
 
 export interface NeonHealthStatus {
@@ -33,6 +38,12 @@ export interface NeonHealthStatus {
   source: 'vault' | 'env' | 'none';
 }
 
+const BLOCKED_DB_HOSTS = new Set([
+  '169.254.169.254',
+  'metadata.google.internal',
+  'metadata.goog',
+]);
+
 export function validateNeonConnectionUrl(raw: string): {
   ok: true;
   url: string;
@@ -44,6 +55,9 @@ export function validateNeonConnectionUrl(raw: string): {
   if (!trimmed) {
     return { ok: false, error: 'Neon connection string cannot be empty.' };
   }
+  if (/[\s\x00-\x1f\x7f]/.test(trimmed)) {
+    return { ok: false, error: 'Connection string must not contain spaces or control characters.' };
+  }
   if (!/^postgres(?:ql)?:\/\//i.test(trimmed)) {
     return {
       ok: false,
@@ -52,13 +66,17 @@ export function validateNeonConnectionUrl(raw: string): {
   }
   try {
     const parsed = new URL(trimmed);
-    if (!parsed.hostname) {
+    const host = parsed.hostname.toLowerCase();
+    if (!host) {
       return { ok: false, error: 'Connection string is missing a hostname.' };
+    }
+    if (BLOCKED_DB_HOSTS.has(host)) {
+      return { ok: false, error: 'Connection host is not allowed.' };
     }
     const dbName = parsed.pathname.replace(/^\//, '') || 'neondb';
     const sslMode = (parsed.searchParams.get('sslmode') ?? '').toLowerCase();
-    const isNeonHost = parsed.hostname.endsWith('.neon.tech') || parsed.hostname.includes('neon');
-    const isLocalHost = parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1';
+    const isNeonHost = host.endsWith('.neon.tech') || host.includes('neon');
+    const isLocalHost = host === 'localhost' || host === '127.0.0.1';
     const sslRequired =
       sslMode === 'require' ||
       sslMode === 'verify-full' ||
@@ -93,10 +111,21 @@ export function getEnvNeonUrl(): string | null {
   return validated.ok ? validated.url : null;
 }
 
+function getProviderNeonUrl(): string | null {
+  try {
+    const raw = global._neonUrlProvider?.()?.trim() ?? '';
+    if (!raw) return null;
+    const validated = validateNeonConnectionUrl(raw);
+    return validated.ok ? validated.url : null;
+  } catch {
+    return null;
+  }
+}
+
 export function getActiveNeonUrl(): string | null {
   if (global._neonPoolUrl) return global._neonPoolUrl;
   if (global._neonDisconnectedExplicitly) return null;
-  return getEnvNeonUrl();
+  return getProviderNeonUrl() ?? getEnvNeonUrl();
 }
 
 export function getActiveNeonSource(): 'vault' | 'env' | 'none' {
@@ -105,6 +134,7 @@ export function getActiveNeonSource(): 'vault' | 'env' | 'none' {
     return envUrl && global._neonPoolUrl === envUrl ? 'env' : 'vault';
   }
   if (global._neonDisconnectedExplicitly) return 'none';
+  if (getProviderNeonUrl()) return 'vault';
   return envUrl ? 'env' : 'none';
 }
 

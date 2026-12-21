@@ -53,6 +53,7 @@ export interface PersistentVoiceSettings {
   language: VoicePhase2Language;
   micDeviceId: string;
   wakeWordPhrases: string[];
+  sleepPhrases: string[];
   customWakeModelPath: string;
   wakeWordSensitivity: number;
   pushToTalkHotkey: string;
@@ -124,6 +125,7 @@ export function getDefaultVoiceSettings(): PersistentVoiceSettings {
     language: 'auto',
     micDeviceId: 'default',
     wakeWordPhrases: ['vision', 'hey vision'],
+    sleepPhrases: ['goodbye vision', 'go to sleep', 'bye vision', 'sleep vision', 'standby', 'stop listening'],
     customWakeModelPath: (process.env.JARVIS_WAKE_MODEL_PATH ?? '').trim(),
     wakeWordSensitivity: 0.62,
     pushToTalkHotkey: 'Ctrl+Space',
@@ -157,6 +159,16 @@ function normalizeSettings(raw: Partial<PersistentVoiceSettings>): PersistentVoi
         .filter((p) => p.length >= 2 && p.length <= 40)
         .slice(0, 8)
     : base.wakeWordPhrases;
+
+  const sleepPhrases = Array.isArray(raw.sleepPhrases)
+    ? Array.from(
+        new Set(
+          raw.sleepPhrases
+            .map((p) => String(p ?? '').trim().toLowerCase())
+            .filter((p) => p.length >= 2 && p.length <= 60),
+        ),
+      ).slice(0, 16)
+    : base.sleepPhrases;
 
   const allowedConv = new Set<ConversationModeId>(['push-to-talk', 'wake-word', 'continuous']);
   const allowedStyle = new Set<PersonalityResponseStyle>([
@@ -226,6 +238,7 @@ function normalizeSettings(raw: Partial<PersistentVoiceSettings>): PersistentVoi
       ? raw.micDeviceId.trim().slice(0, 160)
       : 'default',
     wakeWordPhrases: wakePhrases.length > 0 ? wakePhrases : base.wakeWordPhrases,
+    sleepPhrases: sleepPhrases.length > 0 ? sleepPhrases : base.sleepPhrases,
     customWakeModelPath: typeof raw.customWakeModelPath === 'string'
       ? raw.customWakeModelPath.trim().slice(0, 320)
       : base.customWakeModelPath,
