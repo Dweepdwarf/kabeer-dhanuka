@@ -933,17 +933,20 @@ async function executeSingleOpenRouterRound(params: {
   const controller = new AbortController();
   let timedOut = false;
   let gotFirstToken = false;
+  let gotStreamActivity = false;
   let firstTokenMs = 0;
 
   const onExternalAbort = () => controller.abort();
   params.signal?.addEventListener('abort', onExternalAbort, { once: true });
 
-  const ttftTimer = setTimeout(() => {
-    if (!gotFirstToken) {
-      timedOut = true;
-      controller.abort();
-    }
-  }, params.ttftTimeoutMs);
+  const ttftTimer = params.stream
+    ? setTimeout(() => {
+        if (!gotFirstToken && !gotStreamActivity) {
+          timedOut = true;
+          controller.abort();
+        }
+      }, params.ttftTimeoutMs)
+    : null;
 
   const totalTimer = setTimeout(() => {
     timedOut = true;
@@ -1107,6 +1110,8 @@ async function executeSingleOpenRouterRound(params: {
           choices?: Array<{
             delta?: {
               content?: string;
+              reasoning?: string;
+              reasoning_content?: string;
               tool_calls?: Array<{
                 index?: number;
                 id?: string;
@@ -1132,7 +1137,17 @@ async function executeSingleOpenRouterRound(params: {
           usage.totalTokens = Number(parsed.usage.total_tokens ?? usage.promptTokens + usage.completionTokens) || 0;
         }
 
+        const markStreamActivity = () => {
+          if (!gotStreamActivity) {
+            gotStreamActivity = true;
+            if (ttftTimer) clearTimeout(ttftTimer);
+          }
+        };
+
         const delta = parsed.choices?.[0]?.delta;
+        if (delta?.reasoning || delta?.reasoning_content) {
+          markStreamActivity();
+        }
         if (delta?.tool_calls && Array.isArray(delta.tool_calls)) {
           for (const tc of delta.tool_calls) {
             const idx = typeof tc.index === 'number' ? tc.index : 0;
@@ -1146,21 +1161,23 @@ async function executeSingleOpenRouterRound(params: {
             if (tc.function?.arguments) existing.arguments += tc.function.arguments;
             toolCallMap.set(idx, existing);
           }
+          markStreamActivity();
           if (!gotFirstToken) {
             gotFirstToken = true;
-            clearTimeout(ttftTimer);
             firstTokenMs = Number((performance.now() - params.startAll).toFixed(2));
           }
         }
 
         const piece = delta?.content ?? parsed.choices?.[0]?.text ?? '';
         if (!piece) continue;
+        // Disarm TTFT even while the model is streaming hidden <think>...</think> reasoning chunks.
+        markStreamActivity();
         const clean = stripThinkBlocksIncremental(piece, thinkState);
         if (!clean) continue;
 
         if (!gotFirstToken) {
           gotFirstToken = true;
-          clearTimeout(ttftTimer);
+          if (ttftTimer) clearTimeout(ttftTimer);
           firstTokenMs = Number((performance.now() - params.startAll).toFixed(2));
         }
         fullText += clean;
@@ -1223,7 +1240,7 @@ async function executeSingleOpenRouterRound(params: {
       true,
     );
   } finally {
-    clearTimeout(ttftTimer);
+    if (ttftTimer) clearTimeout(ttftTimer);
     clearTimeout(totalTimer);
     params.signal?.removeEventListener('abort', onExternalAbort);
   }
@@ -1612,10 +1629,13 @@ export async function callVisionUnifiedModel(
                   !params.signal?.aborted;
 
                 if (!canRetry) {
+                  const isNemotron = target.modelId.toLowerCase().includes('nemotron');
                   const finalErr =
                     visionErr.code === 'RATE_LIMITED' && attempt >= maxRetries && maxRetries > 0
                       ? new VisionApiError(
-                          NEMOTRON_BUSY_EXHAUSTED_MESSAGE,
+                          isNemotron
+                            ? NEMOTRON_BUSY_EXHAUSTED_MESSAGE
+                            : `${label} (${target.modelId}) is temporarily rate-limited. Please retry in a moment.`,
                           'RATE_LIMITED',
                           429,
                           visionErr.retryAfterMs,

@@ -1,5 +1,23 @@
-import React, { useEffect, useRef, useState } from 'react';
-import { AlertCircle, ArrowUp, Check, ChevronDown, Copy, GraduationCap, Loader2, Plus, ShieldAlert, Trash2 } from 'lucide-react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  AlertCircle,
+  ArrowUp,
+  Check,
+  ChevronDown,
+  Copy,
+  Download,
+  GraduationCap,
+  Loader2,
+  Pencil,
+  Plus,
+  RotateCcw,
+  Search,
+  ShieldAlert,
+  SlidersHorizontal,
+  Square,
+  Trash2,
+  X,
+} from 'lucide-react';
 import { getEmotionProfile } from '../controllers/EmotionController';
 import type { ConversationThread, PendingSensitiveMemory } from '../types/jarvis';
 import { MessageMarkdown } from './chat/MessageMarkdown';
@@ -14,8 +32,13 @@ interface ChatInterfaceProps {
   onDismissPending?: (index: number) => void;
   onSelectThread: (id: string) => void;
   onCreateThread: () => void;
+  onRenameThread?: (id: string, title: string) => void;
   onDeleteThread: (id: string) => void;
   onSendMessage: (text: string) => void;
+  onStopGeneration?: () => void;
+  onRegenerateLast?: () => void;
+  onOpenSettings?: () => void;
+  activeProviderLabel?: string | null;
   onOpenEducation?: () => void;
 }
 
@@ -28,15 +51,34 @@ export const ChatInterface: React.FC<ChatInterfaceProps> = ({
   onDismissPending,
   onSelectThread,
   onCreateThread,
+  onRenameThread,
   onDeleteThread,
   onSendMessage,
+  onStopGeneration,
+  onRegenerateLast,
+  onOpenSettings,
+  activeProviderLabel,
   onOpenEducation,
 }) => {
   const [draft, setDraft] = useState('');
   const [openDetailsId, setOpenDetailsId] = useState<string | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [searchQuery, setSearchQuery] = useState('');
+  const [renamingId, setRenamingId] = useState<string | null>(null);
+  const [renameDraft, setRenameDraft] = useState('');
   const endRef = useRef<HTMLDivElement | null>(null);
   const activeThread = threads.find((t) => t.id === activeThreadId) ?? threads[0];
+
+  const filteredThreads = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    if (!q) return threads;
+    return threads.filter(
+      (t) =>
+        t.title.toLowerCase().includes(q) ||
+        t.preview.toLowerCase().includes(q) ||
+        t.messages.some((m) => m.content.toLowerCase().includes(q)),
+    );
+  }, [threads, searchQuery]);
 
   useEffect(() => {
     endRef.current?.scrollIntoView({ behavior: 'smooth' });
@@ -50,81 +92,203 @@ export const ChatInterface: React.FC<ChatInterfaceProps> = ({
     setDraft('');
   };
 
+  const handleCommitRename = () => {
+    if (renamingId && renameDraft.trim() && onRenameThread) {
+      onRenameThread(renamingId, renameDraft.trim());
+    }
+    setRenamingId(null);
+    setRenameDraft('');
+  };
+
+  const handleExportThread = () => {
+    if (!activeThread) return;
+    const blob = new Blob([JSON.stringify(activeThread, null, 2)], {
+      type: 'application/json',
+    });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `${activeThread.title.toLowerCase().replace(/[^a-z0-9]+/g, '-').slice(0, 48) || 'conversation'}.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
   return (
     <div className="flex h-full w-full overflow-hidden bg-[#050507]">
       {/* Thread List */}
-      <aside className="hidden sm:flex w-[260px] shrink-0 flex-col border-r border-white/[0.06] bg-[#08080B]">
-        <div className="flex items-center justify-between px-5 pt-6 pb-4">
-          <h2 className="text-[14px] font-medium text-[#F2F2F5]">Conversations</h2>
+      <aside className="hidden sm:flex w-[264px] shrink-0 flex-col border-r border-white/[0.06] bg-[#08080B]">
+        <div className="flex items-center justify-between px-4 pt-4 pb-3">
+          <h2 className="text-[13px] font-medium text-[#F2F2F5]">History</h2>
           <button
             type="button"
             onClick={onCreateThread}
             title="New conversation"
             aria-label="New conversation"
-            className="flex h-8 w-8 items-center justify-center rounded-lg text-[#8B8B96] transition-colors hover:bg-white/[0.06] hover:text-[#F2F2F5]"
+            className="flex h-7 w-7 items-center justify-center rounded-lg border border-white/[0.08] text-[#8B8B96] transition-colors hover:border-[#DC2626]/45 hover:text-[#F2F2F5]"
           >
-            <Plus className="h-4 w-4" />
+            <Plus className="h-3.5 w-3.5" />
           </button>
         </div>
 
-        <div className="flex-1 overflow-y-auto px-3 pb-4 space-y-1">
-          {threads.map((thread) => {
-            const active = thread.id === activeThread?.id;
-            return (
-              <div
-                key={thread.id}
-                className={`group flex items-start justify-between gap-2 rounded-xl px-3 py-2.5 transition-colors cursor-pointer ${
-                  active
-                    ? 'bg-[#14141B] text-[#F2F2F5]'
-                    : 'text-[#8B8B96] hover:bg-white/[0.03] hover:text-[#D4D4DC]'
-                }`}
-                onClick={() => onSelectThread(thread.id)}
+        <div className="px-3 pb-3">
+          <div className="relative">
+            <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[#5C5C66]" />
+            <input
+              type="text"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder="Search conversations…"
+              aria-label="Search conversations"
+              className="w-full rounded-lg border border-white/[0.07] bg-[#0C0C11] py-1.5 pl-8 pr-7 text-[12px] text-[#E4E4EA] placeholder-[#5C5C66] outline-none focus:border-[#DC2626]/50"
+            />
+            {searchQuery && (
+              <button
+                type="button"
+                onClick={() => setSearchQuery('')}
+                aria-label="Clear search"
+                className="absolute right-2 top-1/2 -translate-y-1/2 text-[#5C5C66] hover:text-[#F2F2F5]"
               >
-                <div className="min-w-0 flex-1">
-                  <div className="truncate text-[13px] font-medium">{thread.title}</div>
-                  <div className="mt-0.5 truncate text-[11px] text-[#5C5C66]">
-                    {thread.updatedAt} · {thread.messages.length} messages
+                <X className="h-3 w-3" />
+              </button>
+            )}
+          </div>
+        </div>
+
+        <div className="flex-1 overflow-y-auto px-2.5 pb-4 space-y-1">
+          {filteredThreads.length === 0 ? (
+            <p className="px-3 py-6 text-center text-[12px] text-[#5C5C66]">
+              No matching conversations.
+            </p>
+          ) : (
+            filteredThreads.map((thread) => {
+              const active = thread.id === activeThread?.id;
+              const isRenaming = renamingId === thread.id;
+              return (
+                <div
+                  key={thread.id}
+                  className={`group flex items-start justify-between gap-2 rounded-lg px-3 py-2.5 transition-colors cursor-pointer ${
+                    active
+                      ? 'bg-[#DC2626]/12 text-[#F2F2F5]'
+                      : 'text-[#8B8B96] hover:bg-white/[0.03] hover:text-[#D4D4DC]'
+                  }`}
+                  onClick={() => {
+                    if (!isRenaming) onSelectThread(thread.id);
+                  }}
+                >
+                  <div className="min-w-0 flex-1">
+                    {isRenaming ? (
+                      <input
+                        autoFocus
+                        type="text"
+                        value={renameDraft}
+                        onChange={(e) => setRenameDraft(e.target.value)}
+                        onBlur={handleCommitRename}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') handleCommitRename();
+                          if (e.key === 'Escape') {
+                            setRenamingId(null);
+                            setRenameDraft('');
+                          }
+                        }}
+                        onClick={(e) => e.stopPropagation()}
+                        className="w-full rounded border border-[#DC2626]/55 bg-[#0A0A0E] px-1.5 py-0.5 text-[12.5px] text-[#F2F2F5] outline-none"
+                      />
+                    ) : (
+                      <div className="truncate text-[13px] font-medium">{thread.title}</div>
+                    )}
+                    <div className="mt-0.5 truncate text-[11px] text-[#5C5C66]">
+                      {thread.updatedAt} · {thread.messages.length} msgs
+                    </div>
                   </div>
+                  {!isRenaming && (
+                    <div className="flex shrink-0 items-center gap-0.5 opacity-0 group-hover:opacity-100 transition-opacity">
+                      {onRenameThread && (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setRenamingId(thread.id);
+                            setRenameDraft(thread.title);
+                          }}
+                          aria-label={`Rename ${thread.title}`}
+                          className="flex h-6 w-6 items-center justify-center rounded-md text-[#5C5C66] hover:text-[#F2F2F5]"
+                        >
+                          <Pencil className="h-3 w-3" />
+                        </button>
+                      )}
+                      {threads.length > 1 && (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onDeleteThread(thread.id);
+                          }}
+                          aria-label={`Delete ${thread.title}`}
+                          className="flex h-6 w-6 items-center justify-center rounded-md text-[#5C5C66] hover:text-[#EF4444]"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
+                      )}
+                    </div>
+                  )}
                 </div>
-                {threads.length > 1 && (
-                  <button
-                    type="button"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      onDeleteThread(thread.id);
-                    }}
-                    aria-label={`Delete ${thread.title}`}
-                    className="opacity-0 group-hover:opacity-100 flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-[#5C5C66] hover:text-[#EF4444] transition-opacity"
-                  >
-                    <Trash2 className="h-3.5 w-3.5" />
-                  </button>
-                )}
-              </div>
-            );
-          })}
+              );
+            })
+          )}
         </div>
       </aside>
 
       {/* Active Conversation Canvas */}
       <div className="flex flex-1 flex-col min-w-0">
-        <header className="flex items-center justify-between border-b border-white/[0.06] px-6 py-4">
+        <header className="flex items-center justify-between border-b border-white/[0.06] px-6 py-3.5">
           <div className="min-w-0">
             <h1 className="truncate text-[15px] font-medium text-[#F2F2F5]">
               {activeThread?.title ?? 'Conversations'}
             </h1>
-            <p className="mt-0.5 text-[12px] text-[#5C5C66]">
-              Connected via OpenRouter · Chats saved locally
+            <p className="mt-0.5 text-[11.5px] text-[#5C5C66]">
+              {activeProviderLabel || 'Saved locally'} · Markdown &amp; code supported
             </p>
           </div>
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-1.5">
+            {onRegenerateLast && activeThread && activeThread.messages.length > 0 && !isGenerating && (
+              <button
+                type="button"
+                onClick={onRegenerateLast}
+                title="Regenerate last response"
+                className="hidden sm:inline-flex items-center gap-1.5 rounded-lg border border-white/[0.08] px-2.5 py-1.5 text-[12px] text-[#A1A1AA] transition hover:border-white/[0.18] hover:text-[#F2F2F5]"
+              >
+                <RotateCcw className="h-3.5 w-3.5" />
+                <span>Regenerate</span>
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={handleExportThread}
+              title="Export conversation JSON"
+              aria-label="Export conversation"
+              className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-white/[0.08] text-[#8B8B96] transition hover:border-white/[0.18] hover:text-[#F2F2F5]"
+            >
+              <Download className="h-3.5 w-3.5" />
+            </button>
+            {onOpenSettings && (
+              <button
+                type="button"
+                onClick={onOpenSettings}
+                title="Conversation & model settings"
+                aria-label="Conversation settings"
+                className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-white/[0.08] text-[#8B8B96] transition hover:border-white/[0.18] hover:text-[#F2F2F5]"
+              >
+                <SlidersHorizontal className="h-3.5 w-3.5" />
+              </button>
+            )}
             {onOpenEducation && (
               <button
                 type="button"
                 onClick={onOpenEducation}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-[#DC2626]/30 bg-[#180A0C] px-2.5 py-1.5 text-[12px] font-medium text-[#FCA5A5] hover:border-[#EF4444]/60 hover:text-white whitespace-nowrap"
+                className="sm:hidden inline-flex items-center gap-1.5 rounded-lg border border-[#DC2626]/30 bg-[#180A0C] px-2.5 py-1.5 text-[12px] font-medium text-[#FCA5A5]"
               >
                 <GraduationCap className="h-3.5 w-3.5" />
-                <span>Education</span>
+                <span>Learn</span>
               </button>
             )}
             <button
@@ -453,18 +617,29 @@ export const ChatInterface: React.FC<ChatInterfaceProps> = ({
                 aria-label="Conversation message"
                 className="h-9 min-w-0 flex-1 bg-transparent text-[14px] text-[#F2F2F5] placeholder-[#5C5C66] outline-none disabled:opacity-60"
               />
-              <button
-                type="submit"
-                disabled={!draft.trim() || isGenerating}
-                aria-label={isGenerating ? 'Generating response' : 'Send message'}
-                className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-[#DC2626] text-white transition-colors hover:bg-[#EF4444] disabled:bg-white/[0.08] disabled:text-[#5C5C66]"
-              >
-                {isGenerating ? (
-                  <Loader2 className="h-4 w-4 animate-spin" />
-                ) : (
-                  <ArrowUp className="h-4 w-4" />
-                )}
-              </button>
+              {isGenerating && onStopGeneration ? (
+                <button
+                  type="button"
+                  onClick={onStopGeneration}
+                  aria-label="Stop generation"
+                  className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-[#DC2626]/55 bg-[#DC2626]/20 text-red-100 transition-colors hover:bg-[#DC2626]/35"
+                >
+                  <Square className="h-3.5 w-3.5 fill-current" />
+                </button>
+              ) : (
+                <button
+                  type="submit"
+                  disabled={!draft.trim() || isGenerating}
+                  aria-label={isGenerating ? 'Generating response' : 'Send message'}
+                  className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-[#DC2626] text-white transition-colors hover:bg-[#EF4444] disabled:bg-white/[0.08] disabled:text-[#5C5C66]"
+                >
+                  {isGenerating ? (
+                    <Loader2 className="h-4 w-4 animate-spin" />
+                  ) : (
+                    <ArrowUp className="h-4 w-4" />
+                  )}
+                </button>
+              )}
             </form>
           </div>
         </ChatDropZone>

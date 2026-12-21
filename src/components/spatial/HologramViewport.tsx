@@ -48,6 +48,7 @@ interface HologramViewportProps {
   onOpenAr?: () => void;
   onEmergencyShutdown?: () => void;
   onClose?: () => void;
+  embedded?: boolean;
 }
 
 const HAND_CONNECTIONS: Array<[number, number]> = [
@@ -79,6 +80,7 @@ export const HologramViewport: React.FC<HologramViewportProps> = ({
   onOpenAr,
   onEmergencyShutdown,
   onClose,
+  embedded = false,
 }) => {
   const rootRef = useRef<HTMLDivElement>(null);
   const canvasHostRef = useRef<HTMLDivElement>(null);
@@ -830,7 +832,7 @@ export const HologramViewport: React.FC<HologramViewportProps> = ({
         setDragFileHover(false);
         handleFileUpload(e.dataTransfer.files?.[0]);
       }}
-      className="fixed inset-0 z-40 overflow-hidden bg-[#050507] text-zinc-100 select-none"
+      className={embedded ? 'relative h-full w-full overflow-hidden bg-[#050507] text-zinc-100 select-none' : 'fixed inset-0 z-40 overflow-hidden bg-[#050507] text-zinc-100 select-none'}
     >
       {/* WebGL Canvas Layer */}
       <div ref={canvasHostRef} className="absolute inset-0 h-full w-full cursor-grab active:cursor-grabbing" />

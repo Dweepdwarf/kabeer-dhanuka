@@ -1,6 +1,10 @@
 export type NavSection =
   | 'home'
+  | 'chat'
   | 'vision'
+  | 'spatial'
+  | 'automation'
+  | 'integrations'
   | 'creative'
   | 'conversations'
   | 'memory'

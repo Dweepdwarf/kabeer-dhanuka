@@ -44,6 +44,7 @@ import { IntegrationsCentrePanel } from './settings/IntegrationsCentrePanel';
 import { WorkflowsPanel } from './settings/WorkflowsPanel';
 import { DatabaseSettingsSection } from './DatabaseSettingsSection';
 import { SecuritySettingsSection } from './SecuritySettingsSection';
+import { CognitiveSettingsView } from './settings/CognitiveSettingsView';
 
 interface SettingsPanelProps {
   settings: JarvisSettings;
@@ -117,6 +118,17 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
 }) => {
   const [section, setSection] = useState<SettingsSectionId>(() => mapLegacyTabToSection(initialTab));
   const [voiceSubTab, setVoiceSubTab] = useState<string | undefined>(undefined);
+  const [generalSubTab, setGeneralSubTab] = useState<'appearance' | 'overview'>('appearance');
+  const [intelSubTab, setIntelSubTab] = useState<'models' | 'education'>('models');
+  const [visionSubTab, setVisionSubTab] = useState<'camera' | 'spatial'>(() =>
+    initialTab === 'spatial' || initialTab === 'hologram' || initialTab === 'ar' ? 'spatial' : 'camera',
+  );
+  const [memorySubTab, setMemorySubTab] = useState<'recall' | 'database'>(() =>
+    initialTab === 'database' ? 'database' : 'recall',
+  );
+  const [automationSubTab, setAutomationSubTab] = useState<'desktop' | 'workflows'>(() =>
+    initialTab === 'workflows' ? 'workflows' : 'desktop',
+  );
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
 
   // Global search
@@ -199,6 +211,21 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
   const navigate = useCallback((nextSection: SettingsSectionId, subTab?: string) => {
     setSection(nextSection);
     if (nextSection === 'voice') setVoiceSubTab(subTab);
+    if (nextSection === 'appearance' && (subTab === 'appearance' || subTab === 'overview')) {
+      setGeneralSubTab(subTab);
+    }
+    if (nextSection === 'intelligence' && (subTab === 'models' || subTab === 'education')) {
+      setIntelSubTab(subTab);
+    }
+    if (nextSection === 'vision' && (subTab === 'camera' || subTab === 'spatial')) {
+      setVisionSubTab(subTab);
+    }
+    if (nextSection === 'memory' && (subTab === 'recall' || subTab === 'database')) {
+      setMemorySubTab(subTab);
+    }
+    if (nextSection === 'pc' && (subTab === 'desktop' || subTab === 'workflows')) {
+      setAutomationSubTab(subTab);
+    }
     setMobileNavOpen(false);
     setSearchOpen(false);
     setSearchQuery('');
@@ -482,14 +509,51 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
         {/* Responsive section content */}
         <main className="min-h-0 flex-1 overflow-y-auto px-5 py-7 md:px-10 md:py-9">
           <div className="mx-auto w-full max-w-5xl">
-            {section === 'command-centre' && (
-              <CommandCentreView micActive={micActive} onNavigate={navigate} />
+            {(section === 'appearance' || section === 'command-centre') && (
+              <div className="space-y-6">
+                <SubTabBar
+                  items={[
+                    { id: 'appearance', label: 'Appearance & Sphere Studio' },
+                    { id: 'overview', label: 'System Overview' },
+                  ]}
+                  active={generalSubTab}
+                  onSelect={(id) => setGeneralSubTab(id as 'appearance' | 'overview')}
+                />
+                {generalSubTab === 'appearance' ? (
+                  <AppearanceExperienceView
+                    settings={settings}
+                    emotion={emotion}
+                    sphereState={sphereState}
+                    onUpdateSettings={handleWrappedUpdateSettings}
+                    onRunSphereCommand={onRunSphereCommand}
+                  />
+                ) : (
+                  <CommandCentreView micActive={micActive} onNavigate={navigate} />
+                )}
+              </div>
             )}
-            {section === 'intelligence' && (
-              <IntelligenceView
-                onOpenSecurity={() => navigate('security')}
-                onSaveStateChange={handleSaveStateChange}
-              />
+            {(section === 'intelligence' || section === 'education') && (
+              <div className="space-y-6">
+                <SubTabBar
+                  items={[
+                    { id: 'models', label: 'Models & 22 Brains' },
+                    { id: 'education', label: 'Learning Mode' },
+                  ]}
+                  active={intelSubTab}
+                  onSelect={(id) => setIntelSubTab(id as 'models' | 'education')}
+                />
+                {intelSubTab === 'models' ? (
+                  <IntelligenceView
+                    onOpenSecurity={() => navigate('security')}
+                    onSaveStateChange={handleSaveStateChange}
+                  />
+                ) : (
+                  <EducationSettingsView onSaveStateChange={handleSaveStateChange} />
+                )}
+              </div>
+            )}
+            {section === 'cognitive' && (
+              <CognitiveSettingsView onSaveStateChange={handleSaveStateChange} />
             )}
             {section === 'voice' && (
               <VoicePersonalityView
@@ -498,79 +562,110 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
                 onSaveStateChange={handleSaveStateChange}
               />
             )}
-            {section === 'vision' && (
+            {(section === 'vision' || section === 'spatial') && (
               <div className="space-y-6">
-                <div className="border-b border-white/[0.068] pb-5">
-                  <p className="text-[11px] font-medium uppercase tracking-[0.14em] text-[#8B8B96]">
-                    Spatial Perception
-                  </p>
-                  <h2 className="mt-1.5 text-[24px] font-semibold tracking-[-0.025em] text-[#F2F2F5]">
-                    Vision & Spatial Interface
-                  </h2>
-                  <p className="mt-1.5 text-[13px] text-[#8B8B96]">
-                    Camera controls, hand/face/object/pose tracking, custom gestures, and emergency camera kill switch.
-                  </p>
-                </div>
-                <Phase6VisionPanel />
+                <SubTabBar
+                  items={[
+                    { id: 'camera', label: 'Camera & Tracking' },
+                    { id: 'spatial', label: 'Spatial & AR' },
+                  ]}
+                  active={visionSubTab}
+                  onSelect={(id) => setVisionSubTab(id as 'camera' | 'spatial')}
+                />
+                {visionSubTab === 'camera' ? (
+                  <div className="space-y-6">
+                    <div className="border-b border-white/[0.068] pb-5">
+                      <p className="text-[11px] font-medium uppercase tracking-[0.14em] text-[#8B8B96]">
+                        Spatial Perception
+                      </p>
+                      <h2 className="mt-1.5 text-[24px] font-semibold tracking-[-0.025em] text-[#F2F2F5]">
+                        Vision &amp; Camera
+                      </h2>
+                      <p className="mt-1.5 text-[13px] text-[#8B8B96]">
+                        Camera controls, hand/face/object/pose tracking, custom gestures, and emergency camera kill switch.
+                      </p>
+                    </div>
+                    <Phase6VisionPanel />
+                  </div>
+                ) : (
+                  <SpatialInterfaceSettings />
+                )}
               </div>
             )}
-            {section === 'spatial' && (
-              <SpatialInterfaceSettings />
-            )}
-            {section === 'memory' && (
+            {(section === 'memory' || section === 'database-sync') && (
               <div className="space-y-6">
-                <div className="border-b border-white/[0.068] pb-5">
-                  <p className="text-[11px] font-medium uppercase tracking-[0.14em] text-[#8B8B96]">
-                    Local Persistence
-                  </p>
-                  <h2 className="mt-1.5 text-[24px] font-semibold tracking-[-0.025em] text-[#F2F2F5]">
-                    Memory & Personalization
-                  </h2>
-                  <p className="mt-1.5 text-[13px] text-[#8B8B96]">
-                    Review, search, edit, export, and control long-term memory records and private mode.
-                  </p>
-                </div>
-                <MemorySyncPanel />
+                <SubTabBar
+                  items={[
+                    { id: 'recall', label: 'Memory & Privacy' },
+                    { id: 'database', label: 'Database & Backup' },
+                  ]}
+                  active={memorySubTab}
+                  onSelect={(id) => setMemorySubTab(id as 'recall' | 'database')}
+                />
+                {memorySubTab === 'recall' ? (
+                  <div className="space-y-6">
+                    <div className="border-b border-white/[0.068] pb-5">
+                      <p className="text-[11px] font-medium uppercase tracking-[0.14em] text-[#8B8B96]">
+                        Local Persistence
+                      </p>
+                      <h2 className="mt-1.5 text-[24px] font-semibold tracking-[-0.025em] text-[#F2F2F5]">
+                        Memory &amp; Personalization
+                      </h2>
+                      <p className="mt-1.5 text-[13px] text-[#8B8B96]">
+                        Review, search, edit, export, and control long-term memory records and private mode.
+                      </p>
+                    </div>
+                    <MemorySyncPanel />
+                  </div>
+                ) : (
+                  <div className="space-y-6">
+                    <div className="border-b border-white/[0.068] pb-5">
+                      <p className="text-[11px] font-medium uppercase tracking-[0.14em] text-[#8B8B96]">
+                        Storage &amp; Sync
+                      </p>
+                      <h2 className="mt-1.5 text-[24px] font-semibold tracking-[-0.025em] text-[#F2F2F5]">
+                        Database &amp; Backups
+                      </h2>
+                      <p className="mt-1.5 text-[13px] text-[#8B8B96]">
+                        Local SQLite storage, optional Neon PostgreSQL sync, and backup/restore bundles.
+                      </p>
+                    </div>
+                    <DatabaseSettingsSection />
+                  </div>
+                )}
               </div>
-            )}
-            {section === 'education' && (
-              <EducationSettingsView onSaveStateChange={handleSaveStateChange} />
             )}
             {section === 'integrations' && (
               <IntegrationsCentrePanel onOpenKeyVault={() => navigate('security')} />
             )}
-            {section === 'workflows' && <WorkflowsPanel />}
-            {section === 'pc' && (
+            {(section === 'pc' || section === 'workflows') && (
               <div className="space-y-6">
-                <div className="border-b border-white/[0.068] pb-5">
-                  <p className="text-[11px] font-medium uppercase tracking-[0.14em] text-[#8B8B96]">
-                    Desktop Operator
-                  </p>
-                  <h2 className="mt-1.5 text-[24px] font-semibold tracking-[-0.025em] text-[#F2F2F5]">
-                    PC &amp; Automation
-                  </h2>
-                  <p className="mt-1.5 text-[13px] text-[#8B8B96]">
-                    Policy-gated system permissions, file access controls, automation audit chain, and kill switch.
-                  </p>
-                </div>
-                <PcControlPanel />
-              </div>
-            )}
-            {section === 'database-sync' && (
-              <div className="space-y-6">
-                <div className="border-b border-white/[0.068] pb-5">
-                  <p className="text-[11px] font-medium uppercase tracking-[0.14em] text-[#8B8B96]">
-                    Restored Legacy Settings
-                  </p>
-                  <h2 className="mt-1.5 text-[24px] font-semibold tracking-[-0.025em] text-[#F2F2F5]">
-                    Database, Backup &amp; Security Audit
-                  </h2>
-                  <p className="mt-1.5 text-[13px] text-[#8B8B96]">
-                    Manage local SQLite storage, optional Neon PostgreSQL sync, backup/restore bundles, and safe configuration exports.
-                  </p>
-                </div>
-                <DatabaseSettingsSection />
-                <SecuritySettingsSection onCredentialsChanged={onCredentialsChanged} />
+                <SubTabBar
+                  items={[
+                    { id: 'desktop', label: 'Desktop Control' },
+                    { id: 'workflows', label: 'Cross-App Workflows' },
+                  ]}
+                  active={automationSubTab}
+                  onSelect={(id) => setAutomationSubTab(id as 'desktop' | 'workflows')}
+                />
+                {automationSubTab === 'desktop' ? (
+                  <div className="space-y-6">
+                    <div className="border-b border-white/[0.068] pb-5">
+                      <p className="text-[11px] font-medium uppercase tracking-[0.14em] text-[#8B8B96]">
+                        Desktop Operator
+                      </p>
+                      <h2 className="mt-1.5 text-[24px] font-semibold tracking-[-0.025em] text-[#F2F2F5]">
+                        PC &amp; Automation
+                      </h2>
+                      <p className="mt-1.5 text-[13px] text-[#8B8B96]">
+                        Policy-gated system permissions, file access controls, automation audit chain, and kill switch.
+                      </p>
+                    </div>
+                    <PcControlPanel />
+                  </div>
+                ) : (
+                  <WorkflowsPanel />
+                )}
               </div>
             )}
             {section === 'security' && (
@@ -580,24 +675,16 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
                     Encrypted Credential Vault
                   </p>
                   <h2 className="mt-1.5 text-[24px] font-semibold tracking-[-0.025em] text-[#F2F2F5]">
-                    VISION Key Vault &amp; Providers
+                    Security, Privacy &amp; Key Vault
                   </h2>
                   <p className="mt-1.5 text-[13px] text-[#8B8B96]">
-                    Central AES-256-GCM manager for NVIDIA Direct, OpenRouter, ElevenLabs, Google/Meta, Messaging, Spotify, Productivity, and Windows PC Agent credentials.
+                    Central AES-256-GCM vault for NVIDIA Direct, OpenRouter, ElevenLabs, Google/Meta, Messaging, Spotify, Productivity, and Windows PC Agent credentials.
                   </p>
                 </div>
                 <AiProvidersPanel />
                 <ApiSecretsPanel onCredentialsChanged={onCredentialsChanged} />
+                <SecuritySettingsSection onCredentialsChanged={onCredentialsChanged} />
               </div>
-            )}
-            {section === 'appearance' && (
-              <AppearanceExperienceView
-                settings={settings}
-                emotion={emotion}
-                sphereState={sphereState}
-                onUpdateSettings={handleWrappedUpdateSettings}
-                onRunSphereCommand={onRunSphereCommand}
-              />
             )}
             {section === 'diagnostics' && (
               <PerformanceDiagnosticsView
@@ -796,3 +883,27 @@ const QuickToggle: React.FC<{
     />
   </button>
 );
+
+const SubTabBar: React.FC<{
+  items: Array<{ id: string; label: string }>;
+  active: string;
+  onSelect: (id: string) => void;
+}> = ({ items, active, onSelect }) => (
+  <div className="flex flex-wrap items-center gap-1 border-b border-white/[0.068] pb-3">
+    {items.map((item) => (
+      <button
+        key={item.id}
+        type="button"
+        onClick={() => onSelect(item.id)}
+        className={`rounded-lg px-3 py-1.5 text-[12.5px] font-medium transition ${
+          active === item.id
+            ? 'bg-[#DC2626]/14 text-[#F2F2F5]'
+            : 'text-[#8B8B96] hover:bg-white/[0.04] hover:text-[#E4E4EA]'
+        }`}
+      >
+        {item.label}
+      </button>
+    ))}
+  </div>
+);
+

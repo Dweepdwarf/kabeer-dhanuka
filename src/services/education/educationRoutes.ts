@@ -73,6 +73,11 @@ export interface EducationRouteDeps {
     useCache?: boolean;
     enableTools?: boolean;
     userId?: string;
+    ttftTimeoutMs?: number;
+    requestTimeoutMs?: number;
+    maxRetries?: number;
+    preferredProvider?: 'nvidia' | 'openrouter';
+    allowFailover?: boolean;
     onToken?: (delta: string) => void;
     onFailover?: (ev: unknown) => void;
   }) => Promise<{
@@ -423,8 +428,11 @@ Include 4 to 5 well-sequenced units with 2 to 3 lessons each.`;
         apiKey,
         nvidiaApiKey,
         temperature: 0.35,
-        stream: false,
+        stream: true,
         priority: 'high',
+        ttftTimeoutMs: 45_000,
+        requestTimeoutMs: 120_000,
+        maxRetries: 1,
         useCache: false,
         enableTools: false,
         userId: scope,
@@ -541,7 +549,7 @@ Include 4 to 5 well-sequenced units with 2 to 3 lessons each.`;
       return;
     }
 
-    let subject =
+    const existingSubject =
       typeof body.subjectId === 'string'
         ? state.subjects.find((s) => s.id === body.subjectId)
         : state.subjects.find((s) => s.id === state.activeSubjectId);
@@ -550,22 +558,29 @@ Include 4 to 5 well-sequenced units with 2 to 3 lessons each.`;
       ? body.documentIds.filter((x): x is string => typeof x === 'string')
       : [];
 
-    if (!subject) {
-      const topicTitle = typeof body.topicHint === 'string' && body.topicHint.trim()
-        ? body.topicHint.trim()
-        : message.replace(/^(?:teach me|i want to learn|i wanna learn|explain)\s+/i, '').slice(0, 64) || 'New Study Topic';
-      subject = createEmptySubject({
-        title: topicTitle,
-        goal: message.slice(0, 260),
-        academicLevel: state.settings.academicLevel,
-        teachingStyle: (typeof body.style === 'string' ? body.style : inferDefaultStyleForSubject(message)) as TeachingStyle,
-        documentIds: attachedDocIds,
-      });
-      state.subjects.unshift(subject);
-      state.activeSubjectId = subject.id;
-    } else if (attachedDocIds.length > 0) {
-      subject.documentIds = Array.from(new Set([...subject.documentIds, ...attachedDocIds]));
-    }
+    const isNewSubject = !existingSubject;
+    const topicTitle = typeof body.topicHint === 'string' && body.topicHint.trim()
+      ? body.topicHint.trim()
+      : message.replace(/^(?:teach me|i want to learn|i wanna learn|explain)\s+/i, '').slice(0, 64) || 'New Study Topic';
+
+    // Stage subject without mutating persisted stateCache until the LLM call succeeds
+    const subject: LearningSubject = existingSubject
+      ? {
+          ...existingSubject,
+          controller: { ...existingSubject.controller },
+          documentIds:
+            attachedDocIds.length > 0
+              ? Array.from(new Set([...existingSubject.documentIds, ...attachedDocIds]))
+              : [...existingSubject.documentIds],
+          messages: [...existingSubject.messages],
+        }
+      : createEmptySubject({
+          title: topicTitle,
+          goal: message.slice(0, 260),
+          academicLevel: state.settings.academicLevel,
+          teachingStyle: (typeof body.style === 'string' ? body.style : inferDefaultStyleForSubject(message)) as TeachingStyle,
+          documentIds: attachedDocIds,
+        });
 
     const style = (typeof body.style === 'string' ? body.style : subject.teachingStyle || state.settings.defaultStyle) as TeachingStyle;
     subject.teachingStyle = style;
@@ -575,7 +590,7 @@ Include 4 to 5 well-sequenced units with 2 to 3 lessons each.`;
     } else if (nextAction === 'advance') {
       // Advance current lesson status
       for (const unit of subject.units) {
-        const idx = unit.lessons.findIndex((l) => l.id === subject!.controller.currentLessonId);
+        const idx = unit.lessons.findIndex((l) => l.id === subject.controller.currentLessonId);
         if (idx >= 0) {
           unit.lessons[idx].status = 'understood';
           unit.lessons[idx].completedAt = new Date().toISOString();
@@ -681,8 +696,11 @@ Include 4 to 5 well-sequenced units with 2 to 3 lessons each.`;
         apiKey,
         nvidiaApiKey,
         temperature: style === 'exam_coach' ? 0.3 : 0.5,
-        stream: false,
+        stream: true,
         priority: 'high',
+        ttftTimeoutMs: 45_000,
+        requestTimeoutMs: 120_000,
+        maxRetries: 1,
         useCache: false,
         enableTools: false,
         userId: scope,
@@ -707,7 +725,7 @@ Include 4 to 5 well-sequenced units with 2 to 3 lessons each.`;
 
       // Ensure active lesson is marked in_progress
       for (const unit of subject.units) {
-        const l = unit.lessons.find((x) => x.id === subject!.controller.currentLessonId);
+        const l = unit.lessons.find((x) => x.id === subject.controller.currentLessonId);
         if (l && l.status === 'not_started') {
           l.status = 'in_progress';
           l.lastStudiedAt = new Date().toISOString();
@@ -733,6 +751,13 @@ Include 4 to 5 well-sequenced units with 2 to 3 lessons each.`;
       if (subject.messages.length > 120) subject.messages = subject.messages.slice(-120);
       subject.updatedAt = new Date().toISOString();
       subject.lastAccessedAt = new Date().toISOString();
+      if (isNewSubject) {
+        state.subjects.unshift(subject);
+      } else {
+        const idx = state.subjects.findIndex((s) => s.id === subject.id);
+        if (idx >= 0) state.subjects[idx] = subject;
+        else state.subjects.unshift(subject);
+      }
       state.activeSubjectId = subject.id;
       saveEducationState(scope, state);
 
@@ -740,6 +765,9 @@ Include 4 to 5 well-sequenced units with 2 to 3 lessons each.`;
         ok: true,
         subject,
         reply: assistantMsg,
+        provider: llm.provider,
+        model: llm.model,
+        fallbackUsed: llm.fallbackUsed,
         webResearchNote,
         retrievedCount: retrieved.length,
       });
@@ -999,8 +1027,11 @@ Include 4 to 5 well-sequenced units with 2 to 3 lessons each.`;
           apiKey,
           nvidiaApiKey,
           temperature: 0.25,
-          stream: false,
+          stream: true,
           priority: 'high',
+          ttftTimeoutMs: 25_000,
+          requestTimeoutMs: 60_000,
+          maxRetries: 1,
           useCache: false,
           enableTools: false,
           userId: scope,
@@ -1076,8 +1107,11 @@ STRICT RULES:
           apiKey,
           nvidiaApiKey,
           temperature: 0.3,
-          stream: false,
+          stream: true,
           priority: 'high',
+          ttftTimeoutMs: 45_000,
+          requestTimeoutMs: 120_000,
+          maxRetries: 1,
           useCache: false,
           enableTools: false,
           userId: scope,
@@ -1203,8 +1237,11 @@ Only include options/correctOptionIndex when format is "mcq".`;
         apiKey,
         nvidiaApiKey,
         temperature: 0.4,
-        stream: false,
+        stream: true,
         priority: 'high',
+        ttftTimeoutMs: 45_000,
+        requestTimeoutMs: 120_000,
+        maxRetries: 1,
         useCache: false,
         enableTools: false,
         userId: scope,
@@ -1318,8 +1355,11 @@ Return ONLY valid JSON:
         apiKey,
         nvidiaApiKey,
         temperature: 0.2,
-        stream: false,
+        stream: true,
         priority: 'high',
+        ttftTimeoutMs: 45_000,
+        requestTimeoutMs: 120_000,
+        maxRetries: 1,
         useCache: false,
         enableTools: false,
         userId: scope,

@@ -83,6 +83,7 @@ interface EducationWorkspaceProps {
   initialPrompt?: string | null;
   onConsumeInitialPrompt?: () => void;
   onClose: (savePaused?: boolean) => void;
+  embedded?: boolean;
 }
 
 const NAV_TABS: Array<{ id: EducationWorkspaceTab; label: string; icon: React.ComponentType<{ className?: string }> }> = [
@@ -126,6 +127,7 @@ export const EducationWorkspace: React.FC<EducationWorkspaceProps> = ({
   initialPrompt,
   onConsumeInitialPrompt,
   onClose,
+  embedded = false,
 }) => {
   const [tab, setTab] = useState<EducationWorkspaceTab>(initialTab);
   const [state, setState] = useState<EducationStateSnapshot | null>(null);
@@ -344,7 +346,7 @@ export const EducationWorkspace: React.FC<EducationWorkspaceProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex bg-[#050507] text-[#F2F2F5]">
+    <div className={embedded ? 'relative flex h-full w-full overflow-hidden bg-[#050507] text-[#F2F2F5]' : 'fixed inset-0 z-50 flex bg-[#050507] text-[#F2F2F5]'}>
       {/* Left Sidebar Navigation */}
       <aside className="hidden w-56 shrink-0 flex-col border-r border-white/[0.068] bg-[#08080B] md:flex">
         <div className="flex h-14 items-center justify-between border-b border-white/[0.068] px-4">

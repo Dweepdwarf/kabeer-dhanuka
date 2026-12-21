@@ -22,6 +22,12 @@
   --jarvis-accent-soft: #a78bfa;
   --jarvis-accent-tint: #c4b5fd;
   --jarvis-accent-glow: rgba(124, 58, 237, 0.24);
+  --vision-crimson: #dc2626;
+  --vision-crimson-bright: #ef4444;
+  --vision-crimson-glow: rgba(220, 38, 38, 0.2);
+  --vision-surface-0: #050507;
+  --vision-surface-1: #08080c;
+  --vision-surface-2: #0d0d13;
 }
 
 @layer base {

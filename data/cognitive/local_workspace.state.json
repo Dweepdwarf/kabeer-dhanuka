@@ -1,0 +1,233 @@
+{
+  "version": 1,
+  "settings": {
+    "selfAwarenessEnabled": true,
+    "situationalAwarenessEnabled": true,
+    "attentionEngineEnabled": true,
+    "metacognitionEnabled": true,
+    "emotionalIntelligenceEnabled": true,
+    "emotionIntensity": 0.65,
+    "emotionalExpressionEnabled": true,
+    "emotionalMemoryEnabled": false,
+    "continuousLearningEnabled": true,
+    "memorySyncEnabled": true,
+    "selfReflectionEnabled": true,
+    "autonomousSafeImprovements": true,
+    "proactiveLevel": "context_aware",
+    "quietHoursEnabled": false,
+    "quietHoursStart": "23:00",
+    "quietHoursEnd": "07:00",
+    "maxProactivePerHour": 4,
+    "activityVisibility": "summary",
+    "backgroundProcessingEnabled": true,
+    "standbyStrictPrivacy": true,
+    "selectiveMemoryOnly": true,
+    "maxActivityEvents": 150
+  },
+  "emotion": {
+    "userEmotionEstimate": {
+      "primary": "neutral",
+      "secondary": [],
+      "confidence": 0.5,
+      "evidenceNote": "Neutral conversational turn.",
+      "updatedAt": "2026-12-21T11:07:23.156Z"
+    },
+    "assistantExpression": {
+      "category": "calmness",
+      "blended": [
+        {
+          "emotion": "calmness",
+          "weight": 1
+        }
+      ],
+      "intensity": 0.386,
+      "confidence": 0.65,
+      "trigger": "task_completed",
+      "context": "chat",
+      "durationMs": 4858,
+      "decayRate": 0.02,
+      "influenceOnBehavior": "Serene, measured, steady, and unhurried. (intensity 39%)",
+      "previousEmotion": "calmness",
+      "transitionReason": "Reinforced Calmness based on task_completed.",
+      "inertia": 0.5,
+      "lastTransitionAt": "2026-12-21T11:07:22.691Z",
+      "lastDecayAt": "2026-12-21T11:07:27.549Z"
+    },
+    "internalCognitiveState": "idle",
+    "sphereMapping": {
+      "sphereState": "idle",
+      "emotionKey": "calmness",
+      "description": "Stable, gentle motion reflecting idle readiness (visual only)."
+    },
+    "distribution": {
+      "calmness": 1
+    },
+    "history": [],
+    "patterns": []
+  },
+  "situational": {
+    "workspace": "home",
+    "timestamp": "2026-12-21T11:07:23.136Z",
+    "localTimeSummary": "Mon 11:07 AM",
+    "recentTopic": "What model are you using right now and are you conscious? Answer in 2 short sentences.",
+    "expressedIntent": "What model are you using right now and are you conscious? Answer in 2 short sentences.",
+    "activeTask": null,
+    "cameraState": "unknown",
+    "visualContextSummary": null,
+    "micActive": false,
+    "inStandby": false,
+    "activeIntegrations": [
+      "Local SQLite",
+      "Education Engine"
+    ],
+    "relevantMemoryIds": [],
+    "relevantMemoryPreviews": [],
+    "activeGoalIds": [],
+    "activeGoalTitles": [],
+    "prioritizedSignals": [
+      {
+        "source": "conversation",
+        "summary": "[fast_chat] What model are you using right now and are you conscious? Answer in 2 short sentences.",
+        "priority": 0.783
+      }
+    ],
+    "updatedAt": "2026-12-21T11:07:23.136Z"
+  },
+  "workspaceBuffer": [
+    {
+      "id": "gw-07c8308b",
+      "timestamp": "2026-12-21T11:07:23.157Z",
+      "source": "conversation",
+      "summary": "[fast_chat] What model are you using right now and are you conscious? Answer in 2 short sentences.",
+      "priority": 0.65,
+      "relevance": 0.9,
+      "urgency": 0.8,
+      "confidence": 0.82,
+      "score": 0.783,
+      "action": "notify",
+      "targetSubsystems": [
+        "core",
+        "proactive",
+        "activity"
+      ],
+      "dedupKey": "conversation:fast chat what model are you using right now and are you conscio"
+    }
+  ],
+  "lastFocus": null,
+  "metacognitionHistory": [
+    {
+      "id": "meta-18ab1c18",
+      "timestamp": "2026-12-21T11:07:23.157Z",
+      "taskSummary": "What model are you using right now and are you conscious? Answer in 2 short sentences.",
+      "complexity": "moderate",
+      "pre": {
+        "userGoal": "What model are you using right now and are you conscious? Answer in 2 short sentences.",
+        "availableInfoCount": 0,
+        "missingInfo": [],
+        "selectedBrains": [
+          "fast_chat"
+        ],
+        "appropriateTools": [
+          "math_evaluate",
+          "memory_retrieve",
+          "memory_save",
+          "system_metrics"
+        ],
+        "needsExternalResearch": false,
+        "estimatedReliability": 0.82,
+        "ambiguityRisk": 0.18,
+        "shouldClarify": false,
+        "needsVerification": false
+      },
+      "post": {
+        "objectiveAccomplished": true,
+        "accuracyNote": "Completed on primary brain.",
+        "complexityAppropriate": true,
+        "toolsAppropriate": true,
+        "overlooked": [],
+        "nextTimeImprovement": "Maintain concise grounding.",
+        "latencyMs": 4546
+      }
+    }
+  ],
+  "activity": [
+    {
+      "id": "cact-3d329cf1",
+      "timestamp": "2026-12-21T11:07:27.549Z",
+      "kind": "verification_completed",
+      "title": "Task completed",
+      "detail": "fast_chat finished in 4546ms.",
+      "brainId": "fast_chat",
+      "durationMs": 4546
+    },
+    {
+      "id": "cact-1726abf0",
+      "timestamp": "2026-12-21T11:07:23.158Z",
+      "kind": "task_started",
+      "title": "Task started",
+      "detail": "What model are you using right now and are you conscious? Answer in 2 short sentences.",
+      "brainId": "fast_chat"
+    },
+    {
+      "id": "cact-695858d7",
+      "timestamp": "2026-12-21T11:07:23.158Z",
+      "kind": "brain_selected",
+      "title": "Selected Fast Chat",
+      "detail": "Complexity: moderate · Reliability est: 82%",
+      "brainId": "fast_chat",
+      "confidence": 0.82
+    }
+  ],
+  "learningRecords": [],
+  "goals": [],
+  "performanceHistory": [
+    {
+      "id": "perf-07d98376",
+      "timestamp": "2026-12-21T11:07:27.549Z",
+      "brainId": "fast_chat",
+      "task": "chat",
+      "latencyMs": 4546,
+      "ok": true,
+      "confidence": 0.82,
+      "memoryRetrievedCount": 0,
+      "toolUsed": false,
+      "toolAppropriate": true,
+      "userCorrected": false,
+      "emotionAppropriate": true,
+      "continuityMaintained": true,
+      "fallbackUsed": false,
+      "error": null
+    }
+  ],
+  "improvementProposals": [],
+  "reflectionHistory": [],
+  "proactiveSuggestions": [],
+  "proactiveSentTimestamps": [],
+  "unresolvedIssues": [],
+  "activeTasks": [
+    {
+      "id": "ctask-5d6aea14",
+      "title": "What model are you using right now and are you conscious? Answer in 2 short sentences.",
+      "brainId": "fast_chat",
+      "startedAt": "2026-12-21T11:07:23.136Z",
+      "status": "completed",
+      "priority": "high"
+    }
+  ],
+  "behavioralPolicies": {
+    "preferredConciseness": "normal",
+    "clarifyOnAmbiguity": true,
+    "brainSuccessWeights": {
+      "fast_chat": 0.84
+    },
+    "memoryBoostTags": []
+  },
+  "continuity": {
+    "lastConversationId": "cog-live-check",
+    "lastWorkspace": "home",
+    "lastUserTurnAt": "2026-12-21T11:07:23.136Z",
+    "turnCount": 1,
+    "sessionRestarts": 0
+  },
+  "lastUpdatedAt": "2026-12-21T11:07:27.549Z"
+}

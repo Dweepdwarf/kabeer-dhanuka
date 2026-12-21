@@ -54,6 +54,13 @@ import {
   sanitizeForSpeech,
 } from './src/services/responseSanitizer.ts';
 import { mountEducationRoutes } from './src/services/education/educationRoutes.ts';
+import { loadEducationState } from './src/services/education/educationStore.ts';
+import { mountCognitiveRoutes } from './src/services/cognitive/cognitiveRoutes.ts';
+import {
+  completeCognitiveTurn,
+  processIncomingCognitiveTurn,
+  type LiveSystemIntrospection,
+} from './src/services/cognitive/cognitiveCore.ts';
 import {
   discoverFreeOpenRouterModels,
   getBrainById,
@@ -4414,6 +4421,50 @@ async function startServer() {
 
     const sanitizedHistory = sanitizeConversationHistory(history).slice(-6);
 
+    const buildCognitiveLiveForReq = (): LiveSystemIntrospection => {
+      const policy = getProviderRoutingPolicy();
+      const eduState = loadEducationState(userId);
+      const activeSubj = eduState.subjects.find((s) => s.id === eduState.activeSubjectId);
+      const unfinishedLessonTitle = activeSubj?.controller.currentConcept || activeSubj?.title || null;
+      const voiceP = voicePrefsForChat.personality;
+      const activeMems = listP3Memories({ userId, limit: 500 });
+      const regBrains = loadBrainRegistry();
+      return {
+        activeProvider: policy.primaryProvider === 'nvidia' ? 'NVIDIA Direct' : 'OpenRouter',
+        activeModel: policy.primaryProvider === 'nvidia' ? policy.nvidiaModelId : policy.openrouterModelId,
+        backupProvider: policy.backupProvider === 'openrouter' ? 'OpenRouter' : 'NVIDIA Direct',
+        backupModel: policy.backupProvider === 'openrouter' ? policy.openrouterModelId : policy.nvidiaModelId,
+        totalMemories: activeMems.length,
+        privateMode,
+        pcKillSwitchEngaged: getKillSwitchState().engaged,
+        connectedApps: ['Local SQLite', 'Education Engine'],
+        availableTools: listVisionTools().map((t) => t.name),
+        specialistBrainCount: regBrains.brains.length,
+        unfinishedLessonTitle,
+        personalitySummary: `${voiceP.responseStyle} style (warmth ${Math.round(voiceP.warmth * 100)}%, formality ${Math.round(voiceP.formality * 100)}%, brevity ${Math.round(voiceP.conciseness * 100)}%)`,
+      };
+    };
+    const cognitiveLive = buildCognitiveLiveForReq();
+    const cognitiveTurn = processIncomingCognitiveTurn({
+      scope: userId,
+      conversationId,
+      message: message.slice(0, 6000),
+      selectedBrainId: brainSpec.id,
+      selectedBrainName: brainSpec.name,
+      permittedTools: brainSpec.permittedTools,
+      memoryRetrievedCount: context.memoriesUsed.length,
+      memoryPreviews: context.memoriesUsed.map((m) => m.content.slice(0, 100)),
+      userEmotion: emotionState.detectedUserEmotion as EmotionKey,
+      userSecondaryEmotions: (emotionState.secondaryEmotions ?? []) as EmotionKey[],
+      userEmotionConfidence: emotionState.confidence,
+      emotionReason: emotionState.reason,
+      hasMedia,
+      cameraState: cameraState === 'active' || cameraState === 'inactive' ? cameraState : 'unknown',
+      visualContextSummary: localVisionContext || null,
+      privateMode,
+      live: cognitiveLive,
+    });
+
     const unifiedSystemPrompt =
       buildUnifiedVisionSystemPrompt({
         brainName: brainSpec.name,
@@ -4426,7 +4477,9 @@ async function startServer() {
         language: typeof body.language === 'string' ? body.language : undefined,
         viaVoice: body.viaVoice === true,
         cameraContext: cameraContextBlock || undefined,
-      }) + personalityInstruction;
+      }) +
+      personalityInstruction +
+      cognitiveTurn.promptInjection;
 
     const privacyEval = evaluatePrivacyGate({
       userId,
@@ -4468,6 +4521,20 @@ async function startServer() {
         latencyMs: totalMs,
         ok: true,
       });
+      const localCognitiveMeta = completeCognitiveTurn({
+        scope: userId,
+        taskId: cognitiveTurn.taskId,
+        brainId: brainSpec.id,
+        taskName: route.task,
+        latencyMs: totalMs,
+        ok: !privacyEval.blocked,
+        memoryRetrievedCount: context.memoriesUsed.length,
+        toolUsed: false,
+        fallbackUsed: false,
+        error: privacyEval.blocked ? privacyEval.message : null,
+        privateMode,
+        unfinishedLessonTitle: cognitiveLive.unfinishedLessonTitle,
+      });
       sendEvent('done', {
         task: route.task,
         brain: brainSpec.id,
@@ -4484,6 +4551,7 @@ async function startServer() {
         offline: offlineState.effectiveOffline,
         memoryRetrievalMs: context.retrievalMs,
         emotionState,
+        cognitiveMeta: localCognitiveMeta,
       });
       res.end();
       return;
@@ -4626,6 +4694,22 @@ async function startServer() {
         ok: true,
       });
 
+      const cognitiveMeta = completeCognitiveTurn({
+        scope: userId,
+        taskId: cognitiveTurn.taskId,
+        brainId: result.brain,
+        taskName: route.task,
+        latencyMs: totalMs,
+        ok: true,
+        memoryRetrievedCount: context.memoriesUsed.length,
+        toolUsed: result.toolResults.length > 0,
+        fallbackUsed: result.fallbackUsed,
+        privateMode,
+        unfinishedLessonTitle: cognitiveLive.unfinishedLessonTitle,
+        userCorrected: cognitiveTurn.learningAction === 'created' && /\b(no|actually|correction|wrong)\b/i.test(message),
+        assistantEmotionOverride: finalExtracted.metadata?.jarvisEmotion,
+      });
+
       sendEvent('done', {
         task: route.task,
         brain: result.brain,
@@ -4647,6 +4731,7 @@ async function startServer() {
         toolResults: result.toolResults,
         memoryRetrievalMs: context.retrievalMs,
         emotionState,
+        cognitiveMeta,
       });
       void listDiscoveredModels;
       void multiProviderOrchestrator;
@@ -4679,6 +4764,19 @@ async function startServer() {
         tier: 'free',
         latencyMs: totalMs,
         ok: false,
+      });
+      completeCognitiveTurn({
+        scope: userId,
+        taskId: cognitiveTurn.taskId,
+        brainId: route.brain,
+        taskName: route.task,
+        latencyMs: totalMs,
+        ok: false,
+        memoryRetrievedCount: context.memoriesUsed.length,
+        toolUsed: false,
+        fallbackUsed: false,
+        error: `${errCode}: ${errMsg}`,
+        privateMode,
       });
       logAuditEvent({
         level: errCode === 'CANCELLED' ? 'info' : 'error',
@@ -5840,6 +5938,11 @@ async function startServer() {
       useCache?: boolean;
       enableTools?: boolean;
       userId?: string;
+      ttftTimeoutMs?: number;
+      requestTimeoutMs?: number;
+      maxRetries?: number;
+      preferredProvider?: 'nvidia' | 'openrouter';
+      allowFailover?: boolean;
       onToken?: (delta: string) => void;
       onFailover?: (ev: unknown) => void;
     }) => {
@@ -5858,6 +5961,11 @@ async function startServer() {
         useCache: params.useCache,
         enableTools: params.enableTools,
         userId: params.userId,
+        ttftTimeoutMs: params.ttftTimeoutMs,
+        requestTimeoutMs: params.requestTimeoutMs,
+        maxRetries: params.maxRetries,
+        preferredProvider: params.preferredProvider,
+        allowFailover: params.allowFailover,
         onToken: params.onToken,
         onFailover: params.onFailover as Parameters<typeof callVisionUnifiedModel>[0]['onFailover'],
       });
@@ -5872,6 +5980,39 @@ async function startServer() {
       };
     },
     redactError: redactPotentialSecrets,
+  });
+  mountCognitiveRoutes(app, {
+    getScopeFromReq,
+    getLiveIntrospection: (req) => {
+      const scope = getScopeFromReq(req) || 'local_workspace';
+      const policy = getProviderRoutingPolicy();
+      const eduState = loadEducationState(scope);
+      const activeSubj = eduState.subjects.find((s) => s.id === eduState.activeSubjectId);
+      const voiceP = loadVoiceSettings(scope).personality;
+      const regBrains = loadBrainRegistry();
+      const overview = buildProvidersOverview(req) as {
+        providers?: Array<{ id: string; configured: boolean; modelId: string }>;
+      };
+      const primary = overview.providers?.find((p) => p.id === policy.primaryProvider);
+      const backup = overview.providers?.find((p) => p.id === policy.backupProvider);
+      const connectedApps: string[] = ['Local SQLite', 'Education Engine'];
+      if (primary?.configured) connectedApps.push(policy.primaryProvider === 'nvidia' ? 'NVIDIA Direct' : 'OpenRouter');
+      if (backup?.configured) connectedApps.push(policy.backupProvider === 'openrouter' ? 'OpenRouter' : 'NVIDIA Direct');
+      return {
+        activeProvider: policy.primaryProvider === 'nvidia' ? 'NVIDIA Direct' : 'OpenRouter',
+        activeModel: primary?.modelId || (policy.primaryProvider === 'nvidia' ? policy.nvidiaModelId : policy.openrouterModelId),
+        backupProvider: policy.backupProvider === 'openrouter' ? 'OpenRouter' : 'NVIDIA Direct',
+        backupModel: backup?.modelId || (policy.backupProvider === 'openrouter' ? policy.openrouterModelId : policy.nvidiaModelId),
+        totalMemories: listP3Memories({ userId: scope, limit: 500 }).length,
+        privateMode: getP3PrivateMode(scope),
+        pcKillSwitchEngaged: getKillSwitchState().engaged,
+        connectedApps: Array.from(new Set(connectedApps)),
+        availableTools: listVisionTools().map((t) => t.name),
+        specialistBrainCount: regBrains.brains.length,
+        unfinishedLessonTitle: activeSubj?.controller.currentConcept || activeSubj?.title || null,
+        personalitySummary: `${voiceP.responseStyle} style (warmth ${Math.round(voiceP.warmth * 100)}%, formality ${Math.round(voiceP.formality * 100)}%, brevity ${Math.round(voiceP.conciseness * 100)}%)`,
+      };
+    },
   });
   // Multi-provider Groq/Cerebras/Gemini pool routes intentionally disabled (OpenRouter Nemotron-only policy)
 

@@ -35,6 +35,7 @@ interface ARViewportProps {
   onBackToHologram: () => void;
   onEmergencyShutdown: () => void;
   onClose: () => void;
+  embedded?: boolean;
 }
 
 export const ARViewport: React.FC<ARViewportProps> = ({
@@ -46,6 +47,7 @@ export const ARViewport: React.FC<ARViewportProps> = ({
   onBackToHologram,
   onEmergencyShutdown,
   onClose,
+  embedded = false,
 }) => {
   const videoRef = useRef<HTMLVideoElement>(null);
   const canvasHostRef = useRef<HTMLDivElement>(null);
@@ -362,7 +364,7 @@ export const ARViewport: React.FC<ARViewportProps> = ({
   const selectedObj = spatial.arObjects.find((o) => o.id === selectedArId) ?? null;
 
   return (
-    <div className="fixed inset-0 z-40 overflow-hidden bg-[#050507] text-zinc-100 select-none">
+    <div className={embedded ? 'relative h-full w-full overflow-hidden bg-[#050507] text-zinc-100 select-none' : 'fixed inset-0 z-40 overflow-hidden bg-[#050507] text-zinc-100 select-none'}>
       {/* Live Camera Feed Layer (only active when user enables camera) */}
       <video
         ref={videoRef}

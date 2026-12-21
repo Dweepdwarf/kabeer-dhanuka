@@ -1,37 +1,35 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity,
-  Bot,
-  Brain,
-  Clapperboard,
   Cpu,
+  Database,
   Eye,
   Home,
   LogIn,
   LogOut,
   Menu,
   MessageSquare,
-  Minimize2,
+  Orbit,
   PanelLeftClose,
   PanelLeftOpen,
+  PlugZap,
   Settings,
   X,
 } from 'lucide-react';
 import { onAuthStateChanged, type User } from 'firebase/auth';
 import { ActivityPanel } from './components/ActivityPanel';
-import { AgentPanel } from './components/AgentPanel';
-import { ChatInterface } from './components/ChatInterface';
-import { CreativeStudioPanel } from './components/CreativeStudioPanel';
 import { Dashboard } from './components/Dashboard';
 import { FloatingAssistant } from './components/FloatingAssistant';
-import { IntelligencePanel } from './components/IntelligencePanel';
 import { MemoryPanel } from './components/MemoryPanel';
 import { SettingsPanel, type SettingsTab } from './components/SettingsPanel';
 import { SetupWizard } from './components/SetupWizard';
 import { LiveVisionPanel } from './components/vision/LiveVisionPanel';
 import { HologramViewport } from './components/spatial/HologramViewport';
 import { ARViewport } from './components/spatial/ARViewport';
-import { EducationWorkspace } from './components/education/EducationWorkspace';
+import { ChatWorkspace } from './components/workspaces/ChatWorkspace';
+import { SpatialWorkspace } from './components/workspaces/SpatialWorkspace';
+import { AutomationWorkspace } from './components/workspaces/AutomationWorkspace';
+import { IntegrationsCentrePanel } from './components/settings/IntegrationsCentrePanel';
 import { classifyEducationIntent } from './services/education/educationIntent';
 import {
   getEducationSnapshot,
@@ -70,6 +68,7 @@ import {
   cancelMultiBrainTask,
   executeMultiBrainCollaboration,
 } from './services/multiBrainClient';
+import { cognitiveClient } from './services/cognitiveClient';
 import { interpretVoiceControlCommand } from './services/multiBrain/voiceCommandInterpreter';
 import {
   cancelQueuedRequestsV2,
@@ -179,6 +178,13 @@ const NAV_ITEMS: Array<{
   icon: React.ComponentType<{ className?: string }>;
 }> = [
   { key: 'home', label: 'Home', icon: Home },
+  { key: 'chat', label: 'Chat', icon: MessageSquare },
+  { key: 'vision', label: 'Vision', icon: Eye },
+  { key: 'spatial', label: 'Spatial Studio', icon: Orbit },
+  { key: 'automation', label: 'Automation', icon: Cpu },
+  { key: 'integrations', label: 'Integrations', icon: PlugZap },
+  { key: 'memory', label: 'Memory', icon: Database },
+  { key: 'activity', label: 'Activity', icon: Activity },
   { key: 'settings', label: 'Settings', icon: Settings },
 ];
 
@@ -1379,24 +1385,25 @@ export default function App() {
             setEducationPendingPrompt(text);
           }
           setEducationOpen(true);
+          setSection('chat');
           setEducationNotice(
             eduIntent.intent === 'continue_lesson'
-              ? 'Resuming your saved lesson.'
-              : `Switched to Education Mode${eduIntent.detectedTopic ? ` · ${eduIntent.detectedTopic}` : ''}.`,
+              ? 'Resuming your saved lesson inside Chat.'
+              : `Switched to Learning${eduIntent.detectedTopic ? ` · ${eduIntent.detectedTopic}` : ''}.`,
           );
           window.setTimeout(() => setEducationNotice(null), 4000);
           return {
             reply:
               eduIntent.intent === 'continue_lesson'
-                ? 'Resuming your lesson in Education Mode.'
-                : `Opening Education Mode to teach you${eduIntent.detectedTopic ? ` ${eduIntent.detectedTopic}` : ''}.`,
+                ? 'Resuming your lesson inside Chat.'
+                : `Opening Learning inside Chat to teach you${eduIntent.detectedTopic ? ` ${eduIntent.detectedTopic}` : ''}.`,
             userEmotion: 'neutral',
             jarvisEmotion: 'calmness',
           };
         }
         if (eduIntent.intent === 'exit_education' && educationOpen) {
           setEducationOpen(false);
-          return { reply: 'Paused your lesson and returned to normal chat.', userEmotion: 'neutral', jarvisEmotion: 'calmness' };
+          return { reply: 'Paused your lesson and returned to conversation.', userEmotion: 'neutral', jarvisEmotion: 'calmness' };
         }
       }
 
@@ -2441,6 +2448,19 @@ export default function App() {
     }
   }, [stopVoiceSession]);
 
+  // Event-driven sync of workspace/camera/mic/standby state to the Cognitive Core (zero polling)
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      void cognitiveClient.syncContext({
+        workspace: section,
+        cameraState: visionState.status === 'active' ? 'active' : 'inactive',
+        micActive,
+        inStandby: wakeStandbyActive && !micActive,
+      });
+    }, 350);
+    return () => window.clearTimeout(timer);
+  }, [section, visionState.status, micActive, wakeStandbyActive]);
+
   const handlePositionSaved = useCallback(
     (pos: FloatingPosition) => {
       pushActivity(
@@ -2492,28 +2512,46 @@ export default function App() {
           </button>
         </div>
 
-        <nav className="flex-1 px-2.5 space-y-1" aria-label="Primary navigation">
+        <nav className="flex-1 overflow-y-auto px-2.5 space-y-0.5" aria-label="Primary navigation">
           {NAV_ITEMS.map((item) => {
             const Icon = item.icon;
-            const active = section === item.key;
+            const active =
+              section === item.key ||
+              (item.key === 'chat' && section === 'conversations');
             return (
               <button
                 key={item.key}
                 type="button"
-                onClick={() => setSection(item.key)}
+                onClick={() => {
+                  if (item.key === 'spatial') {
+                    if (spatialState.mode === 'off') {
+                      spatialStore.setMode('hologram', 'Spatial Studio opened');
+                    }
+                  } else if (spatialState.mode !== 'off') {
+                    spatialStore.setMode('off');
+                  }
+                  setSection(item.key);
+                }}
                 title={settings.sidebarCollapsed ? item.label : undefined}
                 aria-label={item.label}
-                className={`flex w-full items-center rounded-xl py-2.5 text-[13px] font-medium transition-colors duration-150 whitespace-nowrap ${
-                  settings.sidebarCollapsed ? 'justify-center px-0' : 'gap-3 px-3.5'
+                aria-current={active ? 'page' : undefined}
+                className={`group relative flex w-full items-center rounded-lg py-2.5 text-[13px] font-medium transition-colors duration-150 whitespace-nowrap ${
+                  settings.sidebarCollapsed ? 'justify-center px-0' : 'gap-3 px-3'
                 } ${
                   active
-                    ? 'bg-[#12121A] text-[#F2F2F5]'
+                    ? 'bg-[#DC2626]/12 text-[#F2F2F5]'
                     : 'text-[#8B8B96] hover:bg-white/[0.03] hover:text-[#D4D4DC]'
                 }`}
               >
+                {active && (
+                  <span
+                    aria-hidden="true"
+                    className="absolute left-0 top-2 bottom-2 w-[2px] rounded-full bg-[#DC2626]"
+                  />
+                )}
                 <Icon
                   className={`h-4 w-4 shrink-0 ${
-                    active ? 'text-[var(--jarvis-accent-soft)]' : 'text-[#5C5C66]'
+                    active ? 'text-[#EF4444]' : 'text-[#5C5C66] group-hover:text-[#9A9AA6]'
                   }`}
                 />
                 {!settings.sidebarCollapsed && (
@@ -2597,18 +2635,6 @@ export default function App() {
               {!settings.sidebarCollapsed && <span>Sign in for Memory</span>}
             </button>
           )}
-          <button
-            type="button"
-            onClick={handleEnterFloatingMode}
-            title={settings.sidebarCollapsed ? 'Floating Mode' : undefined}
-            aria-label="Floating Mode"
-            className={`flex w-full items-center rounded-xl py-2.5 text-[13px] text-[#8B8B96] transition-colors hover:bg-white/[0.03] hover:text-[#F2F2F5] whitespace-nowrap ${
-              settings.sidebarCollapsed ? 'justify-center px-0' : 'gap-3 px-3.5'
-            }`}
-          >
-            <Minimize2 className="h-4 w-4 shrink-0 text-[#5C5C66]" />
-            {!settings.sidebarCollapsed && <span>Floating Mode</span>}
-          </button>
         </div>
       </aside>
 
@@ -2638,20 +2664,29 @@ export default function App() {
           >
             {NAV_ITEMS.map((item) => {
               const Icon = item.icon;
-              const active = section === item.key;
+              const active =
+                section === item.key ||
+                (item.key === 'chat' && section === 'conversations');
               return (
                 <button
                   key={item.key}
                   type="button"
                   onClick={() => {
+                    if (item.key === 'spatial') {
+                      if (spatialState.mode === 'off') {
+                        spatialStore.setMode('hologram', 'Spatial Studio opened');
+                      }
+                    } else if (spatialState.mode !== 'off') {
+                      spatialStore.setMode('off');
+                    }
                     setSection(item.key);
                     setMobileMenuOpen(false);
                   }}
-                  className={`flex w-full items-center gap-3 rounded-xl px-3.5 py-2.5 text-[13px] font-medium ${
-                    active ? 'bg-[#121218] text-[#F2F2F5]' : 'text-[#8B8B96]'
+                  className={`flex w-full items-center gap-3 rounded-lg px-3.5 py-2.5 text-[13px] font-medium ${
+                    active ? 'bg-[#DC2626]/14 text-[#F2F2F5]' : 'text-[#8B8B96]'
                   }`}
                 >
-                  <Icon className="h-4 w-4 shrink-0" />
+                  <Icon className={`h-4 w-4 shrink-0 ${active ? 'text-[#EF4444]' : ''}`} />
                   <span>{item.label}</span>
                 </button>
               );
@@ -2677,28 +2712,17 @@ export default function App() {
                 }}
                 className="mt-4 flex w-full items-center gap-3 border-t border-white/[0.06] px-3.5 pt-4 pb-2 text-[13px] text-[#C4C4CE]"
               >
-                <LogIn className="h-4 w-4 shrink-0 text-[#A78BFA]" />
+                <LogIn className="h-4 w-4 shrink-0 text-[#EF4444]" />
                 <span>Sign in for Memory</span>
               </button>
             )}
-            <button
-              type="button"
-              onClick={() => {
-                setMobileMenuOpen(false);
-                handleEnterFloatingMode();
-              }}
-              className="flex w-full items-center gap-3 px-3.5 py-2.5 text-[13px] text-[#8B8B96]"
-            >
-              <Minimize2 className="h-4 w-4 shrink-0" />
-              <span>Floating Mode</span>
-            </button>
           </nav>
         </div>
       )}
 
-      {/* Main Content Stage — Home & Settings only */}
+      {/* Main Content Stage — 9 Dedicated Workspaces */}
       <main className="flex-1 min-w-0 h-full pt-[53px] md:pt-0">
-        {section !== 'settings' && (
+        {section === 'home' && (
           <Dashboard
             emotion={emotion}
             sphereState={sphereState}
@@ -2719,6 +2743,8 @@ export default function App() {
             voiceCaption={voiceCaption}
             openRouterConfigured={openRouterConfigured}
             isOnline={isOnline}
+            cameraActive={visionState.status === 'active'}
+            cameraStateLabel={visionState.continuousState}
             visionSignal={visionState.sphereSignal}
             brainCue={null}
             liveTaskStatus={liveTaskStatus ? { stage: liveTaskStatus.stage } : null}
@@ -2749,19 +2775,157 @@ export default function App() {
             onToggleMasterMic={handleToggleMasterMic}
             onInterruptSpeech={handleInterruptSpeech}
             onEnterFloatingMode={handleEnterFloatingMode}
-            onOpenHologram={() => spatialStore.setMode('hologram', 'Hologram Mode activated')}
-            onOpenAr={() => spatialStore.setMode('ar', 'AR Mode activated')}
+            onNavigate={(next) => {
+              if (next === 'spatial' && spatialState.mode === 'off') {
+                spatialStore.setMode('hologram', 'Spatial Studio opened');
+              } else if (next !== 'spatial' && spatialState.mode !== 'off') {
+                spatialStore.setMode('off');
+              }
+              setSection(next);
+            }}
+            onOpenHologram={() => {
+              spatialStore.setMode('hologram', 'Hologram Mode activated');
+              setSection('spatial');
+            }}
+            onOpenAr={() => {
+              spatialStore.setMode('ar', 'AR Mode activated');
+              setSection('spatial');
+            }}
             onOpenEducation={(nextTab = 'dashboard', subjId = null) => {
               setEducationTab(nextTab);
               setEducationSubjectId(subjId);
               setEducationOpen(true);
+              setSection('chat');
             }}
             onQuickStartTeach={(prompt) => {
               setEducationTab('lessons');
               setEducationSubjectId(null);
               setEducationPendingPrompt(prompt);
               setEducationOpen(true);
+              setSection('chat');
             }}
+          />
+        )}
+
+        {(section === 'chat' || section === 'conversations') && (
+          <ChatWorkspace
+            mode={educationOpen ? 'learning' : 'chat'}
+            onModeChange={(nextMode) => setEducationOpen(nextMode === 'learning')}
+            threads={threads}
+            activeThreadId={activeThreadId}
+            isGenerating={isGenerating}
+            pendingSensitive={pendingSensitive}
+            onApprovePending={handleApprovePending}
+            onDismissPending={handleDismissPending}
+            onSelectThread={(id) => {
+              setActiveThreadId(id);
+              setChatError(null);
+              setChatErrorCode(null);
+            }}
+            onCreateThread={handleCreateThread}
+            onRenameThread={handleRenameThread}
+            onDeleteThread={handleDeleteThread}
+            onSendMessage={handleSendMessage}
+            onStopGeneration={handleCancelActiveTask}
+            onRegenerateLast={handleRegenerateLast}
+            onOpenSettings={() => {
+              setSettingsInitialTab('ai');
+              setSection('settings');
+            }}
+            activeProviderLabel={
+              activeProviderInfo
+                ? `${activeProviderInfo.provider === 'nvidia' ? 'NVIDIA Direct' : 'OpenRouter'} · ${activeProviderInfo.model.replace(/^nvidia\//, '')}`
+                : null
+            }
+            educationTab={educationTab}
+            educationSubjectId={educationSubjectId}
+            educationPendingPrompt={educationPendingPrompt}
+            onConsumeEducationPrompt={() => setEducationPendingPrompt(null)}
+          />
+        )}
+
+        {section === 'vision' && (
+          <LiveVisionPanel
+            onSaveSummaryToMemory={(summary) => {
+              void handleAddMemory({
+                category: 'reference',
+                title: 'Visual observation',
+                content: summary,
+                sourceLabel: 'Live Vision',
+              });
+            }}
+            onOpenVisionSettings={() => {
+              setSettingsInitialTab('vision');
+              setSection('settings');
+            }}
+          />
+        )}
+
+        {section === 'spatial' && (
+          <SpatialWorkspace
+            spatial={spatialState}
+            spatialManipulation={spatialManipulation}
+            visionSnapshot={visionState.snapshot}
+            cameraStream={visionState.primaryStream}
+            cameraActive={visionState.status === 'active'}
+            onStartCamera={async () => {
+              await visionOrchestrator.startCamera(
+                visionState.settings.camera.primaryDeviceId || undefined,
+              );
+            }}
+            onStopCamera={() => visionOrchestrator.stopAll()}
+            onEmergencyShutdown={() => {
+              visionOrchestrator.stopAll();
+              spatialStore.emergencyShutdown();
+            }}
+          />
+        )}
+
+        {section === 'automation' && (
+          <AutomationWorkspace
+            onOpenIntegrations={() => setSection('integrations')}
+          />
+        )}
+
+        {section === 'integrations' && (
+          <div className="h-full overflow-y-auto bg-[#050507] px-6 py-8 md:px-10">
+            <div className="mx-auto max-w-5xl">
+              <IntegrationsCentrePanel
+                onOpenKeyVault={() => {
+                  setSettingsInitialTab('security');
+                  setSection('settings');
+                }}
+              />
+            </div>
+          </div>
+        )}
+
+        {section === 'memory' && (
+          <MemoryPanel
+            items={memoryItems}
+            isAuthenticated={Boolean(authUser)}
+            authLoading={authLoading}
+            userEmail={authUser?.email ?? null}
+            loading={memoryLoading}
+            error={memoryError}
+            autoExtraction={autoMemoryExtraction}
+            pendingSensitive={pendingSensitive}
+            onSignIn={handleSignIn}
+            onAddItem={handleAddMemory}
+            onUpdateItem={handleUpdateMemory}
+            onRemoveItem={handleRemoveMemory}
+            onClearAll={handleClearAllMemories}
+            onToggleAutoExtraction={handleToggleAutoExtraction}
+            onApprovePending={handleApprovePending}
+            onDismissPending={handleDismissPending}
+            onRefresh={loadMemories}
+          />
+        )}
+
+        {section === 'activity' && (
+          <ActivityPanel
+            events={activity}
+            onClearEvents={() => setActivity([])}
           />
         )}
 
@@ -2791,7 +2955,7 @@ export default function App() {
         )}
       </main>
 
-      {/* Compact Floating Assistant Simulation Overlay */}
+      {/* Compact Floating Assistant Simulation Overlay (strictly opt-in) */}
       {floatingMode && (
         <FloatingAssistant
           emotion={emotion}
@@ -2807,8 +2971,8 @@ export default function App() {
         />
       )}
 
-      {/* Fullscreen Crimson Hologram Mode with docked interactive AtomicSphere identity */}
-      {spatialState.mode === 'hologram' && (
+      {/* Fullscreen Spatial Overlay only when triggered outside Spatial Studio */}
+      {section !== 'spatial' && spatialState.mode === 'hologram' && (
         <>
           <HologramViewport
             spatial={spatialState}
@@ -2857,8 +3021,8 @@ export default function App() {
         </>
       )}
 
-      {/* Separate WebXR / Camera-Overlay AR Mode */}
-      {spatialState.mode === 'ar' && (
+      {/* Separate WebXR / Camera-Overlay AR Mode when triggered outside Spatial Studio */}
+      {section !== 'spatial' && spatialState.mode === 'ar' && (
         <ARViewport
           spatial={spatialState}
           cameraStream={visionState.primaryStream}
@@ -2958,7 +3122,7 @@ export default function App() {
         }}
       />
 
-      {/* Subtle non-blocking Education Mode auto-switch notice */}
+      {/* Subtle non-blocking Learning auto-switch notice */}
       {educationNotice && (
         <div
           role="status"
@@ -2967,16 +3131,6 @@ export default function App() {
           {educationNotice}
         </div>
       )}
-
-      {/* Full crimson/charcoal Education Mode Workspace */}
-      <EducationWorkspace
-        open={educationOpen}
-        initialTab={educationTab}
-        initialSubjectId={educationSubjectId}
-        initialPrompt={educationPendingPrompt}
-        onConsumeInitialPrompt={() => setEducationPendingPrompt(null)}
-        onClose={() => setEducationOpen(false)}
-      />
     </div>
   );
 }
