@@ -16,7 +16,7 @@ import sys
 import time
 from typing import Any, Dict, List, Optional
 
-from fastapi import Depends, FastAPI, Header, HTTPException
+from fastapi import Depends, FastAPI, Header, HTTPException, Query
 from pydantic import BaseModel, Field
 
 try:
@@ -107,6 +107,44 @@ def google_oauth_disconnect() -> Dict[str, Any]:
     from google_desktop_oauth import disconnect
     disconnect()
     return {"ok": True, "connected": False, "message": "Local Google refresh token removed from Windows Credential Manager."}
+
+
+@app.get("/google/gmail/messages", dependencies=[Depends(_verify_google_token)])
+def google_gmail_messages(q: str = Query(default="", max_length=500), max_results: int = Query(default=20, ge=1, le=100)) -> Dict[str, Any]:
+    from google_desktop_oauth import list_gmail_messages
+    try:
+        return {"ok": True, **list_gmail_messages(q, max_results)}
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=str(exc)[:300]) from exc
+
+
+@app.get("/google/gmail/messages/{message_id}", dependencies=[Depends(_verify_google_token)])
+def google_gmail_message(message_id: str) -> Dict[str, Any]:
+    from google_desktop_oauth import get_gmail_message
+    try:
+        return {"ok": True, **get_gmail_message(message_id)}
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=str(exc)[:300]) from exc
+
+
+@app.get("/google/calendar/events", dependencies=[Depends(_verify_google_token)])
+def google_calendar_events(time_min: str = Query(..., min_length=10, max_length=40), time_max: str = Query(..., min_length=10, max_length=40), max_results: int = Query(default=50, ge=1, le=250)) -> Dict[str, Any]:
+    from google_desktop_oauth import list_calendar_events
+    try:
+        return {"ok": True, **list_calendar_events(time_min, time_max, max_results)}
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=str(exc)[:300]) from exc
+
+
+@app.get("/google/drive/files", dependencies=[Depends(_verify_google_token)])
+def google_drive_files(q: str = Query(default="", max_length=500), page_size: int = Query(default=25, ge=1, le=100)) -> Dict[str, Any]:
+    from google_desktop_oauth import list_drive_files
+    try:
+        return {"ok": True, **list_drive_files(q, page_size)}
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=str(exc)[:300]) from exc
 
 @app.get("/health")
 def health() -> Dict[str, Any]:
