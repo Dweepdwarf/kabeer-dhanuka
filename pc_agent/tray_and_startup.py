@@ -157,6 +157,12 @@ def run_tray() -> None:
 
     menu = pystray.Menu(
         pystray.MenuItem("Open VISION", lambda _i, _m: open_jarvis_window()),
+        pystray.MenuItem("Connected Apps", pystray.Menu(
+            pystray.MenuItem("Open Discord", lambda _i, _m: __import__("webbrowser").open("discord:")),
+            pystray.MenuItem("Open Telegram", lambda _i, _m: __import__("webbrowser").open("tg:")),
+            pystray.MenuItem("Open Instagram", lambda _i, _m: __import__("webbrowser").open("https://www.instagram.com/")),
+            pystray.MenuItem("Open X", lambda _i, _m: __import__("webbrowser").open("https://x.com/")),
+        )),
         pystray.MenuItem("WhatsApp Desktop", pystray.Menu(
             pystray.MenuItem("Open WhatsApp", lambda icon, _m: _whatsapp_open(icon)),
             pystray.MenuItem("Connection status", lambda icon, _m: _whatsapp_status(icon)),
