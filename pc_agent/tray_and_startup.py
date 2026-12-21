@@ -137,8 +137,30 @@ def run_tray() -> None:
         except Exception as exc:
             icon.notify(str(exc)[:240], "Google disconnect failed")
 
+
+    def _whatsapp_open(icon: "pystray.Icon") -> None:
+        try:
+            from whatsapp_desktop import launch
+            result = launch()
+            icon.notify(result.get("message", "Opening WhatsApp Desktop."), "WhatsApp")
+        except Exception as exc:
+            icon.notify(str(exc)[:220], "WhatsApp could not open")
+
+    def _whatsapp_status(icon: "pystray.Icon") -> None:
+        try:
+            from whatsapp_desktop import get_status
+            state = get_status()
+            label = "Running" if state.get("running") else "Not running"
+            icon.notify(label, "WhatsApp Desktop")
+        except Exception as exc:
+            icon.notify(str(exc)[:220], "WhatsApp status unavailable")
+
     menu = pystray.Menu(
         pystray.MenuItem("Open VISION", lambda _i, _m: open_jarvis_window()),
+        pystray.MenuItem("WhatsApp Desktop", pystray.Menu(
+            pystray.MenuItem("Open WhatsApp", lambda icon, _m: _whatsapp_open(icon)),
+            pystray.MenuItem("Connection status", lambda icon, _m: _whatsapp_status(icon)),
+        )),
         pystray.MenuItem("Google Workspace", pystray.Menu(
             pystray.MenuItem("Connect account", lambda icon, _m: _google_connect(icon)),
             pystray.MenuItem("Connection status", lambda icon, _m: _google_status(icon)),
