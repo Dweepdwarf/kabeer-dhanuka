@@ -222,7 +222,9 @@ def _win_open_app(app_name: str) -> str:
         return f"App '{app_name}' is not on the local launch allowlist."
     if not IS_WINDOWS:
         return f"[Preview on {platform.system()}] Would launch {target}."
-    if target.startswith("ms-settings:"):
+    if target == "whatsapp:":
+        os.startfile(target)  # type: ignore[attr-defined]
+    elif target.startswith("ms-settings:"):
         os.startfile(target)  # type: ignore[attr-defined]
     else:
         subprocess.Popen([target], shell=False)
