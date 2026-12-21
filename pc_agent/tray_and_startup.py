@@ -109,8 +109,41 @@ def run_tray() -> None:
         daemon_proc.terminate()
         icon.stop()
 
+    def _google_connect(icon: "pystray.Icon") -> None:
+        def _run() -> None:
+            try:
+                from google_desktop_oauth import start_desktop_oauth
+                result = start_desktop_oauth()
+                icon.notify(result.get("message", "Google sign-in started."), "VISION")
+            except Exception as exc:
+                icon.notify(str(exc)[:240], "Google connection failed")
+        threading.Thread(target=_run, daemon=True).start()
+
+    def _google_status(icon: "pystray.Icon") -> None:
+        try:
+            from google_desktop_oauth import status
+            state = status()
+            label = "Connected" if state.get("connected") else "Not connected"
+            account = state.get("account")
+            icon.notify(f"{label}{': ' + account if account else ''}", "Google Workspace")
+        except Exception as exc:
+            icon.notify(str(exc)[:240], "Google status unavailable")
+
+    def _google_disconnect(icon: "pystray.Icon") -> None:
+        try:
+            from google_desktop_oauth import disconnect
+            disconnect()
+            icon.notify("Local Google refresh token removed.", "Google Workspace")
+        except Exception as exc:
+            icon.notify(str(exc)[:240], "Google disconnect failed")
+
     menu = pystray.Menu(
         pystray.MenuItem("Open VISION", lambda _i, _m: open_jarvis_window()),
+        pystray.MenuItem("Google Workspace", pystray.Menu(
+            pystray.MenuItem("Connect account", lambda icon, _m: _google_connect(icon)),
+            pystray.MenuItem("Connection status", lambda icon, _m: _google_status(icon)),
+            pystray.MenuItem("Disconnect account", lambda icon, _m: _google_disconnect(icon)),
+        )),
         pystray.MenuItem("Toggle Mute", lambda _i, _m: threading.Thread(target=toggle_mute, daemon=True).start()),
         pystray.MenuItem("KILL SWITCH (Ctrl+Shift+Esc)", lambda _i, _m: threading.Thread(target=trigger_kill_switch, daemon=True).start()),
         pystray.MenuItem("Quit", _on_quit),
