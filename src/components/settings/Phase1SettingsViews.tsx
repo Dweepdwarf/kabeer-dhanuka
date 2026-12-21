@@ -42,117 +42,75 @@ import type { VaultStatusSummary } from '../../services/encryptedVault';
 import type { JarvisSettings } from '../../types/jarvis';
 
 // ---------------------------------------------------------------------------
-// 1. Brains & Routing Tab
+// 1. AI (Single Model & 22 Specialist Brains)
 // ---------------------------------------------------------------------------
-export const BrainsRoutingView: React.FC = () => {
+export const BrainsRoutingView: React.FC<{ onOpenSecurityTab?: () => void }> = ({
+  onOpenSecurityTab,
+}) => {
   const [brains, setBrains] = useState<BrainSpecDto[]>([]);
-  const [discovery, setDiscovery] = useState<DiscoverySnapshotDto | null>(null);
   const [loading, setLoading] = useState(true);
-  const [discovering, setDiscovering] = useState(false);
-  const [savingId, setSavingId] = useState<string | null>(null);
-  const [editingId, setEditingId] = useState<string | null>(null);
-  const [draftModel, setDraftModel] = useState('');
-  const [draftTemp, setDraftTemp] = useState(0.3);
-  const [notice, setNotice] = useState<{ ok: boolean; text: string } | null>(null);
-  const [usage, setUsage] = useState<{
-    paidEscalationEnabled: boolean;
-    spendCapUsd: number;
-    usage: {
-      totalRequests: number;
-      freeRequests: number;
-      localRequests: number;
-      paidRequests: number;
-      estimatedSpendUsd: number;
-      requestsPerBrain: Record<string, number>;
-    };
+  const [testingHealth, setTestingHealth] = useState(false);
+  const [modelHealth, setModelHealth] = useState<{
+    configured?: boolean;
+    modelId?: string;
+    provider?: string;
+    source?: string;
+    endpoint?: string;
+    status?: string;
   } | null>(null);
+  const [notice, setNotice] = useState<{ ok: boolean; text: string } | null>(null);
   const lastBrain = loadLastBrainInfo();
 
   const load = useCallback(async () => {
     setLoading(true);
     try {
-      const [data, usageRes] = await Promise.all([
+      const [data, healthRes, credRes] = await Promise.all([
         fetchBrainsV2(),
-        fetch('/api/v2/brains/usage'),
+        fetch('/api/v2/model/health').catch(() => null),
+        fetch('/api/credentials').catch(() => null),
       ]);
       setBrains(data.brains);
-      setDiscovery(data.discovery);
-      if (usageRes.ok) {
-        const u = await usageRes.json();
-        setUsage(u.dashboard ?? null);
-      }
+      const hJson = healthRes && healthRes.ok ? await healthRes.json().catch(() => null) : null;
+      const cJson = credRes && credRes.ok ? await credRes.json().catch(() => null) : null;
+      const orStatus = cJson?.providers?.openrouter;
+      setModelHealth({
+        configured: Boolean(orStatus?.configured),
+        source: orStatus?.source ?? 'none',
+        modelId: hJson?.health?.modelId || 'nvidia/nemotron-3.5-super-vl:free',
+        provider: 'openrouter',
+        endpoint: hJson?.health?.endpoint,
+        status: hJson?.health?.status,
+      });
     } catch (err) {
-      setNotice({ ok: false, text: err instanceof Error ? err.message : 'Failed to load brains.' });
+      setNotice({ ok: false, text: err instanceof Error ? err.message : 'Failed to load AI status.' });
     } finally {
       setLoading(false);
     }
   }, []);
 
-  const togglePaidPolicy = async () => {
-    const next = !(usage?.paidEscalationEnabled ?? false);
-    const res = await fetch('/api/v2/brains/paid-policy', {
-      method: 'PUT',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ paidEscalationEnabled: next, spendCapUsd: next ? 5 : 0 }),
-    });
-    if (res.ok) {
-      setNotice({
-        ok: true,
-        text: next ? 'Paid escalation explicitly enabled (cap $5).' : 'Strict $0 free-first budget enforced.',
-      });
-      await load();
-    }
-  };
-
   useEffect(() => {
     void load();
   }, [load]);
 
-  const handleDiscover = async () => {
-    setDiscovering(true);
+  const handleTestOpenRouter = async () => {
+    setTestingHealth(true);
     setNotice(null);
     try {
-      const res = await triggerBrainDiscoveryV2();
-      setDiscovery(res.discovery);
+      const res = await fetch('/api/credentials/openrouter/test', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({}),
+      });
+      const json = (await res.json().catch(() => ({}))) as { ok?: boolean; message?: string; error?: string };
+      if (!res.ok || json.ok === false) {
+        throw new Error(json.error || 'OpenRouter verification failed.');
+      }
+      setNotice({ ok: true, text: json.message || 'OpenRouter connection verified.' });
       await load();
-      setNotice({
-        ok: res.ok,
-        text: res.ok
-          ? `Verified ${res.discovery.freeModelCount} free ($0) OpenRouter models out of ${res.discovery.totalCatalogModels}.`
-          : res.discovery.error || 'Discovery could not reach OpenRouter.',
-      });
     } catch (err) {
-      setNotice({ ok: false, text: err instanceof Error ? err.message : 'Discovery failed.' });
+      setNotice({ ok: false, text: err instanceof Error ? err.message : 'OpenRouter test failed.' });
     } finally {
-      setDiscovering(false);
-    }
-  };
-
-  const handleSave = async (brain: BrainSpecDto) => {
-    setSavingId(brain.id);
-    setNotice(null);
-    try {
-      const updated = await updateBrainV2(brain.id, {
-        primaryModel: draftModel.trim() || brain.primaryModel,
-        temperature: draftTemp,
-      });
-      setBrains((prev) => prev.map((b) => (b.id === updated.id ? updated : b)));
-      setEditingId(null);
-      setNotice({ ok: true, text: `Updated ${updated.name}.` });
-    } catch (err) {
-      setNotice({ ok: false, text: err instanceof Error ? err.message : 'Failed to save override.' });
-    } finally {
-      setSavingId(null);
-    }
-  };
-
-  const toggleAllowPaid = async (brain: BrainSpecDto) => {
-    setSavingId(brain.id);
-    try {
-      const updated = await updateBrainV2(brain.id, { allowPaid: !brain.allowPaid });
-      setBrains((prev) => prev.map((b) => (b.id === updated.id ? updated : b)));
-    } finally {
-      setSavingId(null);
+      setTestingHealth(false);
     }
   };
 
@@ -160,26 +118,63 @@ export const BrainsRoutingView: React.FC = () => {
     <div className="space-y-6">
       <div className="flex flex-wrap items-start justify-between gap-4 border-b border-white/[0.07] pb-5">
         <div>
-          <h2 className="text-[16px] font-medium text-[#F2F2F5]">Brains &amp; Routing</h2>
+          <h2 className="text-[16px] font-medium text-[#F2F2F5]">AI</h2>
           <p className="mt-1 text-[12px] text-[#8B8B96]">
-            One persona backed by 22 specialized brains + 2 extras. Default spend cap is $0/month.
+            Single central intelligence powered by NVIDIA Nemotron 3.5 Super VL through OpenRouter across all 22 specialist brains.
           </p>
         </div>
-        <button
-          type="button"
-          onClick={() => void handleDiscover()}
-          disabled={discovering}
-          className="inline-flex items-center gap-2 rounded-lg border border-white/[0.1] bg-white/[0.04] px-3.5 py-2 text-[12px] font-medium text-[#F2F2F5] transition hover:bg-white/[0.08] disabled:opacity-50"
-        >
-          {discovering ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <RefreshCw className="h-3.5 w-3.5" />}
-          Verify $0 Models Now
-        </button>
+        <div className="flex flex-wrap gap-2">
+          <button
+            type="button"
+            onClick={() => void handleTestOpenRouter()}
+            disabled={testingHealth}
+            className="inline-flex items-center gap-2 rounded-lg border border-white/[0.1] bg-white/[0.04] px-3.5 py-2 text-[12px] font-medium text-[#F2F2F5] transition hover:bg-white/[0.08] disabled:opacity-50"
+          >
+            {testingHealth ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <RefreshCw className="h-3.5 w-3.5" />}
+            Test OpenRouter
+          </button>
+          {onOpenSecurityTab && (
+            <button
+              type="button"
+              onClick={onOpenSecurityTab}
+              className="rounded-lg border border-[var(--jarvis-accent)]/40 bg-[var(--jarvis-accent-tint)] px-3.5 py-2 text-[12px] font-medium text-[#F2F2F5] hover:opacity-90"
+            >
+              Manage API Keys
+            </button>
+          )}
+        </div>
       </div>
 
-      {/* Last Brain That Answered (Settings-only visibility) */}
+      {/* Central Model & Provider Status */}
+      <div className="grid grid-cols-1 gap-3 rounded-xl border border-white/[0.08] bg-white/[0.025] p-4 sm:grid-cols-3">
+        <div>
+          <div className="text-[10px] font-medium uppercase tracking-wider text-[#8B8B96]">Central Model (Locked)</div>
+          <div className="mt-1 font-mono text-[12px] text-[#F2F2F5]">
+            {modelHealth?.modelId || 'nvidia/nemotron-3.5-super-vl:free'}
+          </div>
+        </div>
+        <div>
+          <div className="text-[10px] font-medium uppercase tracking-wider text-[#8B8B96]">Provider</div>
+          <div className="mt-1 text-[13px] font-medium text-[#F2F2F5]">OpenRouter</div>
+        </div>
+        <div>
+          <div className="text-[10px] font-medium uppercase tracking-wider text-[#8B8B96]">Connection Status</div>
+          <div
+            className={`mt-1 text-[13px] font-medium ${
+              modelHealth?.configured ? 'text-emerald-400' : 'text-amber-300'
+            }`}
+          >
+            {modelHealth?.configured
+              ? `Configured (${modelHealth.source ?? 'vault'})`
+              : 'Not configured'}
+          </div>
+        </div>
+      </div>
+
+      {/* Last Brain That Answered */}
       <div className="rounded-xl border border-white/[0.08] bg-white/[0.025] p-4">
         <div className="text-[11px] font-medium uppercase tracking-wider text-[#8B8B96]">
-          Last Request Attribution (Settings Only)
+          Last Request Attribution
         </div>
         {lastBrain ? (
           <div className="mt-2 grid grid-cols-2 gap-3 text-[12px] sm:grid-cols-4">
@@ -198,80 +193,16 @@ export const BrainsRoutingView: React.FC = () => {
               </span>
             </div>
             <div>
-              <span className="text-[#8B8B96]">Path:</span>{' '}
-              <span className="text-[#F2F2F5]">
-                {lastBrain.fastPath ? 'Fast path' : lastBrain.cacheHit ? 'Cache hit' : lastBrain.model || 'Stream'}
+              <span className="text-[#8B8B96]">Model:</span>{' '}
+              <span className="font-mono text-[11px] text-[#F2F2F5]">
+                {lastBrain.fastPath ? 'Fast path' : lastBrain.cacheHit ? 'Cache hit' : lastBrain.model || 'nvidia/nemotron-3.5-super-vl:free'}
               </span>
             </div>
           </div>
         ) : (
-          <p className="mt-1.5 text-[12px] text-[#6E6E78]">Send a message on Home to inspect which brain answered.</p>
+          <p className="mt-1.5 text-[12px] text-[#6E6E78]">Send a message on Home to inspect which specialist brain answered.</p>
         )}
       </div>
-
-      {/* Phase 3.5 Free-First Usage Dashboard */}
-      {usage && (
-        <div className="rounded-xl border border-white/[0.08] bg-white/[0.025] p-4 space-y-3">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="text-[11px] font-medium uppercase tracking-wider text-[#8B8B96]">
-              Usage Dashboard &amp; $0 Free-First Policy
-            </div>
-            <button
-              type="button"
-              onClick={() => void togglePaidPolicy()}
-              className={`rounded-md border px-2.5 py-1 text-[11px] font-medium transition ${
-                usage.paidEscalationEnabled
-                  ? 'border-amber-500/40 bg-amber-500/15 text-amber-200'
-                  : 'border-emerald-500/30 bg-emerald-500/10 text-emerald-300'
-              }`}
-            >
-              {usage.paidEscalationEnabled
-                ? `Paid escalation ON ($${usage.spendCapUsd} cap)`
-                : 'Paid escalation OFF ($0 budget)'}
-            </button>
-          </div>
-          <div className="grid grid-cols-2 gap-3 text-[12px] sm:grid-cols-5">
-            <div>
-              <span className="block text-[10px] uppercase text-[#6E6E78]">Total</span>
-              <span className="text-[15px] font-medium text-[#F2F2F5]">{usage.usage.totalRequests}</span>
-            </div>
-            <div>
-              <span className="block text-[10px] uppercase text-[#6E6E78]">Free</span>
-              <span className="text-[15px] font-medium text-emerald-400">{usage.usage.freeRequests}</span>
-            </div>
-            <div>
-              <span className="block text-[10px] uppercase text-[#6E6E78]">Local</span>
-              <span className="text-[15px] font-medium text-sky-300">{usage.usage.localRequests}</span>
-            </div>
-            <div>
-              <span className="block text-[10px] uppercase text-[#6E6E78]">Paid</span>
-              <span className="text-[15px] font-medium text-amber-300">{usage.usage.paidRequests}</span>
-            </div>
-            <div>
-              <span className="block text-[10px] uppercase text-[#6E6E78]">Est. Spend</span>
-              <span className="text-[15px] font-medium text-[#F2F2F5]">${usage.usage.estimatedSpendUsd.toFixed(4)}</span>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* Discovery summary */}
-      {discovery && (
-        <div className="flex flex-wrap items-center gap-x-6 gap-y-2 text-[12px] text-[#8B8B96]">
-          <span>
-            Free models verified: <strong className="text-[#F2F2F5]">{discovery.freeModelCount}</strong>
-          </span>
-          <span>
-            Last checked:{' '}
-            <strong className="text-[#F2F2F5]">
-              {discovery.lastCheckedAt ? new Date(discovery.lastCheckedAt).toLocaleString() : 'Not yet checked'}
-            </strong>
-          </span>
-          <span>
-            Spend cap: <strong className="text-emerald-400">${discovery.spendCapUsd}</strong>
-          </span>
-        </div>
-      )}
 
       {notice && (
         <div
@@ -286,119 +217,41 @@ export const BrainsRoutingView: React.FC = () => {
         </div>
       )}
 
-      {loading ? (
-        <div className="flex items-center gap-2 py-8 text-[13px] text-[#8B8B96]">
-          <Loader2 className="h-4 w-4 animate-spin" /> Loading 22 brains…
+      {/* 22 Specialist Brains List */}
+      <div className="space-y-2">
+        <div className="text-[12px] font-medium text-[#D4D4DC]">
+          Specialist Brains ({brains.length}) — Shared Single Model
         </div>
-      ) : (
-        <div className="divide-y divide-white/[0.06] rounded-xl border border-white/[0.08] bg-[#0B0B10]/60">
-          {brains.map((brain) => {
-            const isEditing = editingId === brain.id;
-            return (
-              <div key={brain.id} className="p-4">
-                <div className="flex flex-wrap items-start justify-between gap-3">
-                  <div className="min-w-0 flex-1">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <span className="text-[11px] font-mono text-[#6E6E78]">
-                        {brain.isExtra ? 'EX' : String(brain.index).padStart(2, '0')}
+        {loading ? (
+          <div className="flex items-center gap-2 py-8 text-[13px] text-[#8B8B96]">
+            <Loader2 className="h-4 w-4 animate-spin" /> Loading specialist brains…
+          </div>
+        ) : (
+          <div className="divide-y divide-white/[0.06] rounded-xl border border-white/[0.08] bg-[#0B0B10]/60">
+            {brains.map((brain) => (
+              <div key={brain.id} className="flex flex-wrap items-start justify-between gap-3 p-3.5">
+                <div className="min-w-0 flex-1">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="text-[11px] font-mono text-[#6E6E78]">
+                      {brain.isExtra ? 'EX' : String(brain.index).padStart(2, '0')}
+                    </span>
+                    <span className="text-[13px] font-medium text-[#F2F2F5]">{brain.name}</span>
+                    {brain.localOnly && (
+                      <span className="text-[10px] font-medium uppercase tracking-wide text-sky-300">
+                        Tool / Local
                       </span>
-                      <span className="text-[13px] font-medium text-[#F2F2F5]">{brain.name}</span>
-                      {brain.localOnly && (
-                        <span className="text-[10px] font-medium uppercase tracking-wide text-amber-300">
-                          Local only
-                        </span>
-                      )}
-                      {!brain.phase1Active && (
-                        <span className="text-[10px] font-medium uppercase tracking-wide text-[#6E6E78]">
-                          Stub
-                        </span>
-                      )}
-                    </div>
-                    <p className="mt-0.5 text-[12px] text-[#8B8B96]">{brain.role}</p>
-                    <div className="mt-1.5 font-mono text-[11px] text-[#B4B4BE]">
-                      Primary: {brain.primaryModel}
-                    </div>
-                    {brain.fallbackModels.length > 0 && (
-                      <div className="mt-0.5 font-mono text-[10px] text-[#6E6E78]">
-                        Fallbacks: {brain.fallbackModels.join(' → ')}
-                      </div>
-                    )}
-                    {brain.dataPolicyNote && (
-                      <div className="mt-1 text-[10px] text-[#6E6E78]">{brain.dataPolicyNote}</div>
                     )}
                   </div>
-
-                  <div className="flex items-center gap-2">
-                    {!brain.localOnly && (
-                      <button
-                        type="button"
-                        disabled={savingId === brain.id}
-                        onClick={() => void toggleAllowPaid(brain)}
-                        className={`rounded-md border px-2.5 py-1 text-[11px] transition ${
-                          brain.allowPaid
-                            ? 'border-amber-500/40 bg-amber-500/10 text-amber-300'
-                            : 'border-white/[0.08] bg-white/[0.03] text-[#8B8B96] hover:text-[#F2F2F5]'
-                        }`}
-                      >
-                        {brain.allowPaid ? 'Paid allowed' : '$0 only'}
-                      </button>
-                    )}
-                    <button
-                      type="button"
-                      onClick={() => {
-                        if (isEditing) {
-                          setEditingId(null);
-                        } else {
-                          setEditingId(brain.id);
-                          setDraftModel(brain.primaryModel);
-                          setDraftTemp(brain.temperature);
-                        }
-                      }}
-                      className="rounded-md border border-white/[0.08] bg-white/[0.03] px-2.5 py-1 text-[11px] text-[#D4D4DC] hover:bg-white/[0.08]"
-                    >
-                      {isEditing ? 'Cancel' : 'Override'}
-                    </button>
-                  </div>
+                  <p className="mt-0.5 text-[12px] text-[#8B8B96]">{brain.role}</p>
                 </div>
-
-                {isEditing && (
-                  <div className="mt-3 flex flex-wrap items-end gap-3 border-t border-white/[0.06] pt-3">
-                    <label className="min-w-[220px] flex-1">
-                      <span className="block text-[11px] text-[#8B8B96]">Primary model ID</span>
-                      <input
-                        type="text"
-                        value={draftModel}
-                        onChange={(e) => setDraftModel(e.target.value)}
-                        className="mt-1 w-full rounded-lg border border-white/[0.1] bg-[#06060A] px-3 py-1.5 font-mono text-[12px] text-[#F2F2F5] outline-none focus:border-[var(--jarvis-accent)]"
-                      />
-                    </label>
-                    <label className="w-28">
-                      <span className="block text-[11px] text-[#8B8B96]">Temperature</span>
-                      <input
-                        type="number"
-                        step="0.05"
-                        min="0"
-                        max="2"
-                        value={draftTemp}
-                        onChange={(e) => setDraftTemp(Number(e.target.value))}
-                        className="mt-1 w-full rounded-lg border border-white/[0.1] bg-[#06060A] px-3 py-1.5 text-[12px] text-[#F2F2F5] outline-none focus:border-[var(--jarvis-accent)]"
-                      />
-                    </label>
-                    <button
-                      type="button"
-                      disabled={savingId === brain.id}
-                      onClick={() => void handleSave(brain)}
-                      className="rounded-lg bg-[var(--jarvis-accent)] px-3.5 py-1.5 text-[12px] font-medium text-white hover:opacity-90 disabled:opacity-50"
-                    >
-                      {savingId === brain.id ? 'Saving…' : 'Save'}
-                    </button>
-                  </div>
-                )}
+                <span className="font-mono text-[10px] text-[#8B8B96]">
+                  {brain.localOnly ? 'Connected service/tool' : brain.primaryModel}
+                </span>
               </div>
-            );
-          })}
-        </div>
-      )}
+            ))}
+          </div>
+        )}
+      </div>
     </div>
   );
 };

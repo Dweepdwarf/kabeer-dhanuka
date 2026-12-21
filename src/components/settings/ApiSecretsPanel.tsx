@@ -2,9 +2,11 @@ import React, { useCallback, useEffect, useState } from 'react';
 import {
   Activity,
   CheckCircle2,
-  Copy,
+  Eye,
+  EyeOff,
   KeyRound,
   Loader2,
+  Lock,
   ShieldCheck,
   Trash2,
   XCircle,
@@ -17,38 +19,6 @@ import {
 } from '../../services/credentialVaultContract';
 import { optionalAuthHeaders } from '../../lib/firebase';
 
-const GROUPS: Array<{
-  key: CredentialProviderMeta['group'];
-  title: string;
-  subtitle: string;
-}> = [
-  {
-    key: 'ai-voice',
-    title: 'AI & Voice Engines',
-    subtitle: 'OpenRouter 22-brain gateway and ElevenLabs primary streaming voice.',
-  },
-  {
-    key: 'database',
-    title: 'Cloud Database Sync',
-    subtitle: 'Optional Neon PostgreSQL connection string for cross-device memory.',
-  },
-  {
-    key: 'google',
-    title: 'Google Extra APIs (Maps & YouTube)',
-    subtitle: 'Workspace sign-in uses client-side Google OAuth. These optional server-side keys power Maps travel time and public YouTube search.',
-  },
-  {
-    key: 'meta',
-    title: 'Meta / Instagram Graph API',
-    subtitle: 'Official Business/Creator account OAuth credentials (no scraping or personal passwords).',
-  },
-  {
-    key: 'messaging',
-    title: 'Official Messaging APIs',
-    subtitle: 'WhatsApp Business Cloud API, Telegram Bot API, and Discord Bot API.',
-  },
-];
-
 interface ApiSecretsPanelProps {
   onCredentialsChanged?: () => void;
 }
@@ -56,29 +26,21 @@ interface ApiSecretsPanelProps {
 export const ApiSecretsPanel: React.FC<ApiSecretsPanelProps> = ({ onCredentialsChanged }) => {
   const [statuses, setStatuses] = useState<Partial<Record<CredentialProviderId, CredentialStatusSummary>>>({});
   const [drafts, setDrafts] = useState<Partial<Record<CredentialProviderId, string>>>({});
+  const [revealed, setRevealed] = useState<Partial<Record<CredentialProviderId, boolean>>>({});
   const [busyId, setBusyId] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [feedback, setFeedback] = useState<Record<string, { ok: boolean; msg: string }>>({});
-  const [callbackInfo, setCallbackInfo] = useState<{ redirectUri: string; webhookNote: string } | null>(null);
-  const [copiedUri, setCopiedUri] = useState(false);
 
   const load = useCallback(async () => {
     setLoading(true);
     try {
       const headers = await optionalAuthHeaders();
-      const [credRes, cbRes] = await Promise.all([
-        fetch('/api/credentials', { headers }),
-        fetch('/api/phase5/meta/callback-info'),
-      ]);
+      const credRes = await fetch('/api/credentials', { headers });
       if (credRes.ok) {
-        const data = (await credRes.json()) as { providers?: Partial<Record<CredentialProviderId, CredentialStatusSummary>> };
+        const data = (await credRes.json()) as {
+          providers?: Partial<Record<CredentialProviderId, CredentialStatusSummary>>;
+        };
         setStatuses(data.providers ?? {});
-      }
-      if (cbRes.ok) {
-        const cb = (await cbRes.json()) as { redirectUri?: string; webhookNote?: string };
-        if (cb.redirectUri) {
-          setCallbackInfo({ redirectUri: cb.redirectUri, webhookNote: cb.webhookNote ?? '' });
-        }
       }
     } finally {
       setLoading(false);
@@ -106,16 +68,20 @@ export const ApiSecretsPanel: React.FC<ApiSecretsPanelProps> = ({ onCredentialsC
       const res = await fetch(`/api/credentials/${meta.id}`, {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json', ...headers },
-        body: JSON.stringify({ apiKey: val, skipTest: !meta.supportsTest || meta.id === 'whatsapp_token' }),
+        body: JSON.stringify({ apiKey: val, skipTest: !meta.supportsTest }),
       });
       const json = (await res.json().catch(() => ({}))) as { error?: string; status?: CredentialStatusSummary };
       if (!res.ok) {
         throw new Error(json.error || `Failed to save ${meta.label}.`);
       }
       setDrafts((prev) => ({ ...prev, [meta.id]: '' }));
+      setRevealed((prev) => ({ ...prev, [meta.id]: false }));
       setFeedback((prev) => ({
         ...prev,
-        [meta.id]: { ok: true, msg: `${meta.label} saved to encrypted vault (${json.status?.maskedKey ?? 'masked'}).` },
+        [meta.id]: {
+          ok: true,
+          msg: `${meta.label} saved to encrypted vault (${json.status?.maskedKey ?? 'masked'}).`,
+        },
       }));
       await load();
       onCredentialsChanged?.();
@@ -180,28 +146,20 @@ export const ApiSecretsPanel: React.FC<ApiSecretsPanelProps> = ({ onCredentialsC
     }
   };
 
-  const handleCopyUri = async () => {
-    if (!callbackInfo?.redirectUri) return;
-    try {
-      await navigator.clipboard.writeText(callbackInfo.redirectUri);
-      setCopiedUri(true);
-      setTimeout(() => setCopiedUri(false), 1800);
-    } catch {
-      // ignore clipboard errors
-    }
-  };
+  const configuredCount = CREDENTIAL_PROVIDER_CATALOG.filter((m) => statuses[m.id]?.configured).length;
 
   return (
     <div className="space-y-6">
       <div className="flex flex-wrap items-start justify-between gap-4 border-b border-white/[0.07] pb-5">
         <div>
-          <h2 className="text-[16px] font-medium text-[#F2F2F5]">API Keys &amp; Secrets</h2>
+          <h2 className="text-[16px] font-medium text-[#F2F2F5]">Security &amp; Connections</h2>
           <p className="mt-1 max-w-[65ch] text-[12px] text-[#8B8B96]">
-            Each service key is stored separately inside the server-side AES-256-GCM encrypted vault. Plaintext secrets are never returned to the browser, placed in localStorage, or logged.
+            Central API Keys manager for VISION. Only three external credentials are used: OpenRouter (NVIDIA Nemotron 3.5 Super VL), ElevenLabs API Key, and ElevenLabs Voice ID.
           </p>
         </div>
-        <div className="flex items-center gap-1.5 text-[11px] text-[#A78BFA]">
-          <ShieldCheck className="h-4 w-4" /> Encrypted Vault
+        <div className="flex items-center gap-1.5 text-[11px] text-emerald-400">
+          <ShieldCheck className="h-4 w-4" />
+          <span>{configuredCount}/{CREDENTIAL_PROVIDER_CATALOG.length} configured</span>
         </div>
       </div>
 
@@ -210,139 +168,165 @@ export const ApiSecretsPanel: React.FC<ApiSecretsPanelProps> = ({ onCredentialsC
           <Loader2 className="h-4 w-4 animate-spin" /> Loading encrypted vault status…
         </div>
       ) : (
-        <div className="space-y-6">
-          {GROUPS.map((group) => {
-            const items = CREDENTIAL_PROVIDER_CATALOG.filter((p) => p.group === group.key);
-            return (
-              <section
-                key={group.key}
-                className="rounded-xl border border-white/[0.08] bg-white/[0.02] p-5 space-y-4"
-              >
-                <div>
-                  <h3 className="text-[14px] font-medium text-[#F2F2F5]">{group.title}</h3>
-                  <p className="mt-0.5 text-[12px] text-[#8B8B96]">{group.subtitle}</p>
-                </div>
+        <section className="rounded-xl border border-white/[0.08] bg-white/[0.02] p-5 space-y-4">
+          <div>
+            <h3 className="text-[14px] font-medium text-[#F2F2F5]">API Keys</h3>
+            <p className="mt-0.5 text-[12px] text-[#8B8B96]">
+              Secrets are encrypted server-side with AES-256-GCM. Plaintext keys are never returned to the browser, stored in localStorage, or logged.
+            </p>
+          </div>
 
-                {group.key === 'meta' && callbackInfo && (
-                  <div className="rounded-lg border border-white/[0.07] bg-[#06060A] p-3 text-[11px] text-[#A1A1AA] space-y-1.5">
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <span>Valid OAuth Redirect URI for Meta Developer Console:</span>
+          <div className="divide-y divide-white/[0.06]">
+            {CREDENTIAL_PROVIDER_CATALOG.map((meta) => {
+              const st = statuses[meta.id];
+              const fb = feedback[meta.id];
+              const draft = drafts[meta.id] ?? '';
+              const showDraft = Boolean(revealed[meta.id]);
+              const isSaving = busyId === `save:${meta.id}`;
+              const isTesting = busyId === `test:${meta.id}`;
+              const isRemoving = busyId === `del:${meta.id}`;
+
+              return (
+                <div key={meta.id} className="py-4 first:pt-1 last:pb-1 space-y-2.5">
+                  <div className="flex flex-wrap items-start justify-between gap-2">
+                    <div>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="text-[13px] font-medium text-[#F2F2F5]">{meta.label}</span>
+                        <span className="font-mono text-[10px] text-[#6E6E78]">{meta.envVar}</span>
+                        <span
+                          className={`text-[11px] font-medium ${
+                            st?.configured ? 'text-emerald-400' : 'text-amber-300'
+                          }`}
+                        >
+                          {st?.configured
+                            ? st.source === 'vault'
+                              ? 'Configured (Vault)'
+                              : 'Configured (Env)'
+                            : 'Not set'}
+                        </span>
+                      </div>
+                      <p className="mt-0.5 text-[11px] text-[#8B8B96]">{meta.description}</p>
+                      {st?.maskedKey && (
+                        <p className="mt-1 font-mono text-[11px] text-[#C4C4CE]">
+                          Active: {st.maskedKey}
+                          {st.lastVerifiedAt
+                            ? ` · ${st.lastVerificationOk ? 'Verified' : 'Last check failed'} ${new Date(st.lastVerifiedAt).toLocaleString()}`
+                            : ''}
+                        </p>
+                      )}
+                      {st?.lastVerificationOk === false && st.lastError && (
+                        <p className="mt-0.5 text-[11px] text-rose-300">{st.lastError}</p>
+                      )}
+                    </div>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2">
+                    <div className="relative min-w-[220px] flex-1">
+                      <input
+                        type={meta.isSecret && !showDraft ? 'password' : 'text'}
+                        value={draft}
+                        autoComplete="off"
+                        onChange={(e) =>
+                          setDrafts((prev) => ({ ...prev, [meta.id]: e.target.value }))
+                        }
+                        placeholder={st?.configured ? `Replace ${meta.label}…` : meta.placeholder}
+                        className="w-full rounded-lg border border-white/[0.1] bg-[#06060A] px-3 py-1.5 pr-9 font-mono text-[12px] text-[#F2F2F5] placeholder-[#52525E] outline-none focus:border-[var(--jarvis-accent)]"
+                      />
+                      {meta.isSecret && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setRevealed((prev) => ({ ...prev, [meta.id]: !prev[meta.id] }))
+                          }
+                          aria-label={showDraft ? 'Hide input' : 'Show input'}
+                          className="absolute right-2 top-1/2 -translate-y-1/2 text-[#6E6E78] hover:text-[#D4D4DC]"
+                        >
+                          {showDraft ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
+                        </button>
+                      )}
+                    </div>
+                    <button
+                      type="button"
+                      disabled={isSaving || !draft.trim()}
+                      onClick={() => void handleSave(meta)}
+                      className="inline-flex items-center gap-1.5 rounded-lg bg-[#F2F2F5] px-3 py-1.5 text-[12px] font-medium text-[#050507] hover:bg-white disabled:opacity-40"
+                    >
+                      {isSaving ? <Loader2 className="h-3 w-3 animate-spin" /> : <KeyRound className="h-3 w-3" />}
+                      Save
+                    </button>
+                    {meta.supportsTest && (
                       <button
                         type="button"
-                        onClick={() => void handleCopyUri()}
-                        className="inline-flex items-center gap-1 text-[#C4B5FD] hover:text-white"
+                        disabled={!st?.configured || isTesting}
+                        onClick={() => void handleTest(meta)}
+                        className="inline-flex items-center gap-1.5 rounded-lg border border-white/[0.1] bg-white/[0.03] px-3 py-1.5 text-[12px] text-[#D4D4DC] hover:bg-white/[0.07] disabled:opacity-40"
                       >
-                        <Copy className="h-3 w-3" /> {copiedUri ? 'Copied' : 'Copy'}
+                        {isTesting ? <Loader2 className="h-3 w-3 animate-spin" /> : <Activity className="h-3 w-3" />}
+                        Test
                       </button>
-                    </div>
-                    <code className="block break-all font-mono text-[11px] text-[#F2F2F5]">
-                      {callbackInfo.redirectUri}
-                    </code>
-                    {callbackInfo.webhookNote && (
-                      <p className="text-[#6E6E78]">{callbackInfo.webhookNote}</p>
+                    )}
+                    {st?.source === 'vault' && (
+                      <button
+                        type="button"
+                        disabled={isRemoving}
+                        onClick={() => void handleRemove(meta)}
+                        aria-label={`Remove ${meta.label}`}
+                        className="inline-flex items-center gap-1 rounded-lg border border-red-500/25 px-2.5 py-1.5 text-[12px] text-red-300 hover:bg-red-950/30 disabled:opacity-40"
+                      >
+                        <Trash2 className="h-3 w-3" />
+                      </button>
                     )}
                   </div>
-                )}
 
-                <div className="divide-y divide-white/[0.06]">
-                  {items.map((meta) => {
-                    const st = statuses[meta.id];
-                    const fb = feedback[meta.id];
-                    const draft = drafts[meta.id] ?? '';
-                    const isSaving = busyId === `save:${meta.id}`;
-                    const isTesting = busyId === `test:${meta.id}`;
-                    const isRemoving = busyId === `del:${meta.id}`;
-
-                    return (
-                      <div key={meta.id} className="py-4 first:pt-1 last:pb-1 space-y-2.5">
-                        <div className="flex flex-wrap items-start justify-between gap-2">
-                          <div>
-                            <div className="flex flex-wrap items-center gap-2">
-                              <span className="text-[13px] font-medium text-[#F2F2F5]">{meta.label}</span>
-                              <span className="font-mono text-[10px] text-[#6E6E78]">{meta.envVar}</span>
-                              <span
-                                className={`text-[11px] font-medium ${
-                                  st?.configured ? 'text-emerald-400' : 'text-[#6E6E78]'
-                                }`}
-                              >
-                                {st?.configured
-                                  ? st.source === 'vault'
-                                    ? 'Configured (Vault)'
-                                    : 'Configured (Env)'
-                                  : 'Not set'}
-                              </span>
-                            </div>
-                            <p className="mt-0.5 text-[11px] text-[#8B8B96]">{meta.description}</p>
-                            {st?.maskedKey && (
-                              <p className="mt-1 font-mono text-[11px] text-[#C4C4CE]">
-                                Active: {st.maskedKey}
-                              </p>
-                            )}
-                          </div>
-                        </div>
-
-                        <div className="flex flex-wrap items-center gap-2">
-                          <input
-                            type={meta.isSecret ? 'password' : 'text'}
-                            value={draft}
-                            autoComplete="off"
-                            onChange={(e) =>
-                              setDrafts((prev) => ({ ...prev, [meta.id]: e.target.value }))
-                            }
-                            placeholder={st?.configured ? `Replace ${meta.label}…` : meta.placeholder}
-                            className="min-w-[220px] flex-1 rounded-lg border border-white/[0.1] bg-[#06060A] px-3 py-1.5 font-mono text-[12px] text-[#F2F2F5] placeholder-[#52525E] outline-none focus:border-[var(--jarvis-accent)]"
-                          />
-                          <button
-                            type="button"
-                            disabled={isSaving || !draft.trim()}
-                            onClick={() => void handleSave(meta)}
-                            className="inline-flex items-center gap-1.5 rounded-lg bg-[#F2F2F5] px-3 py-1.5 text-[12px] font-medium text-[#050507] hover:bg-white disabled:opacity-40"
-                          >
-                            {isSaving ? <Loader2 className="h-3 w-3 animate-spin" /> : <KeyRound className="h-3 w-3" />}
-                            Save
-                          </button>
-                          {meta.supportsTest && (
-                            <button
-                              type="button"
-                              disabled={!st?.configured || isTesting}
-                              onClick={() => void handleTest(meta)}
-                              className="inline-flex items-center gap-1.5 rounded-lg border border-white/[0.1] bg-white/[0.03] px-3 py-1.5 text-[12px] text-[#D4D4DC] hover:bg-white/[0.07] disabled:opacity-40"
-                            >
-                              {isTesting ? <Loader2 className="h-3 w-3 animate-spin" /> : <Activity className="h-3 w-3" />}
-                              Test
-                            </button>
-                          )}
-                          {st?.source === 'vault' && (
-                            <button
-                              type="button"
-                              disabled={isRemoving}
-                              onClick={() => void handleRemove(meta)}
-                              className="inline-flex items-center gap-1 rounded-lg border border-red-500/25 px-2.5 py-1.5 text-[12px] text-red-300 hover:bg-red-950/30 disabled:opacity-40"
-                            >
-                              <Trash2 className="h-3 w-3" />
-                            </button>
-                          )}
-                        </div>
-
-                        {fb && (
-                          <div
-                            className={`flex items-center gap-1.5 text-[11px] ${
-                              fb.ok ? 'text-emerald-300' : 'text-red-300'
-                            }`}
-                          >
-                            {fb.ok ? <CheckCircle2 className="h-3.5 w-3.5 shrink-0" /> : <XCircle className="h-3.5 w-3.5 shrink-0" />}
-                            <span>{fb.msg}</span>
-                          </div>
-                        )}
-                      </div>
-                    );
-                  })}
+                  {fb && (
+                    <div
+                      className={`flex items-center gap-1.5 text-[11px] ${
+                        fb.ok ? 'text-emerald-300' : 'text-red-300'
+                      }`}
+                    >
+                      {fb.ok ? <CheckCircle2 className="h-3.5 w-3.5 shrink-0" /> : <XCircle className="h-3.5 w-3.5 shrink-0" />}
+                      <span>{fb.msg}</span>
+                    </div>
+                  )}
                 </div>
-              </section>
-            );
-          })}
-        </div>
+              );
+            })}
+          </div>
+        </section>
       )}
+
+      <section className="rounded-xl border border-white/[0.08] bg-white/[0.02] p-5 space-y-3">
+        <div className="flex items-center gap-2 text-[13px] font-medium text-[#F2F2F5]">
+          <Lock className="h-4 w-4 text-[var(--jarvis-accent)]" />
+          Privacy Controls &amp; Provider Policy
+        </div>
+        <div className="grid grid-cols-1 gap-3 text-[12px] text-[#A1A1AA] sm:grid-cols-2">
+          <div className="rounded-lg border border-white/[0.06] bg-[#06060A] p-3">
+            <div className="font-medium text-[#F2F2F5]">Single LLM Policy</div>
+            <p className="mt-1 text-[11px] text-[#8B8B96]">
+              Only NVIDIA Nemotron 3.5 Super VL (<span className="font-mono">nvidia/nemotron-3.5-super-vl:free</span>) via OpenRouter is active across all 22 specialist brains. No automatic model switching.
+            </p>
+          </div>
+          <div className="rounded-lg border border-white/[0.06] bg-[#06060A] p-3">
+            <div className="font-medium text-[#F2F2F5]">Exclusive Voice Policy</div>
+            <p className="mt-1 text-[11px] text-[#8B8B96]">
+              Only ElevenLabs is used for speech synthesis. If unavailable, VISION reports an error instead of switching voices silently.
+            </p>
+          </div>
+          <div className="rounded-lg border border-white/[0.06] bg-[#06060A] p-3">
+            <div className="font-medium text-[#F2F2F5]">Local Camera Processing</div>
+            <p className="mt-1 text-[11px] text-[#8B8B96]">
+              Hand, face, object, and pose detection run locally via MediaPipe. Press <span className="font-mono">Ctrl+Shift+K</span> anytime to cut the camera instantly.
+            </p>
+          </div>
+          <div className="rounded-lg border border-white/[0.06] bg-[#06060A] p-3">
+            <div className="font-medium text-[#F2F2F5]">Encrypted Server Storage</div>
+            <p className="mt-1 text-[11px] text-[#8B8B96]">
+              All API credentials are stored server-side encrypted with AES-256-GCM and redacted from logs and error responses.
+            </p>
+          </div>
+        </div>
+      </section>
     </div>
   );
 };

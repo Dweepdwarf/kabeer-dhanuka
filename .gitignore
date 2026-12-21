@@ -4,6 +4,9 @@ dist/
 coverage/
 .DS_Store
 *.log
+*.key
+*.pem
 .env*
 !.env.example
 .data/
+data/*.db*

@@ -18,12 +18,12 @@ import {
   type OpenRouterUsageSnapshot,
 } from '../openRouterService.ts';
 
-export const PREFERRED_PRIMARY_MODEL = 'prime-intellect/intellect-4:free';
+export const PREFERRED_PRIMARY_MODEL = 'nvidia/nemotron-3.5-super-vl:free';
 
 export const FAILOVER_SWITCH_NOTICE =
-  'Primary model temporarily unavailable. Switched to an alternative free model.';
+  'Automatic model switching is disabled. VISION uses only nvidia/nemotron-3.5-super-vl:free.';
 export const ALL_FREE_UNAVAILABLE_NOTICE =
-  'OpenRouter free models are currently rate-limited (shared 50 req/day cap on $0 accounts) or temporarily congested. Wait a moment, add a Groq/Gemini backup provider, or add $10 credit to unlock 1,000 free requests/day.';
+  'The central model (nvidia/nemotron-3.5-super-vl:free) is currently rate-limited or temporarily unavailable on OpenRouter. VISION will not silently switch to another LLM — please wait a moment and retry.';
 
 const DEFAULT_MAX_CONCURRENCY = 3;
 const DEFAULT_CACHE_TTL_MS = 60_000;
@@ -580,73 +580,29 @@ export class NeuralRequestManager {
       }
     };
 
-    for (const id of params.candidateModels) addCandidate(id);
-
-    // Dynamically expand with live catalog verified free models (never blind unverified names)
-    if (Array.isArray(params.catalog) && params.catalog.length > 0) {
-      const dynamicFree = params.catalog
-        .filter((m) => {
-          if (m.isAlias || m.supportsTextOutput === false) return false;
-          if (enforceFree && !m.isFree) return false;
-          if (params.requireVision && !m.supportsVision) return false;
-          if (params.requireTools && !m.supportsTools) return false;
-          if (/\b(lyria|whisper|tts|audio-only|embedding|embed|rerank|moderation)\b/i.test(m.id)) {
-            return false;
-          }
-          return true;
-        })
-        .sort((a, b) => {
-          const rank = (m: OpenRouterModelInfo) => {
-            if (m.id === PREFERRED_PRIMARY_MODEL) return 100;
-            if (/nemotron-3\.5-lightning/.test(m.id)) return 90;
-            if (/nemotron-3-ultra/.test(m.id)) return 85;
-            if (/glm-5\.3/.test(m.id)) return 80;
-            if (params.requireVision && /super-vl/.test(m.id)) return 95;
-            if (m.id === 'openrouter/free') return 40;
-            return (m.supportsTools ? 20 : 0) + (m.supportsReasoning ? 15 : 0);
-          };
-          return rank(b) - rank(a);
-        })
-        .slice(0, 10);
-
-      for (const m of dynamicFree) addCandidate(m.id);
-    }
-
-    if (!params.requireVision) {
-      addCandidate('openrouter/free');
-    }
-
-    const eligible: string[] = [];
+    // Single-model architecture: enforce nvidia/nemotron-3.5-super-vl:free with zero model switching.
     const skippedCooldown: string[] = [];
     const rejectedPaid: string[] = [];
-
-    for (const id of rawPool) {
-      const catEntry = params.catalog?.find((m) => m.id === id);
-      const isFree = isModelKnownFree(id, params.catalog);
-      if (enforceFree && !isFree) {
+    for (const id of params.candidateModels) {
+      if (id && id !== PREFERRED_PRIMARY_MODEL) {
         rejectedPaid.push(id);
-        this.paidRejections += 1;
-        continue;
       }
-      if (params.requireVision && catEntry && !catEntry.supportsVision) {
-        continue;
-      }
-      if (params.requireTools && catEntry && !catEntry.supportsTools) {
-        continue;
-      }
-
-      const stat = this.modelStats.get(id);
-      if (stat) {
-        this.refreshStatStatus(stat, now);
-        if (stat.cooldownUntilMs && stat.cooldownUntilMs > now) {
-          skippedCooldown.push(id);
-          continue;
-        }
-      }
-      eligible.push(id);
     }
-
-    return { eligible, skippedCooldown, rejectedPaid };
+    const stat = this.modelStats.get(PREFERRED_PRIMARY_MODEL);
+    if (stat) {
+      this.refreshStatStatus(stat, now);
+      if (stat.cooldownUntilMs && stat.cooldownUntilMs > now) {
+        skippedCooldown.push(PREFERRED_PRIMARY_MODEL);
+      }
+    }
+    void enforceFree;
+    void rawPool;
+    void addCandidate;
+    return {
+      eligible: skippedCooldown.length > 0 ? [] : [PREFERRED_PRIMARY_MODEL],
+      skippedCooldown,
+      rejectedPaid,
+    };
   }
 
   private async acquireSlot(signal?: AbortSignal): Promise<void> {

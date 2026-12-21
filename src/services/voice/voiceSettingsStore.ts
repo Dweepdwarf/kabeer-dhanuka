@@ -19,6 +19,18 @@ import type { TtsEngineId } from './ttsGateway.ts';
 
 export type VoicePhase2Language = 'auto' | 'en-GB' | 'en-IN' | 'hi-IN' | 'ur-PK' | 'as-IN' | 'en' | 'hi' | 'ur' | 'as';
 
+export type ConversationModeId = 'push-to-talk' | 'wake-word' | 'continuous';
+export type PersonalityResponseStyle = 'balanced' | 'analytical' | 'friendly' | 'direct' | 'creative';
+
+export interface VisionPersonalitySettings {
+  warmth: number;
+  formality: number;
+  humor: number;
+  conciseness: number;
+  emotionalExpression: number;
+  responseStyle: PersonalityResponseStyle;
+}
+
 export interface PersistentVoiceSettings {
   primaryTts: TtsEngineId;
   elevenLabsVoiceId: string;
@@ -27,6 +39,14 @@ export interface PersistentVoiceSettings {
   stability: number;
   similarityBoost: number;
   styleExaggeration: number;
+  speakerBoost: boolean;
+  speakingSpeed: number;
+  responseDelayMs: number;
+  hinglishSwitching: boolean;
+  conversationMode: ConversationModeId;
+  favoriteVoiceIds: string[];
+  recentVoiceIds: string[];
+  personality: VisionPersonalitySettings;
   sttEngine: 'local-whisper' | 'browser';
   useCuda: boolean;
   whisperModel: 'tiny' | 'base' | 'small' | 'medium';
@@ -46,7 +66,7 @@ export interface PersistentVoiceSettings {
 const ALLOWED_LANGS = new Set<VoicePhase2Language>([
   'auto', 'en-GB', 'en-IN', 'hi-IN', 'ur-PK', 'as-IN', 'en', 'hi', 'ur', 'as',
 ]);
-const ALLOWED_TTS = new Set<TtsEngineId>(['elevenlabs', 'kokoro', 'piper', 'browser']);
+const ALLOWED_TTS = new Set<TtsEngineId>(['elevenlabs']);
 const ALLOWED_WHISPER_MODELS = new Set(['tiny', 'base', 'small', 'medium']);
 
 let schemaReady = false;
@@ -83,6 +103,21 @@ export function getDefaultVoiceSettings(): PersistentVoiceSettings {
     stability: 0.56,
     similarityBoost: 0.78,
     styleExaggeration: 0.12,
+    speakerBoost: true,
+    speakingSpeed: 1.0,
+    responseDelayMs: 0,
+    hinglishSwitching: true,
+    conversationMode: 'wake-word',
+    favoriteVoiceIds: [],
+    recentVoiceIds: [],
+    personality: {
+      warmth: 0.65,
+      formality: 0.5,
+      humor: 0.25,
+      conciseness: 0.65,
+      emotionalExpression: 0.55,
+      responseStyle: 'balanced',
+    },
     sttEngine: 'local-whisper',
     useCuda: true,
     whisperModel: 'base',
@@ -108,9 +143,7 @@ function clamp(v: unknown, lo: number, hi: number, fallback: number): number {
 
 function normalizeSettings(raw: Partial<PersistentVoiceSettings>): PersistentVoiceSettings {
   const base = getDefaultVoiceSettings();
-  const primaryTts = ALLOWED_TTS.has(raw.primaryTts as TtsEngineId)
-    ? (raw.primaryTts as TtsEngineId)
-    : base.primaryTts;
+  const primaryTts: TtsEngineId = 'elevenlabs';
   const language = ALLOWED_LANGS.has(raw.language as VoicePhase2Language)
     ? (raw.language as VoicePhase2Language)
     : base.language;
@@ -125,6 +158,26 @@ function normalizeSettings(raw: Partial<PersistentVoiceSettings>): PersistentVoi
         .slice(0, 8)
     : base.wakeWordPhrases;
 
+  const allowedConv = new Set<ConversationModeId>(['push-to-talk', 'wake-word', 'continuous']);
+  const allowedStyle = new Set<PersonalityResponseStyle>([
+    'balanced',
+    'analytical',
+    'friendly',
+    'direct',
+    'creative',
+  ]);
+  const rawP = (raw.personality && typeof raw.personality === 'object' ? raw.personality : {}) as Partial<VisionPersonalitySettings>;
+  const sanitizeVoiceIdList = (list: unknown): string[] =>
+    Array.isArray(list)
+      ? Array.from(
+          new Set(
+            list
+              .map((id) => String(id ?? '').trim())
+              .filter((id) => /^[a-zA-Z0-9_-]{4,64}$/.test(id)),
+          ),
+        ).slice(0, 50)
+      : [];
+
   return {
     primaryTts,
     elevenLabsVoiceId: sanitizeElevenLabsVoiceId(raw.elevenLabsVoiceId ?? base.elevenLabsVoiceId),
@@ -136,9 +189,35 @@ function normalizeSettings(raw: Partial<PersistentVoiceSettings>): PersistentVoi
       raw.elevenLabsMultilingualModel,
       base.elevenLabsMultilingualModel,
     ),
-    stability: Number(clamp(raw.stability, 0.1, 1.0, base.stability).toFixed(2)),
-    similarityBoost: Number(clamp(raw.similarityBoost, 0.1, 1.0, base.similarityBoost).toFixed(2)),
+    stability: Number(clamp(raw.stability, 0.0, 1.0, base.stability).toFixed(2)),
+    similarityBoost: Number(clamp(raw.similarityBoost, 0.0, 1.0, base.similarityBoost).toFixed(2)),
     styleExaggeration: Number(clamp(raw.styleExaggeration, 0.0, 1.0, base.styleExaggeration).toFixed(2)),
+    speakerBoost: typeof raw.speakerBoost === 'boolean' ? raw.speakerBoost : base.speakerBoost,
+    speakingSpeed: Number(clamp(raw.speakingSpeed, 0.7, 1.2, base.speakingSpeed).toFixed(2)),
+    responseDelayMs: Math.round(clamp(raw.responseDelayMs, 0, 1500, base.responseDelayMs)),
+    hinglishSwitching:
+      typeof raw.hinglishSwitching === 'boolean' ? raw.hinglishSwitching : base.hinglishSwitching,
+    conversationMode: allowedConv.has(raw.conversationMode as ConversationModeId)
+      ? (raw.conversationMode as ConversationModeId)
+      : base.conversationMode,
+    favoriteVoiceIds: raw.favoriteVoiceIds !== undefined
+      ? sanitizeVoiceIdList(raw.favoriteVoiceIds)
+      : base.favoriteVoiceIds,
+    recentVoiceIds: raw.recentVoiceIds !== undefined
+      ? sanitizeVoiceIdList(raw.recentVoiceIds).slice(0, 16)
+      : base.recentVoiceIds,
+    personality: {
+      warmth: Number(clamp(rawP.warmth, 0, 1, base.personality.warmth).toFixed(2)),
+      formality: Number(clamp(rawP.formality, 0, 1, base.personality.formality).toFixed(2)),
+      humor: Number(clamp(rawP.humor, 0, 1, base.personality.humor).toFixed(2)),
+      conciseness: Number(clamp(rawP.conciseness, 0, 1, base.personality.conciseness).toFixed(2)),
+      emotionalExpression: Number(
+        clamp(rawP.emotionalExpression, 0, 1, base.personality.emotionalExpression).toFixed(2),
+      ),
+      responseStyle: allowedStyle.has(rawP.responseStyle as PersonalityResponseStyle)
+        ? (rawP.responseStyle as PersonalityResponseStyle)
+        : base.personality.responseStyle,
+    },
     sttEngine: raw.sttEngine === 'browser' ? 'browser' : 'local-whisper',
     useCuda: typeof raw.useCuda === 'boolean' ? raw.useCuda : base.useCuda,
     whisperModel,

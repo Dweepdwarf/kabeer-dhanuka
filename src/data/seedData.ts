@@ -266,15 +266,15 @@ export const INITIAL_AGENTS: AgentProfile[] = [
 export const INITIAL_CONVERSATIONS: ConversationThread[] = [
   {
     id: 'thread-welcome',
-    title: 'JARVIS Command Centre',
+    title: 'VISION Conversation',
     updatedAt: 'Today',
-    preview: 'OpenRouter orchestration, live tools, projects, and cloud memory ready.',
+    preview: 'Ready to chat, brainstorm, code, or customize your workspace.',
     messages: [
       {
         id: 'msg-w1',
         role: 'assistant',
         content:
-          'Online and standing by. You can ask for the time, set a timer or reminder, customise my sphere palette, launch a tool, resume a project, or speak normally through OpenRouter.',
+          "Hey — I'm VISION, ready when you are. Ask anything, think through a problem, write code, or talk hands-free; every chat saves automatically in this drawer so you can pick up anytime.",
         timestamp: 'Now',
         emotion: 'neutral',
         state: 'idle',

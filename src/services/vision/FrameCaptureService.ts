@@ -7,6 +7,8 @@ export class FrameCaptureService {
   private workCtx: CanvasRenderingContext2D | null = null;
   private snapCanvas: HTMLCanvasElement | null = null;
   private snapCtx: CanvasRenderingContext2D | null = null;
+  private mpCanvas: HTMLCanvasElement | null = null;
+  private mpCtx: CanvasRenderingContext2D | null = null;
   private lastSampleGrid: Float32Array | null = null;
 
   private ensureCanvas(
@@ -51,6 +53,38 @@ export class FrameCaptureService {
     ctx.restore();
 
     return ctx.getImageData(0, 0, width, height);
+  }
+
+  /**
+   * Draws the current decoded video frame onto an offscreen canvas with guaranteed
+   * non-zero dimensions so MediaPipe calculators never receive a 0x0 ROI texture.
+   */
+  captureFrameCanvas(
+    video: HTMLVideoElement,
+    maxWidth = 640,
+  ): { canvas: HTMLCanvasElement; width: number; height: number } | null {
+    if (
+      !video ||
+      !video.isConnected ||
+      video.readyState < 2 ||
+      video.paused ||
+      video.ended ||
+      !Number.isFinite(video.videoWidth) ||
+      !Number.isFinite(video.videoHeight) ||
+      video.videoWidth < 2 ||
+      video.videoHeight < 2
+    ) {
+      return null;
+    }
+    const scale = Math.min(1, maxWidth / video.videoWidth);
+    const width = Math.max(2, Math.round(video.videoWidth * scale));
+    const height = Math.max(2, Math.round(video.videoHeight * scale));
+    const { canvas, ctx } = this.ensureCanvas(this.mpCanvas, this.mpCtx, width, height);
+    this.mpCanvas = canvas;
+    this.mpCtx = ctx;
+
+    ctx.drawImage(video, 0, 0, width, height);
+    return { canvas, width, height };
   }
 
   /**
@@ -148,6 +182,8 @@ export class FrameCaptureService {
     this.workCtx = null;
     this.snapCanvas = null;
     this.snapCtx = null;
+    this.mpCanvas = null;
+    this.mpCtx = null;
     this.lastSampleGrid = null;
   }
 }

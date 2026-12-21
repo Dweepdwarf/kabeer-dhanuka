@@ -41,6 +41,7 @@ import {
   markVoiceTtsRequest,
 } from './voiceLatencyTracker';
 import { BargeInController, SentenceChunker } from './voice/voiceTurnEngine';
+import { createStreamingReplyFilter, sanitizeForSpeech } from './responseSanitizer';
 
 interface SpeechRecognitionAlternativeLike {
   transcript: string;
@@ -984,7 +985,7 @@ export class HybridTtsStreamPlayer {
         headers: { 'Content-Type': 'application/json', ...authHeaders },
         body: JSON.stringify({
           text: clean.slice(0, 2400),
-          preferredEngine: options.preferredEngine ?? 'elevenlabs',
+          preferredEngine: 'elevenlabs',
           elevenLabsVoiceId: options.elevenLabsVoiceId,
           profileId: options.profileId,
           style: options.style,
@@ -1028,14 +1029,19 @@ export class HybridTtsStreamPlayer {
         outputFormat: response.headers.get('X-Vision-Output-Format') ?? undefined,
       };
 
-      // Server signalled final fallback to Browser SpeechSynthesis
+      // Server signalled error or unexpected non-audio payload (no browser TTS fallback)
       if (contentType.includes('application/json')) {
-        return { ok: true, fallbackBrowser: true, meta };
+        const payload = (await response.json().catch(() => ({}))) as { error?: string };
+        return {
+          ok: false,
+          error: payload.error || 'ElevenLabs streaming TTS is unavailable.',
+          meta,
+        };
       }
 
       const ctx = this.ensureContext();
       if (!ctx || !this.gainNode || !this.analyser) {
-        return { ok: true, fallbackBrowser: true, meta };
+        return { ok: false, error: 'Web Audio API unavailable in this browser.', meta };
       }
       if (ctx.state === 'suspended') {
         await ctx.resume().catch(() => {});
@@ -1228,6 +1234,7 @@ export class VoiceOrchestrator {
   private streamingSpeechLang = 'en-GB';
   private streamingSpeechEmotion: EmotionKey = 'neutral';
   private streamGen = 0;
+  private speechReplyFilter = createStreamingReplyFilter();
 
   get isRunning(): boolean {
     return this.active;
@@ -1689,59 +1696,42 @@ export class VoiceOrchestrator {
       return 'skipped';
     }
 
-    const useStreamGateway = Boolean(config) && config!.voiceOutputProvider !== 'browser';
-    if (useStreamGateway && config) {
-      const preferredEngine =
-        config.voiceOutputProvider === 'native' || config.voiceOutputProvider === 'kokoro'
-          ? 'kokoro'
-          : config.voiceOutputProvider === 'python-piper'
-            ? 'piper'
-            : 'elevenlabs';
-      markVoiceTtsRequest('native');
-      const result = await this.streamPlayer.speak(text, {
-        preferredEngine,
-        profileId: config.nativeVoiceProfileId,
-        style: config.defaultSpeakingStyle,
-        emotion: config.emotionalVoiceDelivery ? options.emotion : 'neutral',
-        emotionalDeliveryEnabled: config.emotionalVoiceDelivery,
-        language: config.preferredLanguage,
-        hinglishSwitching: config.hinglishSwitching !== false,
-        speed: config.speechPace,
-        expressiveness: config.voiceExpressiveness,
-        intensity: config.voiceIntensity,
-        volume: options.volume,
-        onAmplitude: options.onAmplitude,
-      });
-      if (result.ok && result.fallbackBrowser) {
-        // Server fallback chain reached Browser TTS cleanly
-      } else if (result.ok) {
-        return 'native';
-      } else if (!this.active) {
-        return 'native';
-      } else {
-        // Graceful client fallback to Browser TTS rather than dropping speech silently
-        this.callbacks?.onError(
-          result.error ??
-            'Streaming TTS unavailable; using Browser TTS fallback.',
-          'TTS_FALLBACK_BROWSER',
-        );
-      }
+    if (!config) {
+      return 'skipped';
     }
 
-    if (!this.active) return 'browser';
-    markVoiceTtsRequest('browser');
-    markVoiceTtsChunkReady();
-    markVoiceAudioDecoded();
-    await this.tts.speak(text, {
-      rate: options.rate,
-      pitch: options.pitch,
+    const cleanSpeakText = sanitizeForSpeech(text);
+    if (!cleanSpeakText) {
+      return 'skipped';
+    }
+    markVoiceTtsRequest('native');
+    const result = await this.streamPlayer.speak(cleanSpeakText, {
+      preferredEngine: 'elevenlabs',
+      profileId: config.nativeVoiceProfileId,
+      style: config.defaultSpeakingStyle,
+      emotion: config.emotionalVoiceDelivery ? options.emotion : 'neutral',
+      emotionalDeliveryEnabled: config.emotionalVoiceDelivery,
+      language: config.preferredLanguage,
+      hinglishSwitching: config.hinglishSwitching !== false,
+      speed: config.speechPace,
+      expressiveness: config.voiceExpressiveness,
+      intensity: config.voiceIntensity,
       volume: options.volume,
-      lang: options.lang,
-      voiceUri: config?.selectedVoiceUri || undefined,
-      onStart: () => markVoicePlaybackStart(),
       onAmplitude: options.onAmplitude,
     });
-    return 'browser';
+
+    if (result.ok) {
+      return 'native';
+    }
+    if (!this.active || result.error === 'Cancelled.') {
+      return 'skipped';
+    }
+    // Strict ElevenLabs-only policy: report the error explicitly and never fall back to browser TTS
+    this.callbacks?.onError(
+      result.error ?? 'ElevenLabs voice generation is unavailable. Check Settings → Security & Connections → API Keys and retry.',
+      'ELEVENLABS_UNAVAILABLE',
+    );
+    return 'skipped';
   }
 
   /**
@@ -1752,12 +1742,17 @@ export class VoiceOrchestrator {
     if (!this.active || !this.config?.autoResponsePlayback) return;
     if (lang) this.streamingSpeechLang = lang;
     if (emotion) this.streamingSpeechEmotion = emotion;
-    const readySentences = this.chunker.push(delta);
-    this.speechBuffer += delta;
+    const cleanDelta = this.speechReplyFilter.push(delta);
+    if (!cleanDelta) return;
+    const readySentences = this.chunker.push(cleanDelta);
+    this.speechBuffer += cleanDelta;
     if (readySentences.length > 0) {
       for (const s of readySentences) {
-        this.speechQueue.push(s);
-        this.bargeIn.enqueueSentence(s);
+        const speakable = sanitizeForSpeech(s);
+        if (speakable) {
+          this.speechQueue.push(speakable);
+          this.bargeIn.enqueueSentence(speakable);
+        }
       }
       this.speechBuffer = '';
       void this.drainSpeechQueue();
@@ -1768,6 +1763,7 @@ export class VoiceOrchestrator {
     this.streamGen++;
     this.speechBuffer = '';
     this.speechQueue = [];
+    this.speechReplyFilter = createStreamingReplyFilter();
     this.chunker.flush();
     this.bargeIn.triggerBargeIn();
     this.speechQueueDraining = false;
@@ -1783,16 +1779,9 @@ export class VoiceOrchestrator {
       this.nativePlayer.cancel();
       this.tts.cancel();
     });
-    const usingStream = this.config.voiceOutputProvider !== 'browser';
     this.setStatus(
       'speaking',
-      usingStream
-        ? this.elevenLabsReady
-          ? 'Speaking… (ElevenLabs Stream)'
-          : this.nativeTtsReady
-            ? 'Speaking… (Local Fallback)'
-            : 'Speaking… (Browser Fallback)'
-        : 'Speaking… (Browser voice)',
+      this.elevenLabsReady ? 'Speaking… (ElevenLabs)' : 'Voice unavailable (ElevenLabs key required)',
     );
 
     try {

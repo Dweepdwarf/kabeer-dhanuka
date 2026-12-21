@@ -178,6 +178,8 @@ class VisionOrchestratorImpl {
   private gesturePulse = 0;
   private lastGestureName: GestureEvent['gesture'] = 'None';
   private lastMemorySaveMs = 0;
+  private lastCapturedFrame: { dataUrl: string; capturedAtMs: number; width: number; height: number } | null = null;
+  private lastValidContextAtMs: number | null = null;
 
   private listeners = new Set<StateListener>();
   private gestureListeners = new Set<GestureCallback>();
@@ -513,6 +515,37 @@ class VisionOrchestratorImpl {
     }
   }
 
+  private countRaisedFingers(landmarks: Array<{ x: number; y: number; z?: number }>): number | null {
+    if (!Array.isArray(landmarks) || landmarks.length < 21) return null;
+    const dist = (a: { x: number; y: number }, b: { x: number; y: number }) =>
+      Math.hypot(a.x - b.x, a.y - b.y);
+    const wrist = landmarks[0];
+    let count = 0;
+    const fingerSpecs: Array<[number, number, number]> = [
+      [8, 6, 5],   // index
+      [12, 10, 9], // middle
+      [16, 14, 13],// ring
+      [20, 18, 17],// pinky
+    ];
+    for (const [tip, pip, mcp] of fingerSpecs) {
+      if (dist(landmarks[tip], wrist) > dist(landmarks[pip], wrist) * 1.07 &&
+          dist(landmarks[tip], wrist) > dist(landmarks[mcp], wrist) * 1.18) {
+        count++;
+      }
+    }
+    const palmCenter = {
+      x: (landmarks[0].x + landmarks[5].x + landmarks[17].x) / 3,
+      y: (landmarks[0].y + landmarks[5].y + landmarks[17].y) / 3,
+    };
+    if (
+      dist(landmarks[4], palmCenter) > dist(landmarks[2], palmCenter) * 1.25 &&
+      dist(landmarks[4], landmarks[5]) > dist(landmarks[3], landmarks[5]) * 1.08
+    ) {
+      count++;
+    }
+    return count;
+  }
+
   getLocalVisionContext(): string {
     const parts: string[] = [];
     if (this.snapshot.scene) {
@@ -528,9 +561,39 @@ class VisionOrchestratorImpl {
     }
     if (this.snapshot.hands.length > 0) {
       const h = this.snapshot.hands
-        .map((hand) => `${hand.handedness} hand: ${hand.gesture}`)
+        .map((hand) => {
+          const fingers = this.countRaisedFingers(hand.landmarks);
+          const fingerText = fingers !== null ? `, ~${fingers} finger${fingers === 1 ? '' : 's'} raised` : '';
+          return `${hand.handedness} hand: ${hand.gesture}${fingerText}`;
+        })
         .join('; ');
       parts.push(`Hands: ${h}`);
+    }
+    if (this.snapshot.faces.length > 0) {
+      const f = this.snapshot.faces
+        .slice(0, 3)
+        .map((face) => {
+          const expr = face.topExpression
+            ? `, tentative expression: ${face.topExpression.label.toLowerCase()} (${Math.round(face.topExpression.score * 100)}%)`
+            : '';
+          return `${face.headDirection}${expr}`;
+        })
+        .join('; ');
+      parts.push(`Faces (${this.snapshot.faces.length}): ${f}`);
+    }
+    if (this.snapshot.poses.length > 0) {
+      const p = this.snapshot.poses
+        .slice(0, 2)
+        .map((pose) => `${pose.activityEstimate} (${pose.bodyOrientation}, ${pose.activityConfidence} conf.)`)
+        .join('; ');
+      parts.push(`Pose: ${p}`);
+    }
+    if (this.snapshot.colorShape?.dominantColors?.length) {
+      const cols = this.snapshot.colorShape.dominantColors
+        .slice(0, 3)
+        .map((c) => `${c.name.toLowerCase()} (${Math.round(c.percentage)}%)`)
+        .join(', ');
+      parts.push(`Dominant colors: ${cols}`);
     }
     if (this.ocrResult?.text) {
       parts.push(`Latest OCR text snippet: "${this.ocrResult.text.slice(0, 260)}"`);
@@ -540,6 +603,90 @@ class VisionOrchestratorImpl {
       parts.push(`Recent visual timeline:\n${mem}`);
     }
     return parts.join('\n');
+  }
+
+  hasRecentVisualContext(maxAgeMs = 180_000): boolean {
+    if (this.cameraManager.getStatus() === 'active') return true;
+    if (this.lastValidContextAtMs !== null && Date.now() - this.lastValidContextAtMs <= maxAgeMs) {
+      return true;
+    }
+    const entries = visualMemoryService.getEntries();
+    if (entries.length === 0) return false;
+    const latestMs = Date.parse(entries[0].timestampIso);
+    return Number.isFinite(latestMs) && Date.now() - latestMs <= maxAgeMs;
+  }
+
+  captureVisionContextForChat(options?: {
+    maxWidth?: number;
+    quality?: number;
+    skipIfFreshMs?: number;
+  }): {
+    cameraState: 'active' | 'inactive' | 'paused' | 'error';
+    hasActiveStream: boolean;
+    activeDetectors: string[];
+    localContext: string;
+    visualContextAgeMs: number | null;
+    imageDataUrl: string | null;
+    reusedFrame: boolean;
+  } {
+    const rawStatus = this.cameraManager.getStatus();
+    const cameraState: 'active' | 'inactive' | 'paused' | 'error' =
+      rawStatus === 'active'
+        ? 'active'
+        : rawStatus === 'paused'
+          ? 'paused'
+          : rawStatus === 'error'
+            ? 'error'
+            : 'inactive';
+    const hasActiveStream = cameraState === 'active' && Boolean(this.cameraManager.getPrimaryStream());
+    const activeDetectors = hasActiveStream
+      ? ALL_MODULES.filter((k) => this.settings.modules[k])
+      : [];
+    const localContext = this.getLocalVisionContext();
+    if (localContext) {
+      this.lastValidContextAtMs = Date.now();
+    }
+
+    let imageDataUrl: string | null = null;
+    let reusedFrame = false;
+    const skipFreshMs = options?.skipIfFreshMs ?? 1500;
+    const now = Date.now();
+
+    if (hasActiveStream && this.attachedVideo && this.isVideoFrameReady(this.attachedVideo)) {
+      if (this.lastCapturedFrame && now - this.lastCapturedFrame.capturedAtMs <= skipFreshMs) {
+        imageDataUrl = this.lastCapturedFrame.dataUrl;
+        reusedFrame = true;
+      } else {
+        const snap = this.frameCapture.exportSnapshotDataUrl(this.attachedVideo, {
+          maxWidth: options?.maxWidth ?? 640,
+          quality: options?.quality ?? 0.72,
+          mirror: false,
+        });
+        if (snap?.dataUrl) {
+          imageDataUrl = snap.dataUrl;
+          this.lastCapturedFrame = {
+            dataUrl: snap.dataUrl,
+            capturedAtMs: now,
+            width: snap.width,
+            height: snap.height,
+          };
+          this.lastValidContextAtMs = now;
+        }
+      }
+    }
+
+    const visualContextAgeMs =
+      this.lastValidContextAtMs !== null ? Math.max(0, now - this.lastValidContextAtMs) : null;
+
+    return {
+      cameraState,
+      hasActiveStream,
+      activeDetectors,
+      localContext,
+      visualContextAgeMs,
+      imageDataUrl,
+      reusedFrame,
+    };
   }
 
   answerLocalQuestion(question: string): string | null {
@@ -639,8 +786,7 @@ class VisionOrchestratorImpl {
       }
 
       if (
-        this.attachedVideo &&
-        this.attachedVideo.readyState >= 2 &&
+        this.isVideoFrameReady(this.attachedVideo) &&
         now - this.lastProcessTimeMs >= targetIntervalMs
       ) {
         this.lastProcessTimeMs = now;
@@ -672,13 +818,29 @@ class VisionOrchestratorImpl {
     this.recentChanges = [...newEvents, ...this.recentChanges].slice(0, 14);
   }
 
+  private isVideoFrameReady(video: HTMLVideoElement | null): video is HTMLVideoElement {
+    return Boolean(
+      this.loopRunning &&
+        this.cameraManager.getStatus() === 'active' &&
+        video &&
+        this.attachedVideo === video &&
+        video.isConnected &&
+        video.readyState >= 2 &&
+        !video.paused &&
+        !video.ended &&
+        Number.isFinite(video.videoWidth) &&
+        Number.isFinite(video.videoHeight) &&
+        video.videoWidth >= 2 &&
+        video.videoHeight >= 2,
+    );
+  }
+
   private async processFrame(video: HTMLVideoElement, nowMs: number): Promise<void> {
+    if (!this.isVideoFrameReady(video)) return;
+
     const startMs = performance.now();
     const modules = this.settings.modules;
     const mirror = this.settings.camera.mirror;
-    const ts = Math.max(this.lastMediaPipeTs + 1, Math.floor(nowMs));
-    this.lastMediaPipeTs = ts;
-    this.frameCounter++;
 
     const sampleWidth =
       this.settings.processingQuality === 'eco'
@@ -687,6 +849,20 @@ class VisionOrchestratorImpl {
           ? 400
           : 320;
     const imgData = this.frameCapture.captureImageData(video, sampleWidth, mirror);
+    if (!imgData || imgData.width < 2 || imgData.height < 2) return;
+
+    const mpMaxWidth =
+      this.settings.processingQuality === 'eco'
+        ? 384
+        : this.settings.processingQuality === 'high'
+          ? 640
+          : 480;
+    const mpFrame = this.frameCapture.captureFrameCanvas(video, mpMaxWidth);
+    if (!mpFrame || mpFrame.width < 2 || mpFrame.height < 2) return;
+
+    const ts = Math.max(this.lastMediaPipeTs + 1, Math.floor(nowMs));
+    this.lastMediaPipeTs = ts;
+    this.frameCounter++;
 
     let objects = this.snapshot.objects;
     let disappearedObjects = this.snapshot.disappearedObjects;
@@ -722,9 +898,10 @@ class VisionOrchestratorImpl {
         const detector = await mediaPipeLoader.getObjectDetector(this.settings.confidenceThreshold);
         this.loadingModules.delete('objectDetection');
         delete this.moduleErrors.objectDetection;
-        const result = detector.detectForVideo(video, ts);
-        const vw = Math.max(1, video.videoWidth);
-        const vh = Math.max(1, video.videoHeight);
+        if (!this.isVideoFrameReady(video)) return;
+        const result = detector.detectForVideo(mpFrame.canvas, ts);
+        const vw = Math.max(1, mpFrame.width);
+        const vh = Math.max(1, mpFrame.height);
 
         const raw: DetectedObject[] = (result.detections ?? []).map((det, idx) => {
           const cat = det.categories?.[0];
@@ -768,7 +945,8 @@ class VisionOrchestratorImpl {
         const landmarker = await mediaPipeLoader.getHandLandmarker();
         this.loadingModules.delete('handTracking');
         delete this.moduleErrors.handTracking;
-        const result = landmarker.detectForVideo(video, ts);
+        if (!this.isVideoFrameReady(video)) return;
+        const result = landmarker.detectForVideo(mpFrame.canvas, ts);
         const rawHands = (result.landmarks ?? []).map((landmarks, idx) => {
           const cat = result.handednesses?.[idx]?.[0];
           const rawLabel = cat?.categoryName === 'Left' || cat?.categoryName === 'Right'
@@ -835,7 +1013,8 @@ class VisionOrchestratorImpl {
         const faceModel = await mediaPipeLoader.getFaceLandmarker();
         this.loadingModules.delete('faceDetection');
         delete this.moduleErrors.faceDetection;
-        const result = faceModel.detectForVideo(video, ts);
+        if (!this.isVideoFrameReady(video)) return;
+        const result = faceModel.detectForVideo(mpFrame.canvas, ts);
         faces = this.faceService.process(result, modules.facialExpression);
         if (mirror) {
           faces = faces.map((f) => ({
@@ -858,7 +1037,8 @@ class VisionOrchestratorImpl {
         const poseModel = await mediaPipeLoader.getPoseLandmarker();
         this.loadingModules.delete('poseTracking');
         delete this.moduleErrors.poseTracking;
-        const result = poseModel.detectForVideo(video, ts);
+        if (!this.isVideoFrameReady(video)) return;
+        const result = poseModel.detectForVideo(mpFrame.canvas, ts);
         poses = this.poseService.process(result);
         if (mirror) {
           poses = poses.map((p) => ({

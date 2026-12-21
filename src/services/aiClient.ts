@@ -1190,9 +1190,14 @@ export interface ElevenLabsVoiceOption {
   voiceId: string;
   name: string;
   category: string;
+  description?: string | null;
+  useCase?: string | null;
+  age?: string | null;
+  descriptive?: string | null;
   accent: string | null;
   gender: string | null;
   language: string | null;
+  verifiedLanguages?: string[];
   previewUrl: string | null;
 }
 
@@ -1308,6 +1313,61 @@ export async function fetchElevenLabsVoices(): Promise<{
     );
   }
   return payload as { ok: boolean; voices: ElevenLabsVoiceOption[]; latencyMs: number };
+}
+
+export async function previewElevenLabsVoice(params: {
+  voiceId: string;
+  text: string;
+  language?: string;
+  speed?: number;
+  stability?: number;
+  similarityBoost?: number;
+  styleExaggeration?: number;
+  speakerBoost?: boolean;
+  regenerate?: boolean;
+  signal?: AbortSignal;
+}): Promise<{
+  blob: Blob;
+  cached: boolean;
+  modelId: string;
+  ttfbMs: number;
+  voiceId: string;
+  detectedLang: string;
+}> {
+  const headers = await getOptionalHeaders();
+  const res = await fetch('/api/voice/elevenlabs/preview', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...headers },
+    body: JSON.stringify({
+      voiceId: params.voiceId,
+      text: params.text,
+      language: params.language ?? 'auto',
+      speed: params.speed,
+      stability: params.stability,
+      similarityBoost: params.similarityBoost,
+      styleExaggeration: params.styleExaggeration,
+      speakerBoost: params.speakerBoost,
+      regenerate: params.regenerate === true,
+    }),
+    signal: params.signal,
+  });
+  if (!res.ok) {
+    const errJson = (await res.json().catch(() => ({}))) as { error?: string; code?: string };
+    throw new AiApiError(
+      errJson.error || `ElevenLabs preview failed (HTTP ${res.status}).`,
+      errJson.code || 'ELEVENLABS_UNAVAILABLE',
+      res.status,
+    );
+  }
+  const blob = await res.blob();
+  return {
+    blob,
+    cached: res.headers.get('X-Vision-Preview-Cache') === 'hit',
+    modelId: res.headers.get('X-Vision-Model') ?? '',
+    ttfbMs: Number(res.headers.get('X-Vision-TTFB-Ms') ?? '0'),
+    voiceId: res.headers.get('X-Vision-Voice') ?? params.voiceId,
+    detectedLang: res.headers.get('X-Vision-Lang') ?? 'auto',
+  };
 }
 
 export async function fetchLocalAudioEngineStatus(): Promise<LocalAudioEngineStatusDto | null> {

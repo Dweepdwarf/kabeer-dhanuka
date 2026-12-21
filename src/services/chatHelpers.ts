@@ -1,4 +1,5 @@
 import type { EmotionKey } from '../types/jarvis.ts';
+import { extractCleanAssistantReply } from './responseSanitizer.ts';
 
 export const ALLOWED_EMOTIONS: readonly EmotionKey[] = [
   'neutral',
@@ -166,12 +167,8 @@ export interface ParsedModelOutput {
 }
 
 export function parseStructuredModelOutput(rawText: string | undefined): ParsedModelOutput {
-  const stripped = (rawText ?? '')
-    .replace(/<think>[\s\S]*?<\/think>/gi, '')
-    .replace(/<think>[\s\S]*$/gi, '')
-    .trim();
-  const trimmed = stripped;
-  if (!trimmed) {
+  const extracted = extractCleanAssistantReply(rawText);
+  if (!extracted.reply) {
     return {
       text: '',
       suggestedEmotion: 'neutral',
@@ -181,71 +178,39 @@ export function parseStructuredModelOutput(rawText: string | undefined): ParsedM
     };
   }
 
-  // Handle fenced JSON blocks just in case the model wraps JSON in markdown
-  const unfenced = trimmed
-    .replace(/^```(?:json)?\s*/i, '')
-    .replace(/\s*```$/i, '')
-    .trim();
-
-  if (unfenced.startsWith('{') && unfenced.endsWith('}')) {
-    try {
-      const parsed = JSON.parse(unfenced) as Record<string, unknown>;
-      const replyText =
-        typeof parsed.reply === 'string' && parsed.reply.trim()
-          ? parsed.reply.trim()
-          : typeof parsed.text === 'string' && parsed.text.trim()
-            ? parsed.text.trim()
-            : '';
-
-      if (replyText) {
-        const jarvisEmotion = normalizeEmotion(
-          parsed.jarvisEmotion ?? parsed.emotion ?? parsed.suggestedEmotion,
-          'neutral',
-        );
-        const userEmotion = normalizeEmotion(
-          parsed.userEmotion ?? parsed.emotion ?? jarvisEmotion,
-          'neutral',
-        );
-
-        const rawSecondary = Array.isArray(parsed.secondaryEmotions)
-          ? parsed.secondaryEmotions
-          : [];
-        const userSecondaryEmotions = Array.from(
-          new Set(
-            rawSecondary
-              .map((item) => normalizeEmotion(item, 'neutral'))
-              .filter((emo) => emo !== userEmotion && emo !== 'neutral'),
-          ),
-        ).slice(0, 3);
-
-        const rawConfidence =
-          typeof parsed.confidence === 'number' && Number.isFinite(parsed.confidence)
-            ? Math.max(0, Math.min(1, parsed.confidence))
-            : parsed.jarvisEmotion !== undefined || parsed.userEmotion !== undefined
-              ? 0.65
-              : 0.7;
-
-        const reason =
-          typeof parsed.reason === 'string' && parsed.reason.trim()
-            ? parsed.reason.trim().slice(0, 240)
-            : undefined;
-
-        return {
-          text: replyText,
-          suggestedEmotion: jarvisEmotion,
-          userEmotion,
-          userSecondaryEmotions,
-          confidence: rawConfidence,
-          reason,
-        };
-      }
-    } catch {
-      // Fall back to returning plain text below
-    }
+  if (extracted.metadata) {
+    const jarvisEmotion = normalizeEmotion(
+      extracted.metadata.jarvisEmotion ?? extracted.metadata.userEmotion,
+      'neutral',
+    );
+    const userEmotion = normalizeEmotion(
+      extracted.metadata.userEmotion ?? jarvisEmotion,
+      'neutral',
+    );
+    const userSecondaryEmotions = Array.from(
+      new Set(
+        (extracted.metadata.secondaryEmotions ?? [])
+          .map((item) => normalizeEmotion(item, 'neutral'))
+          .filter((emo) => emo !== userEmotion && emo !== 'neutral'),
+      ),
+    ).slice(0, 3);
+    const confidence =
+      typeof extracted.metadata.confidence === 'number' &&
+      Number.isFinite(extracted.metadata.confidence)
+        ? Math.max(0, Math.min(1, extracted.metadata.confidence))
+        : 0.65;
+    return {
+      text: extracted.reply,
+      suggestedEmotion: jarvisEmotion,
+      userEmotion,
+      userSecondaryEmotions,
+      confidence,
+      reason: extracted.metadata.reason,
+    };
   }
 
   return {
-    text: trimmed,
+    text: extracted.reply,
     suggestedEmotion: 'neutral',
     userEmotion: 'neutral',
     userSecondaryEmotions: [],

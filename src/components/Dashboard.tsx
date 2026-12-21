@@ -1,10 +1,20 @@
 import React, { useState } from 'react';
+import { MessageSquare } from 'lucide-react';
 import { getSphereStateProfile } from '../controllers/SphereStateController';
 import type { MicPrivacyInfo } from '../services/voiceEngine';
-import type { EmotionKey, JarvisSettings, SphereState, VoiceTransportMode } from '../types/jarvis';
+import type {
+  ConversationThread,
+  EmotionKey,
+  JarvisSettings,
+  PendingSensitiveMemory,
+  SphereState,
+  VoiceTransportMode,
+} from '../types/jarvis';
 import type { VisionSphereSignal } from '../types/vision';
 import { AtomicSphere } from './sphere/AtomicSphere';
 import { VoiceInterface } from './VoiceInterface';
+import { ConversationDrawer } from './chat/ConversationDrawer';
+import { MessageMarkdown } from './chat/MessageMarkdown';
 
 interface DashboardProps {
   emotion: EmotionKey;
@@ -27,6 +37,20 @@ interface DashboardProps {
   visionSignal?: VisionSphereSignal;
   brainCue?: 'reasoning' | 'research' | 'creative' | 'vision' | 'collaboration' | null;
   liveTaskStatus?: { stage: string; brainName?: string; model?: string } | null;
+  threads: ConversationThread[];
+  activeThreadId: string;
+  drawerOpen: boolean;
+  pendingSensitive?: PendingSensitiveMemory[];
+  onToggleDrawer: () => void;
+  onCloseDrawer: () => void;
+  onSelectThread: (id: string) => void;
+  onCreateThread: () => void;
+  onRenameThread: (id: string, title: string) => void;
+  onDeleteThread: (id: string) => void;
+  onImportThread: (thread: ConversationThread) => void;
+  onRegenerateLast?: () => void;
+  onApprovePending?: (index: number) => Promise<void>;
+  onDismissPending?: (index: number) => void;
   onCancelTask?: () => void;
   onSendMessage: (text: string) => void;
   onToggleConversationMic: () => void;
@@ -65,6 +89,20 @@ export const Dashboard: React.FC<DashboardProps> = ({
   visionSignal,
   brainCue = null,
   liveTaskStatus = null,
+  threads,
+  activeThreadId,
+  drawerOpen,
+  pendingSensitive = [],
+  onToggleDrawer,
+  onCloseDrawer,
+  onSelectThread,
+  onCreateThread,
+  onRenameThread,
+  onDeleteThread,
+  onImportThread,
+  onRegenerateLast,
+  onApprovePending,
+  onDismissPending,
   onCancelTask,
   onSendMessage,
   onToggleConversationMic,
@@ -89,13 +127,18 @@ export const Dashboard: React.FC<DashboardProps> = ({
         ? 'API key needed'
         : 'Online';
 
-  const hasVisibleReply = Boolean(lastAssistantReply && replyVisible && !chatError);
-  const hasCenterNotice = Boolean(chatError || lastAssistantReply);
+  const hasVisibleReply = Boolean(lastAssistantReply && replyVisible && !chatError && !drawerOpen);
+  const hasCenterNotice = Boolean((chatError || lastAssistantReply) && !drawerOpen);
+  const activeThread = threads.find((t) => t.id === activeThreadId) ?? threads[0];
 
   return (
     <div className="relative flex h-full w-full flex-col overflow-hidden bg-[#050507]">
       {/* Full-bleed interactive 3D sphere stage */}
-      <div className="absolute inset-0 z-0">
+      <div
+        className={`absolute inset-y-0 left-0 z-0 transition-[right] duration-200 ease-[cubic-bezier(0.16,1,0.3,1)] ${
+          drawerOpen ? 'right-0 lg:right-[420px]' : 'right-0'
+        }`}
+      >
         <AtomicSphere
           emotion={emotion}
           state={sphereState}
@@ -147,16 +190,35 @@ export const Dashboard: React.FC<DashboardProps> = ({
           )}
         </div>
 
-        <div className="hidden sm:flex items-center gap-2 text-[11px] tracking-[0.02em] text-[#5C5C68]">
-          <span>{appearance?.activePaletteName ?? 'Obsidian Violet'}</span>
+        <div className="pointer-events-auto flex items-center gap-3">
+          <span className="hidden sm:inline text-[11px] tracking-[0.02em] text-[#5C5C68]">
+            {appearance?.activePaletteName ?? 'Obsidian Violet'}
+          </span>
+          <button
+            type="button"
+            onClick={onToggleDrawer}
+            aria-expanded={drawerOpen}
+            title="Toggle conversations drawer (Ctrl+J)"
+            className={`inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 rounded-lg border px-3 py-1.5 text-[12px] font-medium transition ${
+              drawerOpen
+                ? 'border-[#DC2626]/50 bg-[#DC2626]/14 text-[#F2F2F5]'
+                : 'border-white/[0.08] bg-[#0B0B10]/85 text-[#D4D4DC] hover:border-white/[0.16] hover:text-[#F2F2F5]'
+            }`}
+          >
+            <MessageSquare className={`h-3.5 w-3.5 ${drawerOpen ? 'text-[#EF4444]' : 'text-[#8B8B96]'}`} />
+            <span>Chats</span>
+            <span className="font-mono text-[10.5px] tabular-nums text-[#787884]">
+              {threads.length}
+            </span>
+          </button>
         </div>
       </header>
 
       {/* Transparent holographic response display floating beside the sphere (desktop) */}
-      {hasVisibleReply && (
+      {hasVisibleReply && lastAssistantReply && (
         <aside
           aria-live="polite"
-          className="pointer-events-auto hidden lg:flex lg:flex-col fixed right-10 top-1/2 z-20 -translate-y-1/2 max-w-[330px] max-h-[52vh] overflow-y-auto pr-1 transition-all duration-700 ease-out"
+          className="pointer-events-auto hidden lg:flex lg:flex-col fixed right-10 top-1/2 z-20 -translate-y-1/2 max-w-[340px] max-h-[54vh] overflow-y-auto pr-1 transition-all duration-300 ease-out"
           style={{
             opacity: replyVisible ? 1 : 0,
           }}
@@ -164,20 +226,28 @@ export const Dashboard: React.FC<DashboardProps> = ({
           <div className="flex gap-3.5 items-stretch">
             <div
               aria-hidden="true"
-              className="w-px shrink-0 bg-gradient-to-b from-transparent via-[var(--jarvis-accent-soft)]/55 to-transparent"
+              className="w-px shrink-0 bg-gradient-to-b from-transparent via-[#DC2626]/55 to-transparent"
             />
-            <div className="space-y-1.5">
-              <p className="text-[11px] font-medium uppercase tracking-[0.14em] text-[#8B8B96]">
-                VISION
-              </p>
-              <p
-                className="text-[13.5px] leading-[1.68] text-[#F2F2F5]/95 whitespace-pre-wrap"
+            <div className="space-y-2">
+              <div className="flex items-center justify-between gap-4">
+                <p className="text-[11px] font-medium uppercase tracking-[0.14em] text-[#8B8B96]">
+                  VISION
+                </p>
+                <button
+                  type="button"
+                  onClick={onToggleDrawer}
+                  className="text-[11px] text-[#8B8B96] transition hover:text-[#EF4444]"
+                >
+                  Open chat
+                </button>
+              </div>
+              <div
                 style={{
-                  textShadow: '0 1px 18px rgba(5,5,7,0.95), 0 0 28px rgba(124,58,237,0.18)',
+                  textShadow: '0 1px 18px rgba(5,5,7,0.95)',
                 }}
               >
-                {lastAssistantReply}
-              </p>
+                <MessageMarkdown content={lastAssistantReply} compact />
+              </div>
             </div>
           </div>
         </aside>
@@ -248,7 +318,11 @@ export const Dashboard: React.FC<DashboardProps> = ({
       </div>
 
       {/* Bottom Input Dock */}
-      <div className="relative z-20 pb-5 pt-1">
+      <div
+        className={`relative z-20 pb-5 pt-1 transition-[padding] duration-200 ease-[cubic-bezier(0.16,1,0.3,1)] ${
+          drawerOpen ? 'lg:pr-[420px]' : ''
+        }`}
+      >
         <VoiceInterface
           sphereState={sphereState}
           audioLevel={audioLevel}
@@ -272,6 +346,26 @@ export const Dashboard: React.FC<DashboardProps> = ({
           onEnterFloatingMode={onEnterFloatingMode}
         />
       </div>
+
+      {/* Sliding right-side Conversations Drawer */}
+      <ConversationDrawer
+        open={drawerOpen}
+        threads={threads}
+        activeThreadId={activeThread?.id ?? activeThreadId}
+        isGenerating={isGenerating}
+        pendingSensitive={pendingSensitive}
+        onClose={onCloseDrawer}
+        onSelectThread={onSelectThread}
+        onCreateThread={onCreateThread}
+        onRenameThread={onRenameThread}
+        onDeleteThread={onDeleteThread}
+        onImportThread={onImportThread}
+        onSendMessage={onSendMessage}
+        onStopGeneration={onCancelTask}
+        onRegenerateLast={onRegenerateLast}
+        onApprovePending={onApprovePending}
+        onDismissPending={onDismissPending}
+      />
     </div>
   );
 };

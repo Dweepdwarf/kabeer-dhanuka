@@ -52,19 +52,17 @@ import {
   WorkspaceConfirmModal,
   type ConfirmDialogRequest,
 } from '../WorkspaceConfirmModal';
+import { hybridTtsStreamPlayer } from '../../services/voiceOrchestrator';
 
 type SubTab = 'scopes' | 'gmail' | 'calendar' | 'drive' | 'instagram' | 'messages';
 
 function speakTextIfAvailable(text: string): void {
-  if (typeof window === 'undefined' || !('speechSynthesis' in window)) return;
-  try {
-    window.speechSynthesis.cancel();
-    const u = new SpeechSynthesisUtterance(text);
-    u.rate = 1.0;
-    window.speechSynthesis.speak(u);
-  } catch {
-    // ignore speech error
-  }
+  const clean = text.trim();
+  if (!clean) return;
+  void hybridTtsStreamPlayer.speak(clean, {
+    preferredEngine: 'elevenlabs',
+    language: 'auto',
+  });
 }
 
 export const Phase5ConnectionsPanel: React.FC = () => {

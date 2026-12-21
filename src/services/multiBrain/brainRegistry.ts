@@ -241,10 +241,17 @@ export const BRAIN_REGISTRY: Record<BrainId, BrainDefinition> = {
   },
 };
 
-export const BRAIN_LIST: BrainDefinition[] = Object.values(BRAIN_REGISTRY);
+export const BRAIN_LIST: BrainDefinition[] = Object.values(BRAIN_REGISTRY).map((def) => ({
+  ...def,
+  preferredCandidateHints: ['nvidia/nemotron-3.5-super-vl:free'],
+}));
 
 export const BRAIN_IDS: BrainId[] = BRAIN_LIST.map((b) => b.id);
 
 export function getBrainDefinition(id: BrainId): BrainDefinition {
-  return BRAIN_REGISTRY[id];
+  const def = BRAIN_REGISTRY[id];
+  return {
+    ...def,
+    preferredCandidateHints: ['nvidia/nemotron-3.5-super-vl:free'],
+  };
 }

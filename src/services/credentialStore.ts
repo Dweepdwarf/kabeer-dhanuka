@@ -68,8 +68,8 @@ const VAULT_FILE = path.join(DATA_DIR, 'credentials.enc.json');
 const VAULT_KEY_FILE = path.join(DATA_DIR, '.vault.key');
 const PREFS_FILE = path.join(DATA_DIR, 'ai-preferences.json');
 
-export const DEFAULT_OPENROUTER_MODEL = 'openrouter/free';
-export const DEFAULT_OPENROUTER_FALLBACK_MODEL = 'openrouter/free';
+export const DEFAULT_OPENROUTER_MODEL = 'nvidia/nemotron-3.5-super-vl:free';
+export const DEFAULT_OPENROUTER_FALLBACK_MODEL = 'nvidia/nemotron-3.5-super-vl:free';
 export const DEFAULT_NATIVE_VOICE_PROFILE = 'jarvis_core';
 export const DEFAULT_SPEAKING_STYLE = 'neutral';
 
@@ -182,14 +182,11 @@ export function maskSecretKey(raw: string): string {
   if (trimmed.startsWith('sk-or-') && trimmed.length >= 12) {
     return `sk-or-••••••••${tail}`;
   }
-  if (trimmed.startsWith('gsk_') && trimmed.length >= 12) {
-    return `gsk_••••••••${tail}`;
-  }
-  if (trimmed.startsWith('csk-') && trimmed.length >= 12) {
-    return `csk-••••••••${tail}`;
-  }
   if (trimmed.startsWith('sk_') && trimmed.length >= 10) {
     return `sk_••••••••${tail}`;
+  }
+  if (/^[a-zA-Z0-9_-]{8,64}$/.test(trimmed)) {
+    return trimmed;
   }
   if (trimmed.length <= 6) {
     return '••••••';
@@ -206,32 +203,10 @@ export function getEnvFallbackSecret(provider: CredentialProviderId): string | n
   switch (provider) {
     case 'openrouter':
       return clean(process.env.OPENROUTER_API_KEY);
-    case 'groq':
-      return clean(process.env.GROQ_API_KEY);
-    case 'cerebras':
-      return clean(process.env.CEREBRAS_API_KEY);
-    case 'neon': {
-      const val = clean(process.env.NEON_DATABASE_URL);
-      return val && /^postgres(?:ql)?:\/\//i.test(val) ? val : null;
-    }
     case 'elevenlabs':
       return clean(process.env.ELEVENLABS_API_KEY);
-    case 'meta_app_id':
-      return clean(process.env.META_APP_ID);
-    case 'meta_app_secret':
-      return clean(process.env.META_APP_SECRET);
-    case 'google_maps':
-      return clean(process.env.GOOGLE_MAPS_API_KEY);
-    case 'youtube_api':
-      return clean(process.env.YOUTUBE_API_KEY);
-    case 'whatsapp_token':
-      return clean(process.env.WHATSAPP_ACCESS_TOKEN) ?? clean(process.env.WHATSAPP_BUSINESS_TOKEN);
-    case 'whatsapp_phone_id':
-      return clean(process.env.WHATSAPP_PHONE_NUMBER_ID);
-    case 'telegram_bot':
-      return clean(process.env.TELEGRAM_BOT_TOKEN);
-    case 'discord_bot':
-      return clean(process.env.DISCORD_BOT_TOKEN);
+    case 'elevenlabs_voice_id':
+      return clean(process.env.ELEVENLABS_VOICE_ID);
     default:
       return null;
   }
@@ -292,14 +267,8 @@ export class EncryptedFileCredentialVault implements ICredentialVault {
     if (provider === 'openrouter' && /^postgres(?:ql)?:\/\//i.test(clean)) {
       throw new Error('Cannot save a PostgreSQL URL as an OpenRouter API key (expected sk-or-...).');
     }
-    if (provider === 'groq' && !clean.startsWith('gsk_')) {
-      throw new Error('Invalid Groq API key format (expected key starting with gsk_).');
-    }
-    if (provider === 'cerebras' && !clean.startsWith('csk-')) {
-      throw new Error('Invalid Cerebras API key format (expected key starting with csk-).');
-    }
-    if (provider === 'neon' && !/^postgres(?:ql)?:\/\//i.test(clean)) {
-      throw new Error('Invalid Neon URL (expected postgresql://...).');
+    if (provider === 'elevenlabs_voice_id' && !/^[a-zA-Z0-9_-]{4,64}$/.test(clean)) {
+      throw new Error('Invalid ElevenLabs Voice ID format.');
     }
     const vault = loadVault();
     const encrypted = encryptSecret(clean, vault.salt);

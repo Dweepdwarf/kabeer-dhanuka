@@ -26,6 +26,9 @@ import {
   type GestureActionBinding,
 } from '../../services/phase6/gestureEngine';
 import type { CustomGestureTemplate } from '../../services/phase6/customGestures';
+import { LiveVisionPanel } from '../vision/LiveVisionPanel';
+import { visionOrchestrator, type VisionState } from '../../services/vision/VisionOrchestrator';
+import { hybridTtsStreamPlayer } from '../../services/voiceOrchestrator';
 
 type VisionTab = 'live' | 'gestures' | 'faces' | 'objects' | 'ocr' | 'settings';
 
@@ -40,11 +43,14 @@ export const Phase6VisionPanel: React.FC = () => {
   const [tab, setTab] = useState<VisionTab>('live');
   const [settings, setSettings] = useState<Phase6Settings | null>(null);
   const [devices, setDevices] = useState<MediaDeviceInfo[]>([]);
-  const [cameraActive, setCameraActive] = useState(false);
+  const [visionState, setVisionState] = useState<VisionState>(() => visionOrchestrator.getState());
+  const cameraActive = visionState.status === 'active' || visionState.status === 'paused';
   const [killLatencyMs, setKillLatencyMs] = useState<number | null>(null);
   const [notice, setNotice] = useState<{ ok: boolean; text: string } | null>(null);
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
+
+  useEffect(() => visionOrchestrator.subscribe(setVisionState), []);
 
   // Gestures & Custom Gestures
   const [customGestures, setCustomGestures] = useState<CustomGestureTemplate[]>([]);
@@ -102,6 +108,7 @@ export const Phase6VisionPanel: React.FC = () => {
 
   const killCamera = useCallback(async (source: 'ui' | 'hotkey' | 'voice' | 'gesture' = 'ui') => {
     const t0 = performance.now();
+    visionOrchestrator.stopAll();
     const stream = streamRef.current;
     if (stream) {
       for (const track of stream.getTracks()) track.stop();
@@ -110,7 +117,6 @@ export const Phase6VisionPanel: React.FC = () => {
     if (videoRef.current) {
       videoRef.current.srcObject = null;
     }
-    setCameraActive(false);
     const localMs = performance.now() - t0;
     setKillLatencyMs(Number(localMs.toFixed(2)));
     void fetch('/api/phase6/kill-switch', {
@@ -142,31 +148,16 @@ export const Phase6VisionPanel: React.FC = () => {
   }, []);
 
   const startCamera = async () => {
-    if (!navigator.mediaDevices?.getUserMedia) {
-      setNotice({ ok: false, text: 'Camera API unavailable in this browser/session.' });
-      return;
-    }
-    try {
-      const stream = await navigator.mediaDevices.getUserMedia({
-        video: {
-          deviceId: settings?.cameraDeviceId ? { exact: settings.cameraDeviceId } : undefined,
-          frameRate: { ideal: settings?.targetFps ?? 30, max: settings?.targetFps ?? 30 },
-          width: settings?.resolution === '1080p' ? 1920 : settings?.resolution === '720p' ? 1280 : 640,
-          height: settings?.resolution === '1080p' ? 1080 : settings?.resolution === '720p' ? 720 : 480,
-        },
-        audio: false,
-      });
-      streamRef.current = stream;
-      if (videoRef.current) {
-        videoRef.current.srcObject = stream;
-        await videoRef.current.play().catch(() => {});
-      }
-      setCameraActive(true);
+    const ok = await visionOrchestrator.startCamera();
+    if (ok) {
       setNotice({ ok: true, text: 'Camera active locally. Recording is OFF. Press Ctrl+Shift+K or Kill Switch anytime.' });
-    } catch (err) {
-      setNotice({ ok: false, text: err instanceof Error ? err.message : 'Camera permission denied or no camera attached.' });
+    } else {
+      const err = visionOrchestrator.getState().error;
+      setNotice({ ok: false, text: err || 'Camera permission denied or no camera attached.' });
     }
   };
+  void startCamera;
+  void devices;
 
   const patchSettings = async (patch: Partial<Phase6Settings>) => {
     const res = await fetch('/api/phase6/settings', {
@@ -246,10 +237,18 @@ export const Phase6VisionPanel: React.FC = () => {
     }
   };
 
-  const handleReadOcrAloud = () => {
-    if (!ocrText.trim() || typeof window === 'undefined' || !('speechSynthesis' in window)) return;
-    window.speechSynthesis.cancel();
-    window.speechSynthesis.speak(new SpeechSynthesisUtterance(ocrText));
+  const handleReadOcrAloud = async () => {
+    if (!ocrText.trim()) return;
+    const res = await hybridTtsStreamPlayer.speak(ocrText.trim(), {
+      preferredEngine: 'elevenlabs',
+      language: 'auto',
+    });
+    if (!res.ok) {
+      setNotice({
+        ok: false,
+        text: res.error || 'ElevenLabs TTS is unavailable. Configure ELEVENLABS_API_KEY in Settings → Security & Connections.',
+      });
+    }
   };
 
   return (
@@ -324,43 +323,8 @@ export const Phase6VisionPanel: React.FC = () => {
       {/* 1. LIVE & AR OVERLAY */}
       {tab === 'live' && (
         <div className="space-y-4">
-          <div className="relative aspect-video overflow-hidden rounded-2xl border border-white/[0.08] bg-[#06060A]">
-            <video ref={videoRef} muted playsInline className="h-full w-full object-cover" />
-            {!cameraActive && (
-              <div className="absolute inset-0 flex flex-col items-center justify-center gap-3 text-center">
-                <Camera className="h-8 w-8 text-[#52525E]" />
-                <p className="text-[12px] text-[#8B8B96]">
-                  Camera is off. Recording is OFF by default and no frames leave your device.
-                </p>
-                <button
-                  type="button"
-                  onClick={() => void startCamera()}
-                  className="rounded-lg bg-[#F2F2F5] px-4 py-2 text-[12px] font-medium text-[#050507]"
-                >
-                  Start Local Camera
-                </button>
-              </div>
-            )}
-            {cameraActive && (
-              <div className="pointer-events-none absolute inset-x-3 top-3 flex items-center justify-between text-[11px]">
-                <span className="rounded bg-black/70 px-2 py-1 text-emerald-300">
-                  ● CAMERA ACTIVE · LOCAL ONLY · RECORDING OFF
-                </span>
-                {settings && (
-                  <span className="rounded bg-black/70 px-2 py-1 text-[#D4D4DC]">
-                    AR: {[
-                      settings.arOverlays.hands ? 'Hands' : null,
-                      settings.arOverlays.objects ? 'Objects' : null,
-                      settings.arOverlays.faces ? 'Faces' : null,
-                      settings.arOverlays.presence ? 'Presence' : null,
-                      settings.arOverlays.ocr ? 'OCR' : null,
-                    ]
-                      .filter(Boolean)
-                      .join(' · ') || 'Hidden'}
-                  </span>
-                )}
-              </div>
-            )}
+          <div className="overflow-hidden rounded-2xl border border-white/[0.08]">
+            <LiveVisionPanel onOpenVisionSettings={() => setTab('settings')} />
           </div>
 
           {killLatencyMs !== null && (
@@ -376,9 +340,21 @@ export const Phase6VisionPanel: React.FC = () => {
                   <input
                     type="checkbox"
                     checked={settings.arOverlays[k]}
-                    onChange={(e) =>
-                      void patchSettings({ arOverlays: { ...settings.arOverlays, [k]: e.target.checked } })
-                    }
+                    onChange={(e) => {
+                      const next = e.target.checked;
+                      void patchSettings({ arOverlays: { ...settings.arOverlays, [k]: next } });
+                      if (k === 'hands') {
+                        visionOrchestrator.toggleModule('handTracking', next);
+                        visionOrchestrator.toggleModule('gestureRecognition', next);
+                      } else if (k === 'objects') {
+                        visionOrchestrator.toggleModule('objectDetection', next);
+                        visionOrchestrator.toggleModule('objectTracking', next);
+                      } else if (k === 'faces') {
+                        visionOrchestrator.toggleModule('faceDetection', next);
+                      } else if (k === 'ocr') {
+                        visionOrchestrator.toggleModule('ocr', next);
+                      }
+                    }}
                   />
                   {k} overlay
                 </label>

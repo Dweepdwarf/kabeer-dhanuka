@@ -68,6 +68,13 @@ import {
 import { detectSleepCommand, resolveMicPrivacyState } from './services/voiceEngine';
 import { voiceOrchestrator } from './services/voiceOrchestrator';
 import {
+  detectLocalEmotionSignal,
+  extractCleanAssistantReply,
+  isVisualFollowUp,
+  isVisualQuery,
+  sanitizeConversationHistory,
+} from './services/responseSanitizer';
+import {
   createId,
   formatTimeShort,
   playSubtleChime,
@@ -91,6 +98,48 @@ import type {
 
 const SETTINGS_STORAGE_KEY = 'jarvis.settings.v1';
 const WIZARD_DISMISSED_KEY = 'jarvis.setupWizardDismissed.v1';
+const THREADS_STORAGE_KEY = 'vision.conversations.v1';
+
+function loadInitialThreads(): { threads: ConversationThread[]; activeId: string } {
+  try {
+    const raw = window.localStorage.getItem(THREADS_STORAGE_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw) as {
+        threads?: ConversationThread[];
+        activeId?: string;
+      };
+      if (Array.isArray(parsed.threads) && parsed.threads.length > 0) {
+        const valid = parsed.threads
+          .filter(
+            (t) =>
+              t &&
+              typeof t.id === 'string' &&
+              typeof t.title === 'string' &&
+              Array.isArray(t.messages),
+          )
+          .map((t) => ({
+            ...t,
+            preview: extractCleanAssistantReply(t.preview).reply || t.preview,
+            messages: t.messages.map((m) =>
+              m.role === 'assistant'
+                ? { ...m, content: extractCleanAssistantReply(m.content).reply || m.content }
+                : m,
+            ),
+          }));
+        if (valid.length > 0) {
+          const activeId =
+            typeof parsed.activeId === 'string' && valid.some((t) => t.id === parsed.activeId)
+              ? parsed.activeId
+              : valid[0].id;
+          return { threads: valid.slice(0, 60), activeId };
+        }
+      }
+    }
+  } catch {
+    // Ignore storage read errors
+  }
+  return { threads: INITIAL_CONVERSATIONS, activeId: INITIAL_CONVERSATIONS[0].id };
+}
 
 const NAV_ITEMS: Array<{
   key: NavSection;
@@ -180,8 +229,10 @@ export default function App() {
   const [isGenerating, setIsGenerating] = useState(false);
   const [chatError, setChatError] = useState<string | null>(null);
 
-  const [threads, setThreads] = useState<ConversationThread[]>(INITIAL_CONVERSATIONS);
-  const [activeThreadId, setActiveThreadId] = useState<string>(INITIAL_CONVERSATIONS[0].id);
+  const [initialThreadState] = useState(() => loadInitialThreads());
+  const [threads, setThreads] = useState<ConversationThread[]>(initialThreadState.threads);
+  const [activeThreadId, setActiveThreadId] = useState<string>(initialThreadState.activeId);
+  const [chatDrawerOpen, setChatDrawerOpen] = useState(false);
   const [authUser, setAuthUser] = useState<User | null>(null);
   const [authLoading, setAuthLoading] = useState(true);
   const [memoryItems, setMemoryItems] = useState<MemoryItem[]>([]);
@@ -219,6 +270,30 @@ export default function App() {
   useEffect(() => {
     activeThreadIdRef.current = activeThreadId;
   }, [activeThreadId]);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(
+        THREADS_STORAGE_KEY,
+        JSON.stringify({ threads: threads.slice(0, 60), activeId: activeThreadId }),
+      );
+    } catch {
+      // Ignore quota errors
+    }
+  }, [threads, activeThreadId]);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'j' && section !== 'settings') {
+        e.preventDefault();
+        setChatDrawerOpen((v) => !v);
+      } else if (e.key === 'Escape' && chatDrawerOpen) {
+        setChatDrawerOpen(false);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [chatDrawerOpen, section]);
 
   useEffect(() => {
     emotionRef.current = emotion;
@@ -781,7 +856,11 @@ export default function App() {
           voiceOrchestrator.stopSpeaking();
           setSphereState('idle');
         } else if (action.type === 'take_screenshot' || action.type === 'open_vision' || action.type === 'analyze_camera' || action.type === 'start_camera') {
-          setSection('home');
+          setSettingsInitialTab('camera-vision');
+          setSection('settings');
+          if (action.type === 'start_camera') {
+            void visionOrchestrator.startCamera();
+          }
         } else if (action.type === 'stop_camera') {
           visionOrchestrator.stopAll();
         } else if (action.type === 'open_settings_models') {
@@ -879,13 +958,15 @@ export default function App() {
       const targetThreadId = activeThreadIdRef.current;
       const currentThread = threadsRef.current.find((t) => t.id === targetThreadId);
 
-      // Build clean multi-turn context from real conversation turns (both text & voice!)
-      const history = (currentThread?.messages ?? [])
-        .filter((m) => !m.isError && !m.simulatedNote)
-        .map((m) => ({
-          role: m.role,
-          content: m.content,
-        }));
+      // Build clean multi-turn context from real conversation turns (scrubbing any legacy JSON)
+      const history = sanitizeConversationHistory(
+        (currentThread?.messages ?? [])
+          .filter((m) => !m.isError && !m.simulatedNote)
+          .map((m) => ({
+            role: m.role,
+            content: m.content,
+          })),
+      );
 
       const controller = new AbortController();
       abortControllerRef.current = controller;
@@ -948,16 +1029,158 @@ export default function App() {
           emotion: emotionRef.current,
         };
 
-        // Phase 1 V2 fast-path + multi-brain SSE stream for Home text queries
-        if (!options?.viaVoice && draftAssistantId) {
+        // Unified fast low-latency V2 pipeline for both text & voice turns
+        {
+          const isExplicitVisual = isVisualQuery(text);
+          const hasRecentVisual = visionOrchestrator.hasRecentVisualContext(180_000);
+          const isFollowUpVisual = isVisualFollowUp(text, hasRecentVisual);
+          const shouldCheckVision = isExplicitVisual || isFollowUpVisual;
+          const visionCtx = shouldCheckVision
+            ? visionOrchestrator.captureVisionContextForChat({
+                maxWidth: 640,
+                quality: 0.72,
+                skipIfFreshMs: 1500,
+              })
+            : null;
+
+          // Honest instant reply when user asks to see something right now while camera is OFF
+          if (
+            isExplicitVisual &&
+            visionCtx &&
+            visionCtx.cameraState !== 'active' &&
+            !isFollowUpVisual
+          ) {
+            const camReply =
+              visionCtx.cameraState === 'paused'
+                ? 'Your camera is paused right now. Resume Live Vision so I can see what you’re showing me.'
+                : visionCtx.cameraState === 'error'
+                  ? 'I couldn’t access your camera just now. Check camera permissions in Settings → Vision & Spatial Interface and try again.'
+                  : 'Your camera isn’t active right now. Turn on Live Vision so I can see what you’re showing me.';
+            const assistantMsgId = draftAssistantId ?? createId('msg');
+            setLastAssistantReply(camReply);
+            setThreads((prev) =>
+              prev.map((t) =>
+                t.id === targetThreadId
+                  ? {
+                      ...t,
+                      updatedAt: 'Just now',
+                      preview: camReply,
+                      messages: [
+                        ...t.messages,
+                        {
+                          id: assistantMsgId,
+                          role: 'assistant' as const,
+                          content: camReply,
+                          timestamp: formatTimeShort(),
+                          emotion: 'calmness',
+                          source: 'local' as const,
+                          viaVoice: options?.viaVoice,
+                        },
+                      ],
+                    }
+                  : t,
+              ),
+            );
+            setLiveTaskStatus(null);
+            setActiveBrainCue(null);
+            if (!options?.keepVoiceActive) {
+              setSphereState('idle');
+              setVoiceCaption('');
+            }
+            if (settings.chimeEnabled && !options?.viaVoice) {
+              playSubtleChime('reply');
+            }
+            return {
+              reply: camReply,
+              userEmotion: 'curiosity',
+              jarvisEmotion: 'calmness',
+            };
+          }
+
+          const localEmo = detectLocalEmotionSignal(text, emotionRef.current);
+          const hasAttachedFrame = Boolean(visionCtx?.imageDataUrl);
+          const assistantMsgId = draftAssistantId ?? createId('msg');
           let v2RouteBrain = 'fast_chat';
           let v2RouteTask = 'chat';
           let v2RouteMs = 0;
+          let flushRafId: number | null = null;
+          let gotFirstV2Token = false;
 
-          const v2Res = await streamChatV2(
+          const flushDraftToUi = (finalState?: 'idle' | 'thinking') => {
+            if (flushRafId !== null) {
+              cancelAnimationFrame(flushRafId);
+              flushRafId = null;
+            }
+            const snapshot = streamedText;
+            setLastAssistantReply(snapshot);
+            setThreads((prev) =>
+              prev.map((t) => {
+                if (t.id !== targetThreadId) return t;
+                const exists = t.messages.some((m) => m.id === assistantMsgId);
+                if (!exists) {
+                  return {
+                    ...t,
+                    updatedAt: 'Just now',
+                    preview: snapshot,
+                    messages: [
+                      ...t.messages,
+                      {
+                        id: assistantMsgId,
+                        role: 'assistant' as const,
+                        content: snapshot,
+                        timestamp: formatTimeShort(),
+                        emotion: localEmo.sphereExpression,
+                        state: finalState ?? 'thinking',
+                        source: 'openrouter' as const,
+                        viaVoice: options?.viaVoice,
+                      },
+                    ],
+                  };
+                }
+                return {
+                  ...t,
+                  updatedAt: 'Just now',
+                  preview: snapshot,
+                  messages: t.messages.map((m) =>
+                    m.id === assistantMsgId
+                      ? {
+                          ...m,
+                          content: snapshot,
+                          ...(finalState ? { state: finalState } : {}),
+                        }
+                      : m,
+                  ),
+                };
+              }),
+            );
+          };
+
+          let v2Res: Awaited<ReturnType<typeof streamChatV2>>;
+          try {
+            v2Res = await streamChatV2(
             {
               message: text,
-              history: history.slice(-8),
+              history: history.slice(-6),
+              viaVoice: options?.viaVoice === true,
+              language: options?.language,
+              detectedUserEmotion: localEmo.userEmotion,
+              conversationalIntention: localEmo.jarvisEmotion,
+              sphereExpression: localEmo.sphereExpression,
+              cameraState: visionCtx?.cameraState,
+              localVisionContext: visionCtx?.localContext || undefined,
+              visualContextAgeMs: visionCtx?.visualContextAgeMs ?? null,
+              activeDetectors: visionCtx?.activeDetectors,
+              attachments: hasAttachedFrame
+                ? [
+                    {
+                      kind: 'image',
+                      dataUrlOrUrl: visionCtx!.imageDataUrl!,
+                      mimeType: 'image/jpeg',
+                      label: 'live-camera-frame',
+                    },
+                  ]
+                : undefined,
+              privateApproved: hasAttachedFrame ? true : undefined,
               signal: controller.signal,
             },
             {
@@ -966,9 +1189,18 @@ export default function App() {
                 v2RouteBrain = meta.brain;
                 v2RouteTask = meta.task;
                 v2RouteMs = meta.routeMs;
+                if (options?.viaVoice) {
+                  markVoiceBackendRouted(meta.model || 'nvidia/nemotron-3.5-super-vl:free');
+                }
                 // Keep brain name strictly out of the Home UI (shown in Settings only)
-                setLiveTaskStatus({ stage: meta.fastPath ? 'Fast path' : 'Responding' });
-                setActiveBrainCue(null);
+                setLiveTaskStatus({
+                  stage: hasAttachedFrame
+                    ? 'Looking at camera'
+                    : meta.fastPath
+                      ? 'Fast path'
+                      : 'Responding',
+                });
+                setActiveBrainCue(hasAttachedFrame ? 'vision' : null);
 
                 if (meta.action) {
                   if (meta.action.type === 'sphere_color' && meta.action.colors?.length) {
@@ -994,41 +1226,23 @@ export default function App() {
               },
               onToken: (delta) => {
                 if (requestId !== requestIdRef.current) return;
+                if (!gotFirstV2Token) {
+                  gotFirstV2Token = true;
+                  if (options?.viaVoice) {
+                    markVoiceFirstToken(0, 'nvidia/nemotron-3.5-super-vl:free');
+                  }
+                }
                 streamedText += delta;
-                setLastAssistantReply(streamedText);
-                setThreads((prev) =>
-                  prev.map((t) => {
-                    if (t.id !== targetThreadId) return t;
-                    const exists = t.messages.some((m) => m.id === draftAssistantId);
-                    if (!exists) {
-                      return {
-                        ...t,
-                        updatedAt: 'Just now',
-                        preview: streamedText,
-                        messages: [
-                          ...t.messages,
-                          {
-                            id: draftAssistantId,
-                            role: 'assistant' as const,
-                            content: streamedText,
-                            timestamp: formatTimeShort(),
-                            emotion: emotionRef.current,
-                            state: 'thinking' as const,
-                            source: 'openrouter' as const,
-                          },
-                        ],
-                      };
-                    }
-                    return {
-                      ...t,
-                      updatedAt: 'Just now',
-                      preview: streamedText,
-                      messages: t.messages.map((m) =>
-                        m.id === draftAssistantId ? { ...m, content: streamedText } : m,
-                      ),
-                    };
-                  }),
-                );
+                if (options?.viaVoice && voiceOrchestrator.isRunning) {
+                  voiceOrchestrator.feedStreamingDelta(
+                    delta,
+                    options.language,
+                    localEmo.jarvisEmotion,
+                  );
+                }
+                if (flushRafId === null) {
+                  flushRafId = requestAnimationFrame(() => flushDraftToUi('thinking'));
+                }
               },
               onDone: (meta) => {
                 saveLastBrainInfo({
@@ -1045,10 +1259,27 @@ export default function App() {
                 });
               },
             },
-          );
+            );
+          } finally {
+            if (flushRafId !== null) {
+              cancelAnimationFrame(flushRafId);
+              flushRafId = null;
+            }
+          }
 
           if (requestId !== requestIdRef.current) return null;
-          setLastAssistantReply(v2Res.text || streamedText);
+          const finalCleanReply = extractCleanAssistantReply(v2Res.text || streamedText).reply;
+          streamedText = finalCleanReply || streamedText;
+          flushDraftToUi('idle');
+
+          // Update sphere expression internally from separated emotion metadata (never shown in chat)
+          const doneEmo = v2Res.doneMeta?.emotionState;
+          const nextUserEmo = (doneEmo?.detectedUserEmotion || localEmo.userEmotion) as EmotionKey;
+          const nextJarvisEmo = (doneEmo?.conversationalIntention || localEmo.jarvisEmotion) as EmotionKey;
+          if (settings.autoExpressiveTransitions && nextJarvisEmo && nextJarvisEmo !== emotionRef.current) {
+            setEmotion(nextJarvisEmo);
+          }
+
           if (!options?.keepVoiceActive) {
             if (v2Res.doneMeta?.action?.type === 'sphere_state' && v2Res.doneMeta.action.state === 'offline') {
               setSphereState('sleeping');
@@ -1057,225 +1288,15 @@ export default function App() {
             }
             setVoiceCaption('');
           }
-          if (settings.chimeEnabled) {
+          if (settings.chimeEnabled && !options?.viaVoice) {
             playSubtleChime('reply');
           }
           return {
-            reply: v2Res.text || streamedText,
-            userEmotion: 'neutral',
-            jarvisEmotion: emotionRef.current,
+            reply: finalCleanReply,
+            userEmotion: nextUserEmo,
+            jarvisEmotion: nextJarvisEmo,
           };
         }
-
-        const requestPayload = {
-          prompt: text,
-          conversationId: targetThreadId,
-          history,
-          currentEmotion: emotionRef.current,
-          viaVoice: options?.viaVoice === true,
-          language: options?.language,
-          clientState,
-          signal: controller.signal,
-        };
-
-        const reply = draftAssistantId
-          ? await aiAssistantService.streamMessage(requestPayload, {
-              onMeta: (meta) => {
-                if (requestId !== requestIdRef.current) return;
-                if (options?.viaVoice) {
-                  markVoiceBackendRouted(meta.model);
-                }
-                const involved = meta.involvedBrains?.length ?? 1;
-                const cue =
-                  involved > 1
-                    ? 'collaboration'
-                    : meta.primaryBrain === 'research'
-                      ? 'research'
-                      : meta.primaryBrain === 'writing' || meta.primaryBrain === 'communication'
-                        ? 'creative'
-                        : meta.primaryBrain === 'vision'
-                          ? 'vision'
-                          : 'reasoning';
-                setActiveBrainCue(cue);
-                setLiveTaskStatus({
-                  stage:
-                    involved > 1
-                      ? 'Coordinating brains'
-                      : meta.primaryBrain === 'research'
-                        ? 'Researching'
-                        : meta.primaryBrain === 'writing' || meta.primaryBrain === 'communication'
-                          ? 'Creating'
-                          : 'Analysing',
-                  brainName: meta.primaryBrainName || meta.agent,
-                  model: meta.model,
-                });
-                if (meta.primaryBrainName) {
-                  setVoiceCaption(`Thinking · ${meta.primaryBrainName} via OpenRouter…`);
-                } else if (meta.agent && meta.agent !== 'JARVIS Core') {
-                  setVoiceCaption(`Thinking · ${meta.agent} via OpenRouter…`);
-                }
-              },
-              onFirstToken: (ttftMs, model) => {
-                if (requestId !== requestIdRef.current) return;
-                if (options?.viaVoice) {
-                  markVoiceFirstToken(ttftMs, model);
-                }
-              },
-              onDelta: (delta) => {
-                if (requestId !== requestIdRef.current) return;
-                streamedText += delta;
-                if (options?.viaVoice && voiceOrchestrator.isRunning) {
-                  voiceOrchestrator.feedStreamingDelta(delta, options.language, emotionRef.current);
-                }
-                setLastAssistantReply(streamedText);
-                setThreads((prev) =>
-                  prev.map((t) => {
-                    if (t.id !== targetThreadId) return t;
-                    const exists = t.messages.some((m) => m.id === draftAssistantId);
-                    if (!exists) {
-                      return {
-                        ...t,
-                        updatedAt: 'Just now',
-                        preview: streamedText,
-                        messages: [
-                          ...t.messages,
-                          {
-                            id: draftAssistantId,
-                            role: 'assistant' as const,
-                            content: streamedText,
-                            timestamp: formatTimeShort(),
-                            emotion: emotionRef.current,
-                            state: 'thinking' as const,
-                            source: 'openrouter' as const,
-                          },
-                        ],
-                      };
-                    }
-                    return {
-                      ...t,
-                      updatedAt: 'Just now',
-                      preview: streamedText,
-                      messages: t.messages.map((m) =>
-                        m.id === draftAssistantId ? { ...m, content: streamedText } : m,
-                      ),
-                    };
-                  }),
-                );
-              },
-            })
-          : await aiAssistantService.sendMessage(requestPayload);
-
-        if (requestId !== requestIdRef.current) return null;
-
-        const analysis = reply.emotionAnalysis;
-        const isCommand = analysis?.source === 'user_command';
-        const resetToAuto = analysis?.resetToAuto === true;
-
-        if (resetToAuto && !settings.autoExpressiveTransitions) {
-          setSettings((prev) => ({ ...prev, autoExpressiveTransitions: true }));
-        }
-
-        const shouldSwitchEmotion = isCommand || resetToAuto || settings.autoExpressiveTransitions;
-        const nextEmotion = shouldSwitchEmotion ? reply.suggestedEmotion : emotionRef.current;
-
-        if (shouldSwitchEmotion && nextEmotion !== emotionRef.current) {
-          setEmotion(nextEmotion);
-          const nextProfile = getEmotionProfile(nextEmotion);
-          const userLabel = analysis
-            ? getEmotionProfile(analysis.userEmotion).label
-            : nextProfile.label;
-          pushActivity(
-            'emotion',
-            `Expression shifted to ${nextProfile.label}`,
-            analysis?.reason ??
-              `User state: ${userLabel} · Confidence ${Math.round((analysis?.confidence ?? 0.5) * 100)}%`,
-            nextEmotion,
-          );
-        }
-
-        setLastAssistantReply(reply.text);
-        if (reply.failoverNotice) {
-          pushActivity('agent', 'Model failover active', reply.failoverNotice, nextEmotion);
-        }
-        if (!options?.keepVoiceActive) {
-          setSphereState('idle');
-          setVoiceCaption(reply.failoverNotice || '');
-        } else if (reply.failoverNotice) {
-          setVoiceCaption(reply.failoverNotice);
-        }
-        if (settings.chimeEnabled && !options?.viaVoice) {
-          playSubtleChime('reply');
-        }
-
-        const noteParts: string[] = [];
-        if (reply.memoriesUsed && reply.memoriesUsed.length > 0) {
-          noteParts.push(
-            `Used ${reply.memoriesUsed.length} ${reply.memoriesUsed.length === 1 ? 'memory' : 'memories'}`,
-          );
-        }
-        if (reply.memoriesSaved && reply.memoriesSaved.length > 0) {
-          noteParts.push(
-            `Saved ${reply.memoriesSaved.length} ${reply.memoriesSaved.length === 1 ? 'note' : 'notes'}`,
-          );
-          void loadMemories();
-        }
-        if (reply.pendingSensitiveMemories && reply.pendingSensitiveMemories.length > 0) {
-          setPendingSensitive((prev) => [
-            ...reply.pendingSensitiveMemories!,
-            ...prev,
-          ]);
-        }
-
-        const finalMsgId = draftAssistantId ?? createId('msg');
-        const assistantMsg = {
-          id: finalMsgId,
-          role: 'assistant' as const,
-          content: reply.text,
-          timestamp: formatTimeShort(),
-          emotion: nextEmotion,
-          emotionAnalysis: analysis,
-          state: options?.keepVoiceActive ? ('speaking' as const) : ('idle' as const),
-          source: reply.source,
-          modelLabel: reply.model ?? 'openrouter/free',
-          task: reply.task,
-          agent: reply.agent,
-          usedFallback: reply.usedFallback,
-          memoryNote: noteParts.length > 0 ? noteParts.join(' · ') : undefined,
-          viaVoice: options?.viaVoice,
-          language: options?.language,
-          goalPlan: reply.goalPlan,
-          collaboration: reply.collaboration,
-          qualityReview: reply.qualityReview,
-          transparency: reply.transparency,
-        };
-
-        setThreads((prev) =>
-          prev.map((t) => {
-            if (t.id !== targetThreadId) return t;
-            const hasDraft = draftAssistantId && t.messages.some((m) => m.id === draftAssistantId);
-            return {
-              ...t,
-              updatedAt: 'Just now',
-              preview: reply.text,
-              messages: hasDraft
-                ? t.messages.map((m) => (m.id === draftAssistantId ? assistantMsg : m))
-                : [...t.messages, assistantMsg],
-            };
-          }),
-        );
-
-        pushActivity(
-          options?.viaVoice ? 'voice' : 'interaction',
-          options?.viaVoice ? 'Voice reply generated' : 'OpenRouter response generated',
-          text.slice(0, 90),
-          reply.suggestedEmotion,
-        );
-
-        return {
-          reply: reply.text,
-          userEmotion: analysis?.userEmotion ?? 'neutral',
-          jarvisEmotion: nextEmotion,
-        };
       } catch (err) {
         if (err instanceof DOMException && err.name === 'AbortError') return null;
         if (requestId !== requestIdRef.current) return null;
@@ -1660,22 +1681,40 @@ export default function App() {
       id: createId('thread'),
       title: 'New conversation',
       updatedAt: 'Just now',
-      preview: 'Ready for OpenRouter chat.',
+      preview: 'Ready when you are.',
       messages: [
         {
           id: createId('msg'),
           role: 'assistant',
-          content:
-            "Started a new conversation with VISION via OpenRouter. Send a message and I'll keep track of context within this thread.",
+          content: "Started a new chat. What's on your mind?",
           timestamp: formatTimeShort(),
           emotion: settings.defaultEmotion,
-          simulatedNote: 'Thread prompt',
         },
       ],
     };
-    setThreads((prev) => [newThread, ...prev]);
+    setThreads((prev) => [newThread, ...prev].slice(0, 60));
     setActiveThreadId(newThread.id);
   }, [settings.defaultEmotion]);
+
+  const handleRenameThread = useCallback((id: string, title: string) => {
+    const cleaned = title.trim().slice(0, 80);
+    if (!cleaned) return;
+    setThreads((prev) => prev.map((t) => (t.id === id ? { ...t, title: cleaned } : t)));
+  }, []);
+
+  const handleImportThread = useCallback((thread: ConversationThread) => {
+    setThreads((prev) => [thread, ...prev.filter((t) => t.id !== thread.id)].slice(0, 60));
+    setActiveThreadId(thread.id);
+  }, []);
+
+  const handleRegenerateLast = useCallback(() => {
+    if (isGeneratingRef.current) return;
+    const current = threadsRef.current.find((t) => t.id === activeThreadIdRef.current);
+    if (!current) return;
+    const lastUser = [...current.messages].reverse().find((m) => m.role === 'user');
+    if (!lastUser?.content?.trim()) return;
+    void sendMessageCore(lastUser.content);
+  }, [sendMessageCore]);
 
   const handleDeleteThread = useCallback(
     (id: string) => {
@@ -1839,6 +1878,7 @@ export default function App() {
     setVoiceCaption('');
     try {
       window.localStorage.removeItem(SETTINGS_STORAGE_KEY);
+      window.localStorage.removeItem(THREADS_STORAGE_KEY);
     } catch {
       // Ignore
     }
@@ -2120,9 +2160,26 @@ export default function App() {
             voiceCaption={voiceCaption}
             openRouterConfigured={openRouterConfigured}
             isOnline={isOnline}
-            visionSignal={undefined}
+            visionSignal={visionState.sphereSignal}
             brainCue={null}
             liveTaskStatus={liveTaskStatus ? { stage: liveTaskStatus.stage } : null}
+            threads={threads}
+            activeThreadId={activeThreadId}
+            drawerOpen={chatDrawerOpen}
+            pendingSensitive={pendingSensitive}
+            onToggleDrawer={() => setChatDrawerOpen((v) => !v)}
+            onCloseDrawer={() => setChatDrawerOpen(false)}
+            onSelectThread={(id) => {
+              setActiveThreadId(id);
+              setChatError(null);
+            }}
+            onCreateThread={handleCreateThread}
+            onRenameThread={handleRenameThread}
+            onDeleteThread={handleDeleteThread}
+            onImportThread={handleImportThread}
+            onRegenerateLast={handleRegenerateLast}
+            onApprovePending={handleApprovePending}
+            onDismissPending={handleDismissPending}
             onCancelTask={handleCancelActiveTask}
             onSendMessage={handleSendMessage}
             onToggleConversationMic={() => void handleToggleConversationMic()}

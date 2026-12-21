@@ -158,13 +158,11 @@ function buildJarvisSystemInstruction(options: {
   if (options.emotionInstruction) parts.push(options.emotionInstruction);
   if (options.memoryContextBlock) parts.push(options.memoryContextBlock);
 
-  if (options.jsonOutput) {
-    parts.push(
-      'Respond with JSON containing: "reply" (your conversational answer as plain text, no markdown fences wrapping the JSON), "userEmotion" (the user’s primary detected emotional state — treat it as a tentative cue, never claim certainty), "secondaryEmotions" (up to 3 additional emotions if mixed emotions are present, otherwise []), "jarvisEmotion" (the expressive state JARVIS should adopt for its response and sphere), "confidence" (number 0.0 to 1.0), and "reason" (one concise sentence explaining the emotional reading or transition).',
-    );
-  } else {
-    parts.push('Respond directly with natural plain text suitable for live streaming display.');
-  }
+  parts.push(
+    options.jsonOutput
+      ? 'Respond ONLY with natural, conversational plain text — never output JSON objects, metadata keys (reply, userEmotion, secondaryEmotions, jarvisEmotion, confidence, reason), or internal debugging details. Emotional intelligence is tracked separately behind the scenes.'
+      : 'Respond directly with natural, conversational plain text suitable for live streaming display. Never output JSON metadata or internal reasoning.',
+  );
 
   return parts.join('\n\n');
 }

@@ -1,7 +1,8 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { AlertCircle, ArrowUp, Check, ChevronDown, Loader2, Plus, ShieldAlert, Trash2 } from 'lucide-react';
+import { AlertCircle, ArrowUp, Check, ChevronDown, Copy, Loader2, Plus, ShieldAlert, Trash2 } from 'lucide-react';
 import { getEmotionProfile } from '../controllers/EmotionController';
 import type { ConversationThread, PendingSensitiveMemory } from '../types/jarvis';
+import { MessageMarkdown } from './chat/MessageMarkdown';
 
 interface ChatInterfaceProps {
   threads: ConversationThread[];
@@ -30,6 +31,7 @@ export const ChatInterface: React.FC<ChatInterfaceProps> = ({
 }) => {
   const [draft, setDraft] = useState('');
   const [openDetailsId, setOpenDetailsId] = useState<string | null>(null);
+  const [copiedId, setCopiedId] = useState<string | null>(null);
   const endRef = useRef<HTMLDivElement | null>(null);
   const activeThread = threads.find((t) => t.id === activeThreadId) ?? threads[0];
 
@@ -108,7 +110,7 @@ export const ChatInterface: React.FC<ChatInterfaceProps> = ({
               {activeThread?.title ?? 'Conversations'}
             </h1>
             <p className="mt-0.5 text-[12px] text-[#5C5C66]">
-              Connected via OpenRouter · History kept in browser session
+              Connected via OpenRouter · Chats saved locally
             </p>
           </div>
           <button
@@ -132,7 +134,9 @@ export const ChatInterface: React.FC<ChatInterfaceProps> = ({
                   className={`flex flex-col ${isUser ? 'items-end' : 'items-start'}`}
                 >
                   <div className="mb-1.5 flex items-center gap-2 text-[11px] text-[#5C5C66]">
-                    <span>{isUser ? 'You' : 'JARVIS'}</span>
+                    <span className={isUser ? '' : 'font-medium text-[#D4D4DC]'}>
+                      {isUser ? 'You' : 'VISION'}
+                    </span>
                     <span aria-hidden="true">·</span>
                     <span className="tabular-nums">{msg.timestamp}</span>
                     {!isUser && emo && (
@@ -207,21 +211,39 @@ export const ChatInterface: React.FC<ChatInterfaceProps> = ({
                       </>
                     )}
                   </div>
-                  <div
-                    role={msg.isError ? 'alert' : undefined}
-                    className={`max-w-[82%] rounded-2xl px-4 py-3 text-[14px] leading-[1.6] whitespace-pre-wrap ${
-                      isUser
-                        ? 'bg-[#16161D] text-[#F2F2F5]'
-                        : msg.isError
-                          ? 'flex items-start gap-2.5 border border-red-500/25 bg-red-950/25 text-red-200'
-                          : 'border border-white/[0.06] bg-[#0B0B0F] text-[#D4D4DC]'
-                    }`}
-                  >
-                    {msg.isError && (
+                  {isUser ? (
+                    <div className="max-w-[82%] rounded-2xl rounded-tr-sm bg-[#16161E] px-4 py-2.5 text-[14px] leading-[1.6] text-[#F2F2F5] whitespace-pre-wrap">
+                      {msg.content}
+                    </div>
+                  ) : msg.isError ? (
+                    <div
+                      role="alert"
+                      className="flex max-w-[82%] items-start gap-2.5 rounded-2xl border border-red-500/25 bg-red-950/25 px-4 py-3 text-[14px] leading-[1.6] text-red-200"
+                    >
                       <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-red-400" aria-hidden="true" />
-                    )}
-                    <span>{msg.content}</span>
-                  </div>
+                      <span>{msg.content}</span>
+                    </div>
+                  ) : (
+                    <div className="max-w-[86%] space-y-1.5">
+                      <MessageMarkdown content={msg.content} />
+                      <button
+                        type="button"
+                        onClick={() => {
+                          void navigator.clipboard?.writeText(msg.content);
+                          setCopiedId(msg.id);
+                          window.setTimeout(() => setCopiedId((c) => (c === msg.id ? null : c)), 1500);
+                        }}
+                        className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] text-[#6A6A76] transition hover:bg-white/[0.05] hover:text-[#E4E4EA]"
+                      >
+                        {copiedId === msg.id ? (
+                          <Check className="h-3 w-3 text-emerald-400" />
+                        ) : (
+                          <Copy className="h-3 w-3" />
+                        )}
+                        <span>{copiedId === msg.id ? 'Copied' : 'Copy'}</span>
+                      </button>
+                    </div>
+                  )}
                   {!isUser &&
                     !msg.isError &&
                     (msg.collaboration || msg.goalPlan || msg.qualityReview || msg.transparency) && (
@@ -345,14 +367,14 @@ export const ChatInterface: React.FC<ChatInterfaceProps> = ({
 
             {isGenerating && (
               <div className="flex flex-col items-start animate-fade-in" role="status" aria-live="polite">
-                <div className="mb-1.5 flex items-center gap-2 text-[11px] text-[#5C5C66]">
-                  <span>JARVIS</span>
+                <div className="mb-1.5 flex items-center gap-2 text-[11px] text-[#6A6A76]">
+                  <span className="font-medium text-[#D4D4DC]">VISION</span>
                   <span aria-hidden="true">·</span>
-                  <span>Thinking…</span>
+                  <span>Replying…</span>
                 </div>
-                <div className="flex items-center gap-2.5 rounded-2xl border border-white/[0.06] bg-[#0B0B0F] px-4 py-3 text-[14px] text-[#A8A8B3]">
-                  <Loader2 className="h-4 w-4 animate-spin text-[#A78BFA]" aria-hidden="true" />
-                  <span>Generating response via OpenRouter…</span>
+                <div className="flex items-center gap-2 text-[13.5px] text-[#A8A8B3]">
+                  <Loader2 className="h-3.5 w-3.5 animate-spin text-[#EF4444]" aria-hidden="true" />
+                  <span>Thinking…</span>
                 </div>
               </div>
             )}
@@ -402,14 +424,14 @@ export const ChatInterface: React.FC<ChatInterfaceProps> = ({
         <div className="border-t border-white/[0.06] px-6 py-4">
           <form
             onSubmit={handleSubmit}
-            className="mx-auto flex max-w-[720px] items-center gap-2 rounded-2xl border border-white/[0.08] bg-[#0B0B0F] px-3 py-2 focus-within:border-[#7C3AED]/45 transition-colors"
+            className="mx-auto flex max-w-[720px] items-center gap-2 rounded-2xl border border-white/[0.08] bg-[#0B0B0F] px-3 py-2 focus-within:border-[#DC2626]/55 transition-colors"
           >
             <input
               type="text"
               value={draft}
               onChange={(e) => setDraft(e.target.value)}
               disabled={isGenerating}
-              placeholder={isGenerating ? 'Waiting for OpenRouter…' : 'Message JARVIS…'}
+              placeholder={isGenerating ? 'VISION is replying…' : 'Message VISION…'}
               aria-label="Conversation message"
               className="h-9 min-w-0 flex-1 bg-transparent text-[14px] text-[#F2F2F5] placeholder-[#5C5C66] outline-none disabled:opacity-60"
             />
@@ -417,7 +439,7 @@ export const ChatInterface: React.FC<ChatInterfaceProps> = ({
               type="submit"
               disabled={!draft.trim() || isGenerating}
               aria-label={isGenerating ? 'Generating response' : 'Send message'}
-              className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-[#F2F2F5] text-[#050507] transition-colors hover:bg-white disabled:bg-white/[0.08] disabled:text-[#5C5C66]"
+              className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-[#DC2626] text-white transition-colors hover:bg-[#EF4444] disabled:bg-white/[0.08] disabled:text-[#5C5C66]"
             >
               {isGenerating ? (
                 <Loader2 className="h-4 w-4 animate-spin" />

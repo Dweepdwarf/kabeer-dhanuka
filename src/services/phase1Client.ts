@@ -1,5 +1,6 @@
 import { authFetch } from '../lib/firebase';
 import type { EncryptedVaultBundle, VaultStatusSummary } from './encryptedVault';
+import { createStreamingReplyFilter, extractCleanAssistantReply } from './responseSanitizer';
 
 export interface BrainSpecDto {
   id: string;
@@ -113,6 +114,14 @@ export interface StreamMetaEvent {
     state?: string;
     text?: string;
   } | null;
+  emotionState?: {
+    detectedUserEmotion?: string;
+    conversationalIntention?: string;
+    sphereExpression?: string;
+    secondaryEmotions?: string[];
+    confidence?: number;
+    reason?: string;
+  };
 }
 
 export async function fetchBrainsV2(): Promise<BrainsV2Response> {
@@ -256,6 +265,21 @@ export async function streamChatV2(
     privateApproved?: boolean;
     useLlmRouter?: boolean;
     useCache?: boolean;
+    viaVoice?: boolean;
+    language?: string;
+    detectedUserEmotion?: string;
+    conversationalIntention?: string;
+    sphereExpression?: string;
+    cameraState?: 'active' | 'inactive' | 'paused' | 'error' | 'unknown';
+    localVisionContext?: string;
+    visualContextAgeMs?: number | null;
+    activeDetectors?: string[];
+    attachments?: Array<{
+      kind: 'image' | 'screenshot' | 'document_image' | 'video_url';
+      dataUrlOrUrl: string;
+      mimeType?: string;
+      label?: string;
+    }>;
     signal?: AbortSignal;
   },
   callbacks: {
@@ -273,6 +297,16 @@ export async function streamChatV2(
       privateApproved: input.privateApproved,
       useLlmRouter: input.useLlmRouter,
       useCache: input.useCache,
+      viaVoice: input.viaVoice,
+      language: input.language,
+      detectedUserEmotion: input.detectedUserEmotion,
+      conversationalIntention: input.conversationalIntention,
+      sphereExpression: input.sphereExpression,
+      cameraState: input.cameraState,
+      localVisionContext: input.localVisionContext,
+      visualContextAgeMs: input.visualContextAgeMs,
+      activeDetectors: input.activeDetectors,
+      attachments: input.attachments,
     }),
     signal: input.signal,
   });
@@ -286,6 +320,7 @@ export async function streamChatV2(
 
   const reader = res.body.getReader();
   const decoder = new TextDecoder();
+  const filter = createStreamingReplyFilter();
   let buffer = '';
   let currentEvent = 'message';
   let fullText = '';
@@ -317,12 +352,20 @@ export async function streamChatV2(
       if (currentEvent === 'route') {
         callbacks.onRoute?.(parsed as unknown as StreamMetaEvent);
       } else if (currentEvent === 'token') {
-        const delta = typeof parsed.delta === 'string' ? parsed.delta : '';
-        if (delta) {
-          fullText += delta;
-          callbacks.onToken(delta);
+        const rawDelta = typeof parsed.delta === 'string' ? parsed.delta : '';
+        if (rawDelta) {
+          const cleanDelta = filter.push(rawDelta);
+          if (cleanDelta) {
+            fullText += cleanDelta;
+            callbacks.onToken(cleanDelta);
+          }
         }
       } else if (currentEvent === 'done') {
+        const tail = filter.flush();
+        if (tail) {
+          fullText += tail;
+          callbacks.onToken(tail);
+        }
         doneMeta = parsed as unknown as StreamMetaEvent;
         callbacks.onDone?.(doneMeta);
       } else if (currentEvent === 'error') {
@@ -331,7 +374,13 @@ export async function streamChatV2(
     }
   }
 
-  return { text: fullText, doneMeta };
+  const tail = filter.flush();
+  if (tail) {
+    fullText += tail;
+    callbacks.onToken(tail);
+  }
+  const finalClean = extractCleanAssistantReply(fullText).reply;
+  return { text: finalClean || fullText, doneMeta };
 }
 
 export const LAST_BRAIN_STORAGE_KEY = 'jarvis.lastBrain.v1';

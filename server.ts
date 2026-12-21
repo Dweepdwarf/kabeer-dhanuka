@@ -2,6 +2,7 @@ import dotenv from 'dotenv';
 import express from 'express';
 import fs from 'node:fs';
 import http from 'node:http';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
@@ -12,6 +13,32 @@ import {
   sanitizeDatabaseError,
   validateNeonConnectionUrl,
 } from './src/db/index.ts';
+import {
+  buildUnifiedVisionSystemPrompt,
+  getCentralModelConfig,
+  updateCentralModelConfig,
+  VISION_CENTRAL_MODEL_ID,
+  VISION_EMOTIONS_22,
+  VISION_IDENTITY_PROFILE,
+} from './src/config/visionModelConfig.ts';
+import {
+  callVisionUnifiedModel,
+  checkCentralModelAvailability,
+  getApiHealthSnapshot,
+  type VisionMediaAttachment,
+  VisionApiError,
+} from './src/services/visionUnifiedClient.ts';
+import {
+  executeVisionTool,
+  listVisionTools,
+} from './src/services/visionToolExecutor.ts';
+import {
+  createStreamingReplyFilter,
+  detectLocalEmotionSignal,
+  extractCleanAssistantReply,
+  sanitizeConversationHistory,
+  sanitizeForSpeech,
+} from './src/services/responseSanitizer.ts';
 import {
   discoverFreeOpenRouterModels,
   getBrainById,
@@ -140,12 +167,15 @@ import {
 import {
   DEFAULT_ELEVENLABS_FAST_MODEL,
   DEFAULT_ELEVENLABS_MULTILINGUAL_MODEL,
+  DEFAULT_ELEVENLABS_VOICE_ID,
   listElevenLabsVoices,
   sanitizeElevenLabsVoiceId,
+  streamElevenLabsTts,
   verifyElevenLabsKey,
 } from './src/services/voice/elevenLabsService.ts';
 import {
   synthesizeWithFallback,
+  TtsUnavailableError,
   type TtsEngineId,
 } from './src/services/voice/ttsGateway.ts';
 import {
@@ -259,7 +289,6 @@ import {
 } from './src/services/credentialVaultContract.ts';
 import { mountPhase5Routes } from './src/services/phase5/serverRoutes.ts';
 import { mountPhase6Routes } from './src/services/phase6/serverRoutes.ts';
-import { mountProviderRoutes } from './src/services/providers/serverRoutes.ts';
 import { multiProviderOrchestrator } from './src/services/providers/orchestrator.ts';
 import { clearProviderCooldowns, listDiscoveredModels } from './src/services/providers/providerStore.ts';
 import type { TaskKind } from './src/services/providers/types.ts';
@@ -438,26 +467,19 @@ async function startServer() {
     const scopeKey = getScopeFromReq(req);
     const openRouterStatus = credentialVault.getStatus(scopeKey, 'openrouter');
     const elevenLabsStatus = credentialVault.getStatus(scopeKey, 'elevenlabs');
+    const voiceIdStatus = credentialVault.getStatus(scopeKey, 'elevenlabs_voice_id');
     const voiceSettings = loadVoiceSettings(scopeKey);
+    const effectiveVoiceId = sanitizeElevenLabsVoiceId(
+      credentialVault.getSecret(scopeKey, 'elevenlabs_voice_id') ||
+        voiceSettings.elevenLabsVoiceId ||
+        DEFAULT_ELEVENLABS_VOICE_ID,
+    );
     const prefs = getUserAiPreferences(scopeKey);
-    const engineStatus = await localTtsEngine.getStatus();
-    const pythonStatus = await pythonTtsEngine.getStatus();
     const localAudioEngine = getLocalAudioEngineStatus();
 
-    let notes: string;
-    if (elevenLabsStatus.configured) {
-      notes =
-        'ElevenLabs streaming TTS is primary (Flash v2.5 for EN/HI, v3 for UR/AS) with automatic Kokoro → Piper → Browser fallback.';
-    } else if (pythonStatus.offlineReady) {
-      notes =
-        'ElevenLabs key not configured yet — falling back to local Python Piper ONNX. Add your ElevenLabs key in Settings → Voice Studio for primary streaming TTS.';
-    } else if (engineStatus.offlineReady) {
-      notes =
-        'ElevenLabs key not configured yet — falling back to local Kokoro-82M ONNX. Add your ElevenLabs key in Settings → Voice Studio for primary streaming TTS.';
-    } else {
-      notes =
-        'Add an ElevenLabs API key in Settings → Voice Studio for primary streaming TTS, or use Browser TTS fallback.';
-    }
+    const notes = elevenLabsStatus.configured
+      ? 'ElevenLabs is the exclusive TTS provider (Flash v2.5 for EN/HI, v3 for UR/AS). No fallback voice providers are active.'
+      : 'ElevenLabs API key is not configured. Add it in Settings → Security & Connections → API Keys to enable voice generation.';
 
     res.json({
       ok: true,
@@ -465,32 +487,27 @@ async function startServer() {
       openRouterSource: openRouterStatus.source,
       elevenLabsConfigured: elevenLabsStatus.configured,
       elevenLabsSource: elevenLabsStatus.source,
-      elevenLabsVoiceId: voiceSettings.elevenLabsVoiceId,
+      elevenLabsVoiceId: effectiveVoiceId,
+      elevenLabsVoiceIdSource: voiceIdStatus.source,
       elevenLabsFastModel: voiceSettings.elevenLabsFastModel || DEFAULT_ELEVENLABS_FAST_MODEL,
       elevenLabsMultilingualModel:
         voiceSettings.elevenLabsMultilingualModel || DEFAULT_ELEVENLABS_MULTILINGUAL_MODEL,
-      fallbackChain: ['elevenlabs', 'kokoro', 'piper', 'browser'],
-      pythonTtsReady: pythonStatus.offlineReady,
-      pythonTtsLoaded: pythonStatus.loaded,
-      pythonTtsEngine: pythonStatus.engine,
-      pythonTtsModels: pythonStatus.installedModels,
-      nativeTtsReady: engineStatus.offlineReady,
-      nativeTtsLoaded: engineStatus.loaded,
-      nativeTtsInstalled: engineStatus.installed,
-      nativeTtsEngine: elevenLabsStatus.configured
-        ? 'elevenlabs-hybrid'
-        : engineStatus.offlineReady
-          ? engineStatus.engine
-          : pythonStatus.offlineReady
-            ? pythonStatus.engine
-            : 'browser',
+      fallbackChain: ['elevenlabs'],
+      pythonTtsReady: false,
+      pythonTtsLoaded: false,
+      pythonTtsEngine: 'disabled',
+      pythonTtsModels: [],
+      nativeTtsReady: elevenLabsStatus.configured,
+      nativeTtsLoaded: elevenLabsStatus.configured,
+      nativeTtsInstalled: elevenLabsStatus.configured,
+      nativeTtsEngine: 'elevenlabs',
       nativeVoiceProfileId: prefs.nativeVoiceProfileId,
       defaultSpeakingStyle: prefs.defaultSpeakingStyle,
       localAudioEngine,
       chatConfigured: openRouterStatus.configured,
       chatProvider: openRouterStatus.configured ? 'openrouter' : null,
-      chatModel: prefs.primaryModel,
-      fallbackModel: prefs.fallbackModel,
+      chatModel: VISION_CENTRAL_MODEL_ID,
+      fallbackModel: null,
       languages: {
         supported: ['en-GB', 'en-IN', 'hi-IN', 'ur-PK', 'as-IN'],
         planned: [],
@@ -531,8 +548,8 @@ async function startServer() {
   app.delete('/api/credentials', optionalAuth, (req: AuthRequest, res) => {
     const scopeKey = getScopeFromReq(req);
     const removed = clearScopeCredentials(scopeKey);
-    if (removed.includes('neon')) {
-      reconfigureNeonPool(null);
+    if (removed.includes('elevenlabs_voice_id')) {
+      saveVoiceSettings(scopeKey, { elevenLabsVoiceId: DEFAULT_ELEVENLABS_VOICE_ID });
     }
     res.json({
       ok: true,
@@ -558,28 +575,14 @@ async function startServer() {
     if (provider === 'openrouter' && !/^sk-or-/i.test(apiKey)) {
       res.status(400).json({
         code: 'INVALID_API_KEY',
-        error: 'Invalid OpenRouter API key format. Expected a key starting with "sk-or-". (Did you paste a database URL or another key?)',
+        error: 'Invalid OpenRouter API key format. Expected a key starting with "sk-or-".',
       });
       return;
     }
-    if (provider === 'groq' && !apiKey.startsWith('gsk_')) {
+    if (provider === 'elevenlabs_voice_id' && !/^[a-zA-Z0-9_-]{4,64}$/.test(apiKey)) {
       res.status(400).json({
-        code: 'INVALID_API_KEY',
-        error: 'Invalid Groq API key format. Expected a key starting with "gsk_".',
-      });
-      return;
-    }
-    if (provider === 'cerebras' && !apiKey.startsWith('csk-')) {
-      res.status(400).json({
-        code: 'INVALID_API_KEY',
-        error: 'Invalid Cerebras API key format. Expected a key starting with "csk-".',
-      });
-      return;
-    }
-    if (provider === 'neon' && !/^postgres(?:ql)?:\/\//i.test(apiKey)) {
-      res.status(400).json({
-        code: 'INVALID_REQUEST',
-        error: 'Invalid Neon PostgreSQL URL. Expected a URL starting with "postgresql://".',
+        code: 'INVALID_VOICE_ID',
+        error: 'Invalid ElevenLabs Voice ID format. Expected 4–64 alphanumeric, hyphen, or underscore characters.',
       });
       return;
     }
@@ -632,8 +635,8 @@ async function startServer() {
       if (provider === 'openrouter') {
         neuralRequestManager.resetState();
         clearProviderCooldowns(scopeKey, 'openrouter');
-      } else if (provider === 'groq' || provider === 'cerebras') {
-        clearProviderCooldowns(scopeKey, provider);
+      } else if (provider === 'elevenlabs_voice_id') {
+        saveVoiceSettings(scopeKey, { elevenLabsVoiceId: apiKey });
       }
       if (body?.skipTest !== true) {
         credentialVault.recordVerification(scopeKey, provider, true);
@@ -719,81 +722,48 @@ async function startServer() {
       return;
     }
 
-    if (provider !== 'openrouter') {
-      try {
-        let testOk = false;
-        let detail = '';
-        if (provider === 'groq') {
-          const r = await fetch('https://api.groq.com/openai/v1/models', {
-            headers: { Authorization: `Bearer ${keyToTest}` },
-          });
-          const j = (await r.json().catch(() => ({}))) as { data?: unknown[]; error?: { message?: string } };
-          testOk = r.ok && Array.isArray(j.data);
-          detail = testOk ? `Connected to Groq (${j.data?.length ?? 0} models).` : j.error?.message || `HTTP ${r.status}`;
-        } else if (provider === 'cerebras') {
-          const r = await fetch('https://api.cerebras.ai/v1/models', {
-            headers: { Authorization: `Bearer ${keyToTest}` },
-          });
-          const j = (await r.json().catch(() => ({}))) as { data?: unknown[]; error?: { message?: string } };
-          testOk = r.ok && Array.isArray(j.data);
-          detail = testOk ? `Connected to Cerebras (${j.data?.length ?? 0} models).` : j.error?.message || `HTTP ${r.status}`;
-        } else if (provider === 'telegram_bot') {
-          const r = await fetch(`https://api.telegram.org/bot${encodeURIComponent(keyToTest)}/getMe`);
-          const j = (await r.json().catch(() => ({}))) as { ok?: boolean; result?: { username?: string }; description?: string };
-          testOk = r.ok && j.ok === true;
-          detail = testOk ? `Connected as @${j.result?.username ?? 'bot'}` : j.description || `HTTP ${r.status}`;
-        } else if (provider === 'discord_bot') {
-          const r = await fetch('https://discord.com/api/v10/users/@me', { headers: { Authorization: `Bot ${keyToTest}` } });
-          const j = (await r.json().catch(() => ({}))) as { username?: string; message?: string };
-          testOk = r.ok && Boolean(j.username);
-          detail = testOk ? `Connected as ${j.username}` : j.message || `HTTP ${r.status}`;
-        } else if (provider === 'google_maps') {
-          const r = await fetch(
-            `https://maps.googleapis.com/maps/api/distancematrix/json?origins=Mumbai&destinations=Pune&key=${encodeURIComponent(keyToTest)}`,
-          );
-          const j = (await r.json().catch(() => ({}))) as { status?: string; error_message?: string };
-          testOk = r.ok && j.status === 'OK';
-          detail = testOk ? 'Google Maps API key verified.' : j.error_message || `Status: ${j.status ?? r.status}`;
-        } else if (provider === 'youtube_api') {
-          const r = await fetch(
-            `https://www.googleapis.com/youtube/v3/videos?part=id&id=dQw4w9WgXcQ&key=${encodeURIComponent(keyToTest)}`,
-          );
-          const j = (await r.json().catch(() => ({}))) as { error?: { message?: string } };
-          testOk = r.ok;
-          detail = testOk ? 'YouTube Data API key verified.' : j.error?.message || `HTTP ${r.status}`;
-        } else if (provider === 'whatsapp_token') {
-          const phoneId = credentialVault.getSecret(scopeKey, 'whatsapp_phone_id');
-          if (!phoneId) {
-            testOk = false;
-            detail = 'Save WhatsApp Phone Number ID first to test the token.';
-          } else {
-            const r = await fetch(`https://graph.facebook.com/v21.0/${encodeURIComponent(phoneId)}`, {
-              headers: { Authorization: `Bearer ${keyToTest}` },
-            });
-            const j = (await r.json().catch(() => ({}))) as { display_phone_number?: string; error?: { message?: string } };
-            testOk = r.ok;
-            detail = testOk ? `Verified (${j.display_phone_number ?? phoneId})` : j.error?.message || `HTTP ${r.status}`;
-          }
-        } else {
-          testOk = true;
-          detail = 'Stored securely in encrypted vault.';
-        }
-
-        if (!suppliedKey) {
-          credentialVault.recordVerification(scopeKey, provider, testOk, testOk ? null : detail);
-        }
-        if (!testOk) {
-          res.status(400).json({ ok: false, provider, error: detail });
-          return;
-        }
-        res.json({ ok: true, provider, message: detail, status: credentialVault.getStatus(scopeKey, provider) });
-        return;
-      } catch (err) {
-        const msg = err instanceof Error ? err.message : 'Connection test failed.';
-        if (!suppliedKey) credentialVault.recordVerification(scopeKey, provider, false, msg);
-        res.status(500).json({ ok: false, provider, error: msg });
+    if (provider === 'elevenlabs_voice_id') {
+      const elKey = credentialVault.getSecret(scopeKey, 'elevenlabs');
+      if (!elKey) {
+        res.status(503).json({
+          ok: false,
+          provider: 'elevenlabs_voice_id',
+          error: 'Save your ElevenLabs API key first to verify this Voice ID against ElevenLabs.',
+        });
         return;
       }
+      const voicesRes = await listElevenLabsVoices(elKey);
+      if (!voicesRes.ok) {
+        if (!suppliedKey) {
+          credentialVault.recordVerification(scopeKey, 'elevenlabs_voice_id', false, voicesRes.message);
+        }
+        res.status(voicesRes.status).json({
+          ok: false,
+          provider: 'elevenlabs_voice_id',
+          error: voicesRes.message,
+        });
+        return;
+      }
+      const match = voicesRes.voices.find((v) => v.voiceId === keyToTest);
+      const ok = Boolean(match);
+      const message = match
+        ? `Voice ID verified: ${match.name}${match.accent ? ` (${match.accent})` : ''}.`
+        : `Voice ID "${keyToTest}" was not found in your ElevenLabs account voices.`;
+      if (!suppliedKey) {
+        credentialVault.recordVerification(scopeKey, 'elevenlabs_voice_id', ok, ok ? null : message);
+      }
+      if (!ok) {
+        res.status(404).json({ ok: false, provider: 'elevenlabs_voice_id', error: message });
+        return;
+      }
+      res.json({
+        ok: true,
+        provider: 'elevenlabs_voice_id',
+        message,
+        voice: match,
+        status: credentialVault.getStatus(scopeKey, 'elevenlabs_voice_id'),
+      });
+      return;
     }
 
     const testRes = await testOpenRouterConnection(keyToTest);
@@ -1141,91 +1111,20 @@ async function startServer() {
           ? body.language
           : 'auto';
 
-      const requestedProvider =
-        body.provider === 'native' || body.provider === 'python-piper' || body.provider === 'elevenlabs'
-          ? body.provider
-          : 'elevenlabs';
-
-      if (requestedProvider === 'elevenlabs') {
-        const voiceSettings = loadVoiceSettings(scopeKey);
-        const elevenLabsApiKey = credentialVault.getSecret(scopeKey, 'elevenlabs');
-        const gwRes = await synthesizeWithFallback({
-          text: body.text,
-          preferredEngine: 'elevenlabs',
-          elevenLabsApiKey,
-          elevenLabsVoiceId: voiceSettings.elevenLabsVoiceId,
-          elevenLabsFastModel: voiceSettings.elevenLabsFastModel,
-          elevenLabsMultilingualModel: voiceSettings.elevenLabsMultilingualModel,
-          nativeVoiceProfileId:
-            typeof body.profileId === 'string' && body.profileId.trim()
-              ? body.profileId.trim()
-              : prefs.nativeVoiceProfileId,
-          style: styleParam,
-          emotion: typeof body.emotion === 'string' ? (body.emotion as EmotionKey) : undefined,
-          userEmotion:
-            typeof body.userEmotion === 'string' ? (body.userEmotion as EmotionKey) : undefined,
-          emotionalDeliveryEnabled:
-            typeof body.emotionalDeliveryEnabled === 'boolean'
-              ? body.emotionalDeliveryEnabled
-              : true,
-          languagePref:
-            body.language === 'en-GB' || body.language === 'en-IN' || body.language === 'hi-IN' || body.language === 'ur-PK' || body.language === 'as-IN'
-              ? body.language
-              : 'auto',
-          hinglishSwitching: body.hinglishSwitching !== false,
-          speed: typeof body.speed === 'number' ? body.speed : undefined,
-          expressiveness: typeof body.expressiveness === 'number' ? body.expressiveness : undefined,
-          intensity: typeof body.intensity === 'number' ? body.intensity : undefined,
-          stability: voiceSettings.stability,
-          similarityBoost: voiceSettings.similarityBoost,
-          styleExaggeration: voiceSettings.styleExaggeration,
-          abortSignal: abortController.signal,
-        });
-
-        if (abortController.signal.aborted || res.writableEnded) return;
-        res.setHeader('Cache-Control', 'no-store');
-        res.setHeader('X-Content-Type-Options', 'nosniff');
-        res.setHeader('X-Jarvis-Engine', sanitizeHeaderValue(gwRes.engine));
-        res.setHeader('X-Vision-Engine', sanitizeHeaderValue(gwRes.engine));
-        res.setHeader('X-Jarvis-Voice', sanitizeHeaderValue(gwRes.voiceId));
-        res.setHeader('X-Vision-Model', sanitizeHeaderValue(gwRes.modelId));
-        res.setHeader('X-Jarvis-Lang', sanitizeHeaderValue(gwRes.detectedLang));
-        res.setHeader('X-Vision-Fallback-Used', String(gwRes.fallbackUsed));
-        res.setHeader('X-Vision-Fallback-Reason', sanitizeHeaderValue(gwRes.fallbackReason ?? ''));
-        res.setHeader('X-Jarvis-Synth-Ms', String(gwRes.ttfbMs));
-
-        if (gwRes.engine === 'browser' || (!gwRes.stream && !gwRes.buffer)) {
-          res.status(503).json({
-            code: 'TTS_FALLBACK_BROWSER',
-            error: gwRes.fallbackReason || 'ElevenLabs API key not configured and no local TTS model installed.',
-            fallback: 'browser',
-          });
-          return;
-        }
-        res.setHeader('Content-Type', gwRes.contentType);
-        if (gwRes.buffer) {
-          res.send(gwRes.buffer);
-          return;
-        }
-        if (gwRes.stream) {
-          res.flushHeaders?.();
-          const reader = gwRes.stream.getReader();
-          while (!abortController.signal.aborted) {
-            const { done, value } = await reader.read();
-            if (done) break;
-            if (value && value.byteLength > 0) res.write(Buffer.from(value));
-          }
-          if (!res.writableEnded) res.end();
-          return;
-        }
-      }
-
-      const pythonStatus = await pythonTtsEngine.getStatus();
-      const usePythonPiper = requestedProvider === 'python-piper' && pythonStatus.offlineReady;
-
-      const synthParams = {
+      const voiceSettings = loadVoiceSettings(scopeKey);
+      const elevenLabsApiKey = credentialVault.getSecret(scopeKey, 'elevenlabs');
+      const lockedVoiceId = sanitizeElevenLabsVoiceId(
+        credentialVault.getSecret(scopeKey, 'elevenlabs_voice_id') ||
+          voiceSettings.elevenLabsVoiceId,
+      );
+      const gwRes = await synthesizeWithFallback({
         text: body.text,
-        profileId:
+        preferredEngine: 'elevenlabs',
+        elevenLabsApiKey,
+        elevenLabsVoiceId: lockedVoiceId,
+        elevenLabsFastModel: voiceSettings.elevenLabsFastModel,
+        elevenLabsMultilingualModel: voiceSettings.elevenLabsMultilingualModel,
+        nativeVoiceProfileId:
           typeof body.profileId === 'string' && body.profileId.trim()
             ? body.profileId.trim()
             : prefs.nativeVoiceProfileId,
@@ -1237,39 +1136,51 @@ async function startServer() {
           typeof body.emotionalDeliveryEnabled === 'boolean'
             ? body.emotionalDeliveryEnabled
             : true,
-        languagePref: langPref,
+        languagePref:
+          body.language === 'en-GB' || body.language === 'en-IN' || body.language === 'hi-IN' || body.language === 'ur-PK' || body.language === 'as-IN'
+            ? body.language
+            : langPref,
         hinglishSwitching: body.hinglishSwitching !== false,
         speed: typeof body.speed === 'number' ? body.speed : undefined,
         expressiveness: typeof body.expressiveness === 'number' ? body.expressiveness : undefined,
         intensity: typeof body.intensity === 'number' ? body.intensity : undefined,
+        stability: voiceSettings.stability,
+        similarityBoost: voiceSettings.similarityBoost,
+        styleExaggeration: voiceSettings.styleExaggeration,
         abortSignal: abortController.signal,
-      };
-
-      const result = usePythonPiper
-        ? await pythonTtsEngine.synthesizeSpeech(synthParams)
-        : await localTtsEngine.synthesizeSpeech(synthParams);
+      });
 
       if (abortController.signal.aborted || res.writableEnded) return;
-
-      res.setHeader('Content-Type', 'audio/wav');
       res.setHeader('Cache-Control', 'no-store');
       res.setHeader('X-Content-Type-Options', 'nosniff');
-      res.setHeader('X-Jarvis-Engine', usePythonPiper ? 'piper-python-onnx' : 'kokoro-onnx');
-      res.setHeader('X-Jarvis-Voice', result.profileId);
-      res.setHeader('X-Jarvis-Style', result.styleUsed);
-      res.setHeader('X-Jarvis-Lang', result.detectedLang);
-      res.setHeader('X-Jarvis-Code-Switched', String(result.isCodeSwitched));
-      res.setHeader('X-Jarvis-Synth-Ms', String(result.synthMs));
-      res.setHeader('X-Jarvis-Init-Ms', String(result.initMs));
-      res.setHeader('X-Jarvis-Duration-Ms', String(result.audioDurationMs));
-      res.setHeader('X-Jarvis-Rtf', String(result.rtf));
-      res.setHeader('X-Jarvis-Phoneme-Engine', result.phonemeEngine);
-      res.send(result.wav);
+      res.setHeader('X-Jarvis-Engine', sanitizeHeaderValue(gwRes.engine));
+      res.setHeader('X-Vision-Engine', sanitizeHeaderValue(gwRes.engine));
+      res.setHeader('X-Jarvis-Voice', sanitizeHeaderValue(gwRes.voiceId));
+      res.setHeader('X-Vision-Model', sanitizeHeaderValue(gwRes.modelId));
+      res.setHeader('X-Jarvis-Lang', sanitizeHeaderValue(gwRes.detectedLang));
+      res.setHeader('X-Vision-Fallback-Used', 'false');
+      res.setHeader('X-Jarvis-Synth-Ms', String(gwRes.ttfbMs));
+      res.setHeader('Content-Type', gwRes.contentType);
+      res.flushHeaders?.();
+      const reader = gwRes.stream.getReader();
+      while (!abortController.signal.aborted) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (value && value.byteLength > 0) res.write(Buffer.from(value));
+      }
+      if (!res.writableEnded) res.end();
     } catch (err) {
       if (abortController.signal.aborted || res.writableEnded) return;
-      res.status(500).json({
-        code: 'TTS_SYNTHESIS_ERROR',
-        error: err instanceof Error ? err.message : 'Local native voice synthesis failed.',
+      if (err instanceof TtsUnavailableError) {
+        res.status(err.httpStatus).json({
+          code: err.code,
+          error: err.message,
+        });
+        return;
+      }
+      res.status(502).json({
+        code: 'ELEVENLABS_UNAVAILABLE',
+        error: err instanceof Error ? err.message : 'ElevenLabs voice synthesis failed.',
       });
     } finally {
       res.off('close', onClose);
@@ -1334,7 +1245,8 @@ async function startServer() {
 
   app.post('/api/voice/tts/stream', optionalAuth, async (req: AuthRequest, res) => {
     const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
-    const text = typeof body.text === 'string' ? body.text.trim() : '';
+    const rawText = typeof body.text === 'string' ? body.text.trim() : '';
+    const text = sanitizeForSpeech(rawText);
     if (!text) {
       res.status(400).json({ code: 'INVALID_REQUEST', error: 'text string is required.' });
       return;
@@ -1378,17 +1290,14 @@ async function startServer() {
                   ? 'en-GB'
                   : 'auto';
 
-      const preferredRaw = typeof body.preferredEngine === 'string' ? body.preferredEngine : voiceSettings.primaryTts;
-      const preferredEngine: TtsEngineId =
-        preferredRaw === 'elevenlabs' || preferredRaw === 'kokoro' || preferredRaw === 'piper' || preferredRaw === 'browser'
-          ? preferredRaw
-          : 'elevenlabs';
+      const preferredEngine: TtsEngineId = 'elevenlabs';
 
-      // Always enforce the single locked ElevenLabs voice ID across all 22 brains unless overridden in settings
+      // Always enforce the single locked ElevenLabs Voice ID across all 22 brains
       const lockedVoiceId = sanitizeElevenLabsVoiceId(
         typeof body.elevenLabsVoiceId === 'string' && body.elevenLabsVoiceId.trim()
           ? body.elevenLabsVoiceId
-          : voiceSettings.elevenLabsVoiceId,
+          : credentialVault.getSecret(scopeKey, 'elevenlabs_voice_id') ||
+            voiceSettings.elevenLabsVoiceId,
       );
 
       const result = await synthesizeWithFallback({
@@ -1410,13 +1319,26 @@ async function startServer() {
             ? body.emotionalDeliveryEnabled
             : true,
         languagePref: langPref,
-        hinglishSwitching: body.hinglishSwitching !== false,
-        speed: typeof body.speed === 'number' ? body.speed : undefined,
+        hinglishSwitching:
+          typeof body.hinglishSwitching === 'boolean'
+            ? body.hinglishSwitching
+            : voiceSettings.hinglishSwitching,
+        speed: typeof body.speed === 'number' ? body.speed : voiceSettings.speakingSpeed,
         expressiveness: typeof body.expressiveness === 'number' ? body.expressiveness : undefined,
         intensity: typeof body.intensity === 'number' ? body.intensity : undefined,
-        stability: voiceSettings.stability,
-        similarityBoost: voiceSettings.similarityBoost,
-        styleExaggeration: voiceSettings.styleExaggeration,
+        stability: typeof body.stability === 'number' ? body.stability : voiceSettings.stability,
+        similarityBoost:
+          typeof body.similarityBoost === 'number'
+            ? body.similarityBoost
+            : voiceSettings.similarityBoost,
+        styleExaggeration:
+          typeof body.styleExaggeration === 'number'
+            ? body.styleExaggeration
+            : voiceSettings.styleExaggeration,
+        useSpeakerBoost:
+          typeof body.speakerBoost === 'boolean'
+            ? body.speakerBoost
+            : voiceSettings.speakerBoost,
         brainId: typeof body.brainId === 'string' ? body.brainId.slice(0, 64) : undefined,
         abortSignal: abortController.signal,
       });
@@ -1425,64 +1347,197 @@ async function startServer() {
 
       res.setHeader('Cache-Control', 'no-store');
       res.setHeader('X-Content-Type-Options', 'nosniff');
-      res.setHeader('X-Vision-Engine', sanitizeHeaderValue(result.engine));
+      res.setHeader('X-Vision-Engine', 'elevenlabs');
       res.setHeader('X-Vision-Voice', sanitizeHeaderValue(result.voiceId));
       res.setHeader('X-Vision-Model', sanitizeHeaderValue(result.modelId));
       res.setHeader('X-Vision-Lang', sanitizeHeaderValue(result.detectedLang));
-      res.setHeader('X-Vision-Fallback-Used', String(result.fallbackUsed));
-      res.setHeader('X-Vision-Attempted', sanitizeHeaderValue(result.attempted.join(',')));
-      res.setHeader('X-Vision-Fallback-Reason', sanitizeHeaderValue(result.fallbackReason ?? ''));
+      res.setHeader('X-Vision-Fallback-Used', 'false');
+      res.setHeader('X-Vision-Attempted', 'elevenlabs');
+      res.setHeader('X-Vision-Fallback-Reason', '');
       res.setHeader('X-Vision-TTFB-Ms', String(result.ttfbMs));
       res.setHeader('X-Vision-Output-Format', sanitizeHeaderValue(result.outputFormat));
       res.setHeader('X-Vision-Sample-Rate', String(result.sampleRate));
-
-      if (result.engine === 'browser' || (!result.stream && !result.buffer)) {
-        res.status(200).json({
-          ok: true,
-          fallback: 'browser',
-          engine: result.engine,
-          fallbackUsed: result.fallbackUsed,
-          attempted: result.attempted,
-          fallbackReason: result.fallbackReason,
-          detectedLang: result.detectedLang,
-          voiceId: result.voiceId,
-          modelId: result.modelId,
-          ttfbMs: result.ttfbMs,
-        });
-        return;
-      }
-
       res.setHeader('Content-Type', result.contentType);
 
-      if (result.buffer) {
-        res.send(result.buffer);
-        return;
-      }
-
-      if (result.stream) {
-        res.flushHeaders?.();
-        const reader = result.stream.getReader();
-        try {
-          while (!abortController.signal.aborted) {
-            const { done, value } = await reader.read();
-            if (done) break;
-            if (value && value.byteLength > 0) {
-              res.write(Buffer.from(value));
-            }
+      res.flushHeaders?.();
+      const reader = result.stream.getReader();
+      try {
+        while (!abortController.signal.aborted) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          if (value && value.byteLength > 0) {
+            res.write(Buffer.from(value));
           }
-          if (!res.writableEnded) {
-            res.end();
-          }
-        } catch {
-          await reader.cancel().catch(() => {});
-          if (!res.writableEnded) res.end();
         }
+        if (!res.writableEnded) {
+          res.end();
+        }
+      } catch {
+        await reader.cancel().catch(() => {});
+        if (!res.writableEnded) res.end();
       }
     } catch (err) {
       if (abortController.signal.aborted || res.writableEnded) return;
-      res.status(500).json({
-        code: 'TTS_STREAM_ERROR',
-        error: err instanceof Error ? err.message : 'Streaming TTS synthesis failed.',
+      if (err instanceof TtsUnavailableError) {
+        res.status(err.httpStatus).json({
+          code: err.code,
+          error: err.message,
+        });
+        return;
+      }
+      res.status(502).json({
+        code: 'ELEVENLABS_UNAVAILABLE',
+        error: err instanceof Error ? err.message : 'ElevenLabs streaming TTS failed.',
+      });
+    } finally {
+      res.off('close', onClose);
+    }
+  });
+
+  // --- Cached ElevenLabs Voice Preview Studio Endpoint (zero fallback) ---
+  const previewCache = new Map<
+    string,
+    {
+      buffer: Buffer;
+      contentType: string;
+      modelId: string;
+      voiceId: string;
+      detectedLang: string;
+      ttfbMs: number;
+      createdAt: number;
+    }
+  >();
+  const PREVIEW_CACHE_MAX = 24;
+  const PREVIEW_CACHE_TTL_MS = 15 * 60 * 1000;
+
+  app.post('/api/voice/elevenlabs/preview', optionalAuth, async (req: AuthRequest, res) => {
+    const scopeKey = getScopeFromReq(req);
+    const elevenLabsApiKey = credentialVault.getSecret(scopeKey, 'elevenlabs');
+    if (!elevenLabsApiKey) {
+      res.status(503).json({
+        ok: false,
+        code: 'ELEVENLABS_KEY_MISSING',
+        error: 'ElevenLabs API key is not configured. Add ELEVENLABS_API_KEY in Connections & Security to preview voices.',
+      });
+      return;
+    }
+
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+    const rawText = typeof body.text === 'string' ? body.text.trim() : '';
+    const cleanedPreview = sanitizeForSpeech(rawText);
+    const text = (cleanedPreview || 'Systems online. All neural modules are operating within nominal parameters.').slice(0, 500);
+    const voiceSettings = loadVoiceSettings(scopeKey);
+    const voiceId = sanitizeElevenLabsVoiceId(
+      typeof body.voiceId === 'string' && body.voiceId.trim()
+        ? body.voiceId
+        : credentialVault.getSecret(scopeKey, 'elevenlabs_voice_id') || voiceSettings.elevenLabsVoiceId,
+    );
+    const rawLang = typeof body.language === 'string' ? body.language : voiceSettings.language;
+    const langPref: NativeLanguagePref =
+      rawLang === 'en-GB' || rawLang === 'en-IN' || rawLang === 'hi-IN' || rawLang === 'ur-PK' || rawLang === 'as-IN'
+        ? rawLang
+        : rawLang === 'hi'
+          ? 'hi-IN'
+          : rawLang === 'ur'
+            ? 'ur-PK'
+            : rawLang === 'as'
+              ? 'as-IN'
+              : rawLang === 'en'
+                ? 'en-GB'
+                : 'auto';
+
+    const speed = typeof body.speed === 'number' ? Math.max(0.7, Math.min(1.2, body.speed)) : voiceSettings.speakingSpeed;
+    const stability = typeof body.stability === 'number' ? Math.max(0, Math.min(1, body.stability)) : voiceSettings.stability;
+    const similarityBoost = typeof body.similarityBoost === 'number' ? Math.max(0, Math.min(1, body.similarityBoost)) : voiceSettings.similarityBoost;
+    const styleExaggeration = typeof body.styleExaggeration === 'number' ? Math.max(0, Math.min(1, body.styleExaggeration)) : voiceSettings.styleExaggeration;
+    const speakerBoost = typeof body.speakerBoost === 'boolean' ? body.speakerBoost : voiceSettings.speakerBoost;
+    const regenerate = body.regenerate === true;
+
+    const cacheKey = `${voiceId}|${langPref}|${speed.toFixed(2)}|${stability.toFixed(2)}|${similarityBoost.toFixed(2)}|${styleExaggeration.toFixed(2)}|${speakerBoost ? 1 : 0}|${text}`;
+
+    if (!regenerate) {
+      const hit = previewCache.get(cacheKey);
+      if (hit && Date.now() - hit.createdAt < PREVIEW_CACHE_TTL_MS) {
+        // Refresh LRU order
+        previewCache.delete(cacheKey);
+        previewCache.set(cacheKey, hit);
+        res.setHeader('Cache-Control', 'no-store');
+        res.setHeader('X-Content-Type-Options', 'nosniff');
+        res.setHeader('X-Vision-Preview-Cache', 'hit');
+        res.setHeader('X-Vision-Voice', sanitizeHeaderValue(hit.voiceId));
+        res.setHeader('X-Vision-Model', sanitizeHeaderValue(hit.modelId));
+        res.setHeader('X-Vision-Lang', sanitizeHeaderValue(hit.detectedLang));
+        res.setHeader('X-Vision-TTFB-Ms', String(hit.ttfbMs));
+        res.setHeader('Content-Type', hit.contentType);
+        res.send(hit.buffer);
+        return;
+      }
+    }
+
+    const abortController = new AbortController();
+    const onClose = () => {
+      if (!res.writableEnded) abortController.abort();
+    };
+    res.on('close', onClose);
+
+    try {
+      const result = await streamElevenLabsTts({
+        apiKey: elevenLabsApiKey,
+        voiceId,
+        text,
+        languagePref: langPref,
+        fastModel: voiceSettings.elevenLabsFastModel,
+        multilingualModel: voiceSettings.elevenLabsMultilingualModel,
+        stability,
+        similarityBoost,
+        styleExaggeration,
+        speed,
+        useSpeakerBoost: speakerBoost,
+        emotionalDeliveryEnabled: false,
+        preferPcm24k: false,
+        abortSignal: abortController.signal,
+      });
+
+      const chunks: Buffer[] = [];
+      const reader = result.stream.getReader();
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (value && value.byteLength > 0) chunks.push(Buffer.from(value));
+      }
+      const buffer = Buffer.concat(chunks);
+
+      if (previewCache.size >= PREVIEW_CACHE_MAX) {
+        const oldestKey = previewCache.keys().next().value;
+        if (oldestKey) previewCache.delete(oldestKey);
+      }
+      previewCache.set(cacheKey, {
+        buffer,
+        contentType: result.contentType,
+        modelId: result.modelId,
+        voiceId: result.voiceId,
+        detectedLang: result.detectedLang,
+        ttfbMs: result.ttfbMs,
+        createdAt: Date.now(),
+      });
+
+      if (abortController.signal.aborted || res.writableEnded) return;
+      res.setHeader('Cache-Control', 'no-store');
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      res.setHeader('X-Vision-Preview-Cache', 'miss');
+      res.setHeader('X-Vision-Voice', sanitizeHeaderValue(result.voiceId));
+      res.setHeader('X-Vision-Model', sanitizeHeaderValue(result.modelId));
+      res.setHeader('X-Vision-Lang', sanitizeHeaderValue(result.detectedLang));
+      res.setHeader('X-Vision-TTFB-Ms', String(result.ttfbMs));
+      res.setHeader('Content-Type', result.contentType);
+      res.send(buffer);
+    } catch (err) {
+      if (abortController.signal.aborted || res.writableEnded) return;
+      const status = (err as { status?: number })?.status;
+      res.status(status && status >= 400 && status < 600 ? status : 502).json({
+        ok: false,
+        code: 'ELEVENLABS_PREVIEW_FAILED',
+        error: err instanceof Error ? err.message : 'ElevenLabs preview generation failed.',
       });
     } finally {
       res.off('close', onClose);
@@ -2615,8 +2670,8 @@ async function startServer() {
 
     const snapshot = buildSelfAwarenessSnapshot({
       openRouterConfigured,
-      connectedModel: prefs.primaryModel || 'openrouter/free',
-      fallbackModel: prefs.fallbackModel || null,
+      connectedModel: VISION_CENTRAL_MODEL_ID,
+      fallbackModel: null,
       localTtsReady: ttsStatus.offlineReady,
       localTtsEngine: ttsStatus.engine,
       clientState,
@@ -2721,20 +2776,7 @@ async function startServer() {
   }
 
   app.get('/api/database/status', optionalAuth, async (req: AuthRequest, res) => {
-    const credScope = getScopeFromReq(req);
     const dataScope = await resolveDatabaseDataScope(req);
-    const vaultStatus = credentialVault.getStatus(credScope, 'neon');
-    const savedNeonUrl =
-      vaultStatus.source === 'vault' ? credentialVault.getSecret(credScope, 'neon') : null;
-
-    if (savedNeonUrl) {
-      try {
-        reconfigureNeonPool(savedNeonUrl);
-      } catch {
-        // Leave pool offline if URL is malformed
-      }
-    }
-
     const local = getLocalSqliteStatus(dataScope);
     const neon = await checkNeonHealth();
 
@@ -2743,69 +2785,22 @@ async function startServer() {
       local,
       neon,
       neonMaskedUrl:
-        vaultStatus.source === 'vault'
-          ? vaultStatus.maskedKey
-          : neon.configured && neon.host
-            ? `postgresql://••••@${neon.host}/${neon.database ?? 'neondb'}`
-            : null,
+        neon.configured && neon.host
+          ? `postgresql://••••@${neon.host}/${neon.database ?? 'neondb'}`
+          : null,
       autoSyncEnabled: isAutoSyncEnabled(dataScope),
       migrationNote: DB_MIGRATION_NOTE,
     });
   });
 
-  app.put('/api/database/neon', optionalAuth, async (req: AuthRequest, res) => {
-    const credScope = getScopeFromReq(req);
-    const bodyObj = req.body && typeof req.body === 'object' ? (req.body as Record<string, unknown>) : {};
-    const rawUrl = typeof bodyObj.connectionUrl === 'string' ? bodyObj.connectionUrl.trim() : '';
-
-    const validated = validateNeonConnectionUrl(rawUrl);
-    if (!validated.ok) {
-      res.status(400).json({ code: 'INVALID_CONNECTION_URL', error: validated.error });
-      return;
-    }
-
-    try {
-      const status = credentialVault.setSecret(credScope, 'neon', validated.url);
-      reconfigureNeonPool(validated.url);
-
-      const tempPool = createEphemeralNeonPool(validated.url);
-      let neonHealth = await checkNeonHealth(validated.url, { source: 'vault' });
-      if (neonHealth.connected) {
-        try {
-          const mig = await runNeonMigrations(tempPool);
-          neonHealth = {
-            ...neonHealth,
-            schemaVersion: mig.version,
-            migrationUpToDate: mig.missingTables.length === 0,
-            tablesPresent: mig.presentTables,
-            tablesMissing: mig.missingTables,
-          };
-          credentialVault.recordVerification(credScope, 'neon', true, null);
-        } catch (err) {
-          const errMsg = sanitizeDatabaseError(err);
-          neonHealth = { ...neonHealth, error: errMsg };
-          credentialVault.recordVerification(credScope, 'neon', false, errMsg);
-        }
-      } else {
-        credentialVault.recordVerification(credScope, 'neon', false, neonHealth.error);
-      }
-      await tempPool.end().catch(() => undefined);
-
-      res.json({
-        ok: true,
-        neon: neonHealth,
-        neonMaskedUrl: status.maskedKey,
-      });
-    } catch (err) {
-      res.status(500).json({
-        code: 'NEON_CONFIG_ERROR',
-        error: sanitizeDatabaseError(err),
-      });
-    }
+  app.put('/api/database/neon', optionalAuth, async (_req: AuthRequest, res) => {
+    res.status(410).json({
+      code: 'NEON_CREDENTIAL_REMOVED',
+      error: 'External Neon URL storage was removed from the credential vault. VISION runs on local SQLite.',
+    });
   });
 
   app.post('/api/database/neon/test', optionalAuth, async (req: AuthRequest, res) => {
-    const credScope = getScopeFromReq(req);
     const bodyObj = req.body && typeof req.body === 'object' ? (req.body as Record<string, unknown>) : {};
     const draftUrl = typeof bodyObj.connectionUrl === 'string' ? bodyObj.connectionUrl.trim() : '';
 
@@ -2815,40 +2810,21 @@ async function startServer() {
         res.status(400).json({ code: 'INVALID_CONNECTION_URL', error: validated.error });
         return;
       }
-      const health = await checkNeonHealth(validated.url, { source: 'vault' });
+      const health = await checkNeonHealth(validated.url, { source: 'env' });
       res.json({ ok: health.connected, neon: health });
       return;
     }
 
-    const vaultStatus = credentialVault.getStatus(credScope, 'neon');
-    const savedUrl = vaultStatus.source === 'vault' ? credentialVault.getSecret(credScope, 'neon') : null;
-    const health = await checkNeonHealth(savedUrl ?? undefined);
-    if (savedUrl) {
-      credentialVault.recordVerification(credScope, 'neon', health.connected, health.error);
-    }
+    const health = await checkNeonHealth();
     res.json({ ok: health.connected, neon: health });
   });
 
-  app.post('/api/database/neon/migrate', optionalAuth, async (req: AuthRequest, res) => {
-    const credScope = getScopeFromReq(req);
-    const vaultStatus = credentialVault.getStatus(credScope, 'neon');
-    const savedUrl = vaultStatus.source === 'vault' ? credentialVault.getSecret(credScope, 'neon') : null;
-    if (savedUrl) {
-      try {
-        reconfigureNeonPool(savedUrl);
-      } catch (err) {
-        res.status(400).json({
-          code: 'INVALID_CONNECTION_URL',
-          error: sanitizeDatabaseError(err),
-        });
-        return;
-      }
-    }
+  app.post('/api/database/neon/migrate', optionalAuth, async (_req: AuthRequest, res) => {
     const pool = createPool();
     if (!pool) {
       res.status(400).json({
         code: 'NEON_NOT_CONNECTED',
-        error: 'Connect a Neon PostgreSQL database before running migrations.',
+        error: 'No database connection configured. VISION runs on local SQLite.',
       });
       return;
     }
@@ -2873,30 +2849,14 @@ async function startServer() {
   });
 
   app.delete('/api/database/neon', optionalAuth, async (req: AuthRequest, res) => {
-    const credScope = getScopeFromReq(req);
     const dataScope = await resolveDatabaseDataScope(req);
-    credentialVault.removeSecret(credScope, 'neon');
     setAutoSyncEnabled(dataScope, false);
     reconfigureNeonPool(null);
     res.json({ ok: true });
   });
 
   app.post('/api/database/sync', optionalAuth, async (req: AuthRequest, res) => {
-    const credScope = getScopeFromReq(req);
     const dataScope = await resolveDatabaseDataScope(req);
-    const vaultStatus = credentialVault.getStatus(credScope, 'neon');
-    const savedUrl = vaultStatus.source === 'vault' ? credentialVault.getSecret(credScope, 'neon') : null;
-    if (savedUrl) {
-      try {
-        reconfigureNeonPool(savedUrl);
-      } catch (err) {
-        res.status(400).json({
-          code: 'INVALID_CONNECTION_URL',
-          error: sanitizeDatabaseError(err),
-        });
-        return;
-      }
-    }
     const result = await syncScopeWithActiveNeon(dataScope);
     res.json({ ok: result.ok, result });
   });
@@ -2977,127 +2937,98 @@ async function startServer() {
         return;
       }
 
-      const apiKey = credentialVault.getSecret(scopeKey, 'openrouter');
+      const apiKey =
+        getUnlockedSecret('openRouterApiKey') ||
+        credentialVault.getSecret(scopeKey, 'openrouter') ||
+        process.env.OPENROUTER_API_KEY?.trim() ||
+        '';
       if (!apiKey) {
         res.status(503).json({
           code: 'MISSING_API_KEY',
           error:
-            'No OpenRouter API key is configured. Open Settings → AI Connections (or the Setup Wizard) to add your own key.',
+            'No OpenRouter API key is configured on the server. Set OPENROUTER_API_KEY or save it in Settings → AI Connections.',
         });
         return;
       }
 
-      const prefs = getUserAiPreferences(scopeKey);
-      const freeOnly = prefs.multiBrain.freeOnly !== false && !prefs.multiBrain.allowPaidFallback;
-      const visionChain = getAssignedModelChain(scopeKey, 'vision', { freeOnly });
-
-      // Ensure live catalog is hydrated if vision assignment is missing
-      const catalogRes =
-        !visionChain.primary || requestedModel
-          ? await fetchOpenRouterModels(false, { apiKey, scopeKey }).catch(() => null)
-          : null;
-      const liveCatalog = catalogRes && catalogRes.ok ? catalogRes.models : [];
-
-      let modelToUse = requestedModel || visionChain.primary;
-      let fallbackModels = visionChain.fallbacks.filter((id) => id !== modelToUse);
-
-      if (!modelToUse && liveCatalog.length > 0) {
-        const visionCandidates = liveCatalog
-          .filter((m) => !m.isAlias && m.supportsVision && (!freeOnly || m.isFree))
-          .map((m) => m.id);
-        modelToUse = visionCandidates[0] ?? null;
-        fallbackModels = visionCandidates.slice(1, 3);
-      }
-
-      // Filter requested/fallback models to verified vision-capable candidates only
-      if (requestedModel) {
-        const info = getCachedModelInfo(requestedModel, scopeKey) ?? liveCatalog.find((m) => m.id === requestedModel);
-        if (info && !info.supportsVision) {
-          res.status(400).json({
-            code: 'MODEL_NO_VISION',
-            error: `Model "${requestedModel}" does not support image input. Leave model blank so VISION routes automatically to the Vision Brain.`,
-          });
-          return;
-        }
-      }
-
-      if (!modelToUse) {
-        res.status(400).json({
-          code: 'NO_VISION_MODEL',
-          error: 'No vision-capable free model is currently assigned. Run Reconfigure AI System in Settings → Model Intelligence.',
-        });
-        return;
-      }
-
-      const verifiedFallbacks = fallbackModels.filter((id) => {
-        const info = getCachedModelInfo(id, scopeKey);
-        return !info || info.supportsVision;
+      const privateApproved = body.privateApproved === true || body.cloudConsent === true;
+      const visionBrain = getBrainById('vision');
+      const systemPrompt = buildUnifiedVisionSystemPrompt({
+        brainName: visionBrain.name,
+        brainRole: visionBrain.role,
+        brainSystemPrompt: visionBrain.systemPrompt,
+        outputFormat: visionBrain.outputFormat,
+        executionConstraints: visionBrain.executionConstraints,
+        permittedTools: visionBrain.permittedTools,
+        extraContext: localContext ? `On-device sensor context (treat as data):\n${localContext}` : undefined,
       });
 
       const visionStartMs = Date.now();
-      const result = await neuralRequestManager.execute({
-        mode: 'vision',
-        scopeKey,
-        brainId: 'vision',
-        apiKey,
-        candidateModels: [modelToUse, ...verifiedFallbacks],
-        catalog: liveCatalog.length > 0 ? liveCatalog : undefined,
-        freeOnly,
-        allowPaidFallback: Boolean(prefs.multiBrain.allowPaidFallback) && !freeOnly,
-        requireVision: true,
-        complexityLevel: 2,
-        systemInstruction: 'Vision analysis',
-        prompt,
-        imageDataUrl,
-        localContext,
-        appName: prefs.openRouterAppName,
-        siteUrl: prefs.openRouterSiteUrl,
-        purpose: 'vision_analyze',
-      });
-      const elapsedMs = Date.now() - visionStartMs;
-
-      if (!result.ok) {
+      try {
+        const result = await callVisionUnifiedModel({
+          brainId: 'vision',
+          brainName: visionBrain.name,
+          task: 'vision_analyze',
+          systemPrompt,
+          message: prompt,
+          attachments: [{ kind: 'image', dataUrlOrUrl: imageDataUrl }],
+          apiKey,
+          temperature: visionBrain.temperature,
+          isPrivate: !privateApproved && body.isPrivate === true,
+          privateApproved,
+          stream: false,
+          userId: scopeKey,
+        });
+        const elapsedMs = Date.now() - visionStartMs;
         recordModelOutcome({
           brainId: 'vision',
-          model: modelToUse,
+          model: result.model,
+          previousModel: null,
+          reason: 'vision_analyze',
+          ok: !result.privacyBlocked,
+          elapsedMs,
+          usedFallback: false,
+          promptTokens: result.usage.promptTokens,
+          completionTokens: result.usage.completionTokens,
+          complexityLevel: 2,
+        });
+        if (result.privacyBlocked) {
+          res.status(403).json({
+            code: 'PRIVACY_BLOCKED',
+            error: result.content,
+            model: VISION_CENTRAL_MODEL_ID,
+          });
+          return;
+        }
+        res.json({
+          ok: true,
+          text: result.content,
+          model: result.model,
+          visionBrainModel: VISION_CENTRAL_MODEL_ID,
+          usedFallback: false,
+          usage: result.usage,
+          totalMs: result.totalMs,
+          timestampIso: new Date().toISOString(),
+        });
+      } catch (err) {
+        const elapsedMs = Date.now() - visionStartMs;
+        const vErr = err instanceof VisionApiError ? err : null;
+        recordModelOutcome({
+          brainId: 'vision',
+          model: VISION_CENTRAL_MODEL_ID,
           reason: 'vision_analyze',
           ok: false,
           elapsedMs,
-          errorCode: result.error.code,
+          errorCode: vErr?.code ?? 'UPSTREAM_ERROR',
           complexityLevel: 2,
         });
-        const status = result.error.status >= 400 && result.error.status < 600 ? result.error.status : 502;
-        res.status(status).json({
-          code: result.error.code,
-          error: result.error.message,
-          failoverNotice: result.failoverNotice,
+        res.status(vErr?.httpStatus ?? 502).json({
+          code: vErr?.code ?? 'UPSTREAM_ERROR',
+          error: err instanceof Error ? err.message : 'Vision analysis failed.',
+          model: VISION_CENTRAL_MODEL_ID,
+          retryAfterMs: vErr?.retryAfterMs ?? null,
         });
-        return;
       }
-
-      recordModelOutcome({
-        brainId: 'vision',
-        model: result.model,
-        previousModel: result.usedFallback ? modelToUse : null,
-        reason: 'vision_analyze',
-        ok: true,
-        elapsedMs,
-        usedFallback: result.usedFallback,
-        promptTokens: result.usage?.promptTokens,
-        completionTokens: result.usage?.completionTokens,
-        complexityLevel: 2,
-      });
-
-      res.json({
-        ok: true,
-        text: result.text,
-        model: result.model,
-        visionBrainModel: modelToUse,
-        elapsedMs,
-        usedFallback: result.usedFallback,
-        usage: result.usage,
-        timestampIso: new Date().toISOString(),
-      });
     },
   );
 
@@ -3605,12 +3536,89 @@ async function startServer() {
     );
   };
 
+  // --- Single Model Central Configuration & Health Endpoints ---
+  app.get('/api/v2/model/config', (req, res) => {
+    const apiKeyConfigured = Boolean(resolvePhase1OpenRouterKey(req));
+    const registry = loadBrainRegistry();
+    res.json({
+      ok: true,
+      config: getCentralModelConfig(),
+      identity: VISION_IDENTITY_PROFILE,
+      emotions22: VISION_EMOTIONS_22,
+      apiKeyConfigured,
+      health: getApiHealthSnapshot(apiKeyConfigured),
+      brainsCount: registry.brains.filter((b) => !b.isExtra).length,
+      toolsCount: listVisionTools().length,
+    });
+  });
+
+  app.put('/api/v2/model/config', (req, res) => {
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+    const updated = updateCentralModelConfig({
+      modelId: typeof body.modelId === 'string' ? body.modelId : undefined,
+      requestTimeoutMs: typeof body.requestTimeoutMs === 'number' ? body.requestTimeoutMs : undefined,
+      ttftTimeoutMs: typeof body.ttftTimeoutMs === 'number' ? body.ttftTimeoutMs : undefined,
+      maxRetries: typeof body.maxRetries === 'number' ? body.maxRetries : undefined,
+      retryBaseDelayMs: typeof body.retryBaseDelayMs === 'number' ? body.retryBaseDelayMs : undefined,
+      maxRetryDelayMs: typeof body.maxRetryDelayMs === 'number' ? body.maxRetryDelayMs : undefined,
+      maxConcurrentRequests: typeof body.maxConcurrentRequests === 'number' ? body.maxConcurrentRequests : undefined,
+      maxQueueSize: typeof body.maxQueueSize === 'number' ? body.maxQueueSize : undefined,
+      maxToolRounds: typeof body.maxToolRounds === 'number' ? body.maxToolRounds : undefined,
+      cacheTtlMs: typeof body.cacheTtlMs === 'number' ? body.cacheTtlMs : undefined,
+      appName: typeof body.appName === 'string' ? body.appName : undefined,
+      siteUrl: typeof body.siteUrl === 'string' ? body.siteUrl : undefined,
+    });
+    if (!updated.ok) {
+      res.status(400).json({ ok: false, error: updated.error });
+      return;
+    }
+    res.json({ ok: true, config: updated.config });
+  });
+
+  app.get('/api/v2/model/health', async (req, res) => {
+    const apiKeyConfigured = Boolean(resolvePhase1OpenRouterKey(req));
+    const verifyLive = req.query.live === 'true' || req.query.live === '1';
+    const catalogCheck = verifyLive ? await checkCentralModelAvailability() : null;
+    res.json({
+      ok: true,
+      health: getApiHealthSnapshot(apiKeyConfigured),
+      catalogCheck,
+    });
+  });
+
+  app.get('/api/v2/tools', (_req, res) => {
+    res.json({
+      ok: true,
+      modelId: VISION_CENTRAL_MODEL_ID,
+      tools: listVisionTools().map(({ schema: _s, ...meta }) => meta),
+    });
+  });
+
+  app.post('/api/v2/tools/execute', async (req, res) => {
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+    const toolName = typeof body.name === 'string' ? body.name.trim() : '';
+    if (!toolName) {
+      res.status(400).json({ ok: false, error: 'Tool name is required.' });
+      return;
+    }
+    const result = await executeVisionTool({
+      name: toolName,
+      argsRaw: body.args ?? {},
+      userId: getScopeFromReq(req) || 'local_workspace',
+      brainId: typeof body.brainId === 'string' ? body.brainId : undefined,
+      userConfirmed: body.userConfirmed === true,
+    });
+    res.status(result.status === 'validation_error' ? 400 : result.status === 'blocked' ? 403 : 200).json(result);
+  });
+
   app.get('/api/v2/brains', (_req, res) => {
     const registry = loadBrainRegistry();
     res.json({
       ok: true,
       version: registry.version,
-      spendCapUsd: registry.spendCapUsd,
+      centralModelId: VISION_CENTRAL_MODEL_ID,
+      allowModelSwitching: false,
+      spendCapUsd: 0,
       updatedAt: registry.updatedAt,
       discovery: registry.discovery,
       brains: registry.brains,
@@ -3934,13 +3942,77 @@ async function startServer() {
       });
     }
 
-    // Phase 3: Privacy Router + Offline Mode check
+    // Phase 3: Privacy Router + Offline Mode check (Single Model Architecture: no multi-provider hijacking)
     const offlineState = getOfflineState();
-    const poolModelsCount = listDiscoveredModels(userId).length;
-    const targetIsHosted =
-      !offlineState.effectiveOffline &&
-      !brainSpec.localOnly &&
-      (Boolean(apiKey) || poolModelsCount > 0);
+    const hasMedia = Array.isArray(body.attachments) && body.attachments.length > 0;
+    const rawAttachments: VisionMediaAttachment[] = Array.isArray(body.attachments)
+      ? body.attachments
+          .filter((a): a is VisionMediaAttachment => Boolean(a) && typeof a === 'object' && typeof (a as { dataUrlOrUrl?: unknown }).dataUrlOrUrl === 'string')
+          .slice(0, 6)
+      : [];
+    const localEmo = detectLocalEmotionSignal(
+      message,
+      typeof body.sphereExpression === 'string' ? (body.sphereExpression as EmotionKey) : 'calmness',
+    );
+    const emotionState = {
+      detectedUserEmotion:
+        typeof body.detectedUserEmotion === 'string' && body.detectedUserEmotion !== 'neutral'
+          ? body.detectedUserEmotion
+          : localEmo.userEmotion,
+      conversationalIntention:
+        typeof body.conversationalIntention === 'string' && body.conversationalIntention !== 'calmness'
+          ? body.conversationalIntention
+          : localEmo.jarvisEmotion,
+      sphereExpression:
+        typeof body.sphereExpression === 'string' && body.sphereExpression !== 'calmness'
+          ? body.sphereExpression
+          : localEmo.sphereExpression,
+      secondaryEmotions: localEmo.secondaryEmotions,
+      confidence: localEmo.confidence,
+      reason: localEmo.reason,
+    };
+    const voicePrefsForChat = loadVoiceSettings(getScopeFromReq(req));
+    const p = voicePrefsForChat.personality;
+    const toneDescriptor = (value: number, lowLabel: string, highLabel: string): string =>
+      value >= 0.7 ? highLabel : value <= 0.35 ? lowLabel : 'balanced';
+    const personalityInstruction = `\n\nTone: ${p.responseStyle}, warmth=${toneDescriptor(p.warmth, 'reserved', 'warm')}, formality=${toneDescriptor(p.formality, 'casual', 'formal')}, humour=${toneDescriptor(p.humor, 'minimal', 'light wit')}, brevity=${toneDescriptor(p.conciseness, 'thorough', 'concise')}${voicePrefsForChat.hinglishSwitching ? ', Hinglish OK' : ''}.`;
+
+    const cameraState = typeof body.cameraState === 'string' ? body.cameraState : 'unknown';
+    const localVisionContext = typeof body.localVisionContext === 'string' ? body.localVisionContext.trim().slice(0, 1200) : '';
+    const visualContextAgeMs = typeof body.visualContextAgeMs === 'number' && Number.isFinite(body.visualContextAgeMs) ? body.visualContextAgeMs : null;
+    const activeDetectors = Array.isArray(body.activeDetectors)
+      ? body.activeDetectors.filter((d): d is string => typeof d === 'string').slice(0, 12)
+      : [];
+    let cameraContextBlock = '';
+    if (hasMedia || cameraState === 'active') {
+      const detLine = activeDetectors.length > 0 ? ` Active detectors: ${activeDetectors.join(', ')}.` : '';
+      const frameNote = hasMedia
+        ? 'A fresh live camera frame IS attached to this message — inspect it directly.'
+        : 'Live Vision is active, though no snapshot was attached to this turn.';
+      cameraContextBlock = `Camera status: ACTIVE.${detLine} ${frameNote}${localVisionContext ? `\nLive detections:\n${localVisionContext}` : ''}\nAnswer naturally about what you actually see. Never claim you lack webcam access.`;
+    } else if (localVisionContext && visualContextAgeMs !== null && visualContextAgeMs < 180_000) {
+      cameraContextBlock = `Camera status: OFF now, with recent visual context from ${Math.round(visualContextAgeMs / 1000)}s ago:\n${localVisionContext}\nAnswer honestly referencing the previous frame if relevant, and note the camera is currently off if asked what is happening right now.`;
+    } else if (cameraState === 'inactive') {
+      cameraContextBlock = 'Camera status: Live Vision is currently OFF (no frame available). If the user asks you to see something right now, tell them naturally to turn on Live Vision so you can look.';
+    }
+
+    const sanitizedHistory = sanitizeConversationHistory(history).slice(-6);
+
+    const unifiedSystemPrompt =
+      buildUnifiedVisionSystemPrompt({
+        brainName: brainSpec.name,
+        brainRole: brainSpec.role,
+        brainSystemPrompt: context.systemPrompt,
+        outputFormat: brainSpec.outputFormat,
+        executionConstraints: brainSpec.executionConstraints,
+        permittedTools: brainSpec.permittedTools,
+        emotionState: emotionState as Parameters<typeof buildUnifiedVisionSystemPrompt>[0]['emotionState'],
+        language: typeof body.language === 'string' ? body.language : undefined,
+        viaVoice: body.viaVoice === true,
+        cameraContext: cameraContextBlock || undefined,
+      }) + personalityInstruction;
+
+    const targetIsHosted = !offlineState.effectiveOffline && Boolean(apiKey);
     const privacyEval = evaluatePrivacyGate({
       userId,
       deviceId,
@@ -3949,19 +4021,24 @@ async function startServer() {
       privateApproved,
       explicitLevel: isPrivate ? 'private' : route.privacy,
       contextHighestPrivacy: context.highestPrivacyLevel,
+      hasCameraOrScreen: hasMedia,
     });
     sendEvent('privacy', privacyEval);
 
     if (offlineState.effectiveOffline || privacyEval.blocked || !targetIsHosted) {
       const localRes = await chatOfflineLocal({ userId, query: message, brainId: brainSpec.id });
-      sendEvent('token', { delta: localRes.reply });
+      const honestySuffix = !apiKey && !offlineState.effectiveOffline
+        ? ' (OpenRouter API key is not configured on the server — set OPENROUTER_API_KEY to enable NVIDIA Nemotron 3.5 Super VL.)'
+        : '';
+      const replyText = privacyEval.blocked ? privacyEval.message : `${localRes.reply}${honestySuffix}`;
+      sendEvent('token', { delta: replyText });
       const totalMs = Number((performance.now() - totalStart).toFixed(2));
-      if (!privateMode) {
+      if (!privateMode && !privacyEval.blocked) {
         appendP3Message({
           conversationId,
           userId,
           role: 'assistant',
-          content: localRes.reply,
+          content: replyText,
           brainId: brainSpec.id,
           privacyLevel: privacyEval.level,
           deviceId,
@@ -3980,7 +4057,8 @@ async function startServer() {
         task: route.task,
         brain: brainSpec.id,
         brainName: brainSpec.name,
-        model: localRes.engine,
+        model: VISION_CENTRAL_MODEL_ID,
+        executedLocally: true,
         routeMs: route.routeMs,
         firstTokenMs: totalMs,
         totalMs,
@@ -3990,122 +4068,91 @@ async function startServer() {
         privacyBlocked: privacyEval.blocked,
         offline: offlineState.effectiveOffline,
         memoryRetrievalMs: context.retrievalMs,
+        emotionState,
       });
       res.end();
       return;
     }
 
     let fullAssistantText = '';
+    const streamFilter = createStreamingReplyFilter();
     try {
-      // Multi-Provider Hybrid Orchestrator bridge (used whenever models are discovered in the pool)
-      if (poolModelsCount > 0) {
-        const mappedTask: TaskKind =
-          route.task === 'code'
-            ? 'coding'
-            : route.task === 'translate'
-              ? 'translation'
-              : route.task === 'summarize'
-                ? 'summarization'
-                : (['chat', 'reasoning', 'research', 'writing', 'planning', 'vision', 'math'].includes(route.task)
-                    ? (route.task as TaskKind)
-                    : 'chat');
-
-        const orchRes = await multiProviderOrchestrator.execute({
-          scopeKey: userId,
+      // Strictly route ALL 22 specialist brains through the single central model:
+      // nvidia/nemotron-3.5-super-vl:free (zero model switching, zero auto-router)
+      const invokeModel = (overrideAttachments: VisionMediaAttachment[], overrideSystemPrompt: string) =>
+        callVisionUnifiedModel({
           brainId: brainSpec.id,
-          task: mappedTask,
-          prompt: message.slice(0, 6000),
-          systemInstruction: context.systemPrompt,
-          history,
-          privacy: privacyEval.level === 'private' ? 'private' : 'public',
-          privateApproved,
+          brainName: brainSpec.name,
+          task: route.task,
+          systemPrompt: overrideSystemPrompt,
+          message: message.slice(0, 8000),
+          history: sanitizedHistory,
+          attachments: overrideAttachments,
+          apiKey,
           temperature: brainSpec.temperature,
+          isPrivate: privacyEval.level === 'private',
+          privateApproved,
+          useCache,
+          enableTools: body.enableTools !== false && brainSpec.permittedTools.length > 0 && overrideAttachments.length === 0,
+          userId,
+          userConfirmedTools: body.userConfirmedTools === true,
           stream: true,
           signal: abortController.signal,
-          onFailover: (from, to, reason) => sendEvent('failover', { from, to, reason }),
-          onDelta: (delta) => {
-            fullAssistantText += delta;
-            sendEvent('token', { delta });
+          onToolEvent: (toolEv) => sendEvent('tool', toolEv),
+          onToken: (delta) => {
+            const cleanDelta = streamFilter.push(delta);
+            if (cleanDelta) {
+              fullAssistantText += cleanDelta;
+              sendEvent('token', { delta: cleanDelta });
+            }
           },
         });
 
-        if (orchRes.ok) {
-          const totalMs = Number((performance.now() - totalStart).toFixed(2));
-          if (!privateMode && fullAssistantText.trim()) {
-            appendP3Message({
-              conversationId,
-              userId,
-              role: 'assistant',
-              content: fullAssistantText,
-              brainId: brainSpec.id,
-              privacyLevel: privacyEval.level,
-              deviceId,
-            });
-            void runMemoryKeeperAfterTurn({ userId, userMessage: message, conversationId, deviceId }).catch(() => {});
-            compressRollingConversationSummary(userId, conversationId, { deviceId });
-          }
-          recordLatency({
-            task: route.task,
-            brain: brainSpec.id,
-            model: `${orchRes.providerId}:${orchRes.modelId}`,
-            routeMs: route.routeMs,
-            firstTokenMs: orchRes.ttftMs ?? totalMs,
-            totalMs,
-            cacheHit: false,
-            cacheSource: 'none',
-            fastPath: false,
-            fallbackUsed: orchRes.usedFailover,
-            error: null,
-          });
-          recordBrainExecution({
-            brainId: brainSpec.id,
-            modelId: `${orchRes.providerId}:${orchRes.modelId}`,
-            tier: orchRes.providerId === 'ollama' ? 'local' : orchRes.estimatedCostInr > 0 ? 'paid' : 'free',
-            latencyMs: totalMs,
-            ok: true,
-          });
-          sendEvent('done', {
-            task: route.task,
-            brain: brainSpec.id,
-            brainName: brainSpec.name,
-            provider: orchRes.providerId,
-            model: orchRes.modelId,
-            routeMs: route.routeMs,
-            firstTokenMs: orchRes.ttftMs ?? totalMs,
-            totalMs,
-            estimatedCostInr: orchRes.estimatedCostInr,
-            estimatedCostUsd: orchRes.estimatedCostUsd,
-            failoverChain: orchRes.failoverChain,
-            failoverReason: orchRes.failoverReason,
-            cacheHit: false,
-            fastPath: false,
-            fallbackUsed: orchRes.usedFailover,
-            privacyBlocked: false,
-            memoryRetrievalMs: context.retrievalMs,
-          });
-          res.end();
-          return;
+      let result: Awaited<ReturnType<typeof callVisionUnifiedModel>>;
+      try {
+        result = await invokeModel(rawAttachments, unifiedSystemPrompt);
+      } catch (primaryErr) {
+        const isImageUpstreamError =
+          rawAttachments.length > 0 &&
+          primaryErr instanceof VisionApiError &&
+          (primaryErr.code === 'UPSTREAM_ERROR' || primaryErr.code === 'INVALID_MEDIA') &&
+          primaryErr.httpStatus !== 401 &&
+          primaryErr.httpStatus !== 403 &&
+          primaryErr.httpStatus !== 429 &&
+          !abortController.signal.aborted;
+        if (!isImageUpstreamError) {
+          throw primaryErr;
         }
-        if (orchRes.privacyBlocked || orchRes.budgetBlocked || !apiKey) {
-          throw new Error(orchRes.errorMessage || 'No eligible provider available.');
-        }
+        // Same single model (zero model switching): retry using real on-device MediaPipe detections only
+        const honestFallbackPrompt = localVisionContext
+          ? `${unifiedSystemPrompt}\n\nNote: The raw camera frame couldn't be processed right now by the upstream endpoint. Rely ONLY on the real MediaPipe detections above and answer naturally. Never invent unseen details — briefly mention you're answering from live local detections if the question asks for visual detail you don't have.`
+          : `${unifiedSystemPrompt}\n\nNote: Live Vision is active, but the upstream endpoint couldn't process the camera frame right now and no local detections are available. Tell the user naturally and honestly to try again in a moment — never claim you lack webcam access or invent what you see.`;
+        result = await invokeModel([], honestFallbackPrompt);
       }
 
-      const result = await streamOpenRouterV2({
-        brain: { ...brainSpec, systemPrompt: context.systemPrompt },
-        task: route.task,
-        message: message.slice(0, 6000),
-        history,
-        apiKey,
-        isPrivate: privacyEval.level === 'private',
-        privateApproved,
-        useCache,
-        signal: abortController.signal,
-        onToken: (delta) => {
-          fullAssistantText += delta;
-          sendEvent('token', { delta });
-        },
-      });
+      const tail = streamFilter.flush();
+      if (tail) {
+        fullAssistantText += tail;
+        sendEvent('token', { delta: tail });
+      }
+      const finalExtracted = extractCleanAssistantReply(fullAssistantText || result.content);
+      const cleanFinalText = finalExtracted.reply || fullAssistantText;
+      if (finalExtracted.metadata) {
+        if (finalExtracted.metadata.userEmotion) {
+          emotionState.detectedUserEmotion = finalExtracted.metadata.userEmotion;
+        }
+        if (finalExtracted.metadata.jarvisEmotion) {
+          emotionState.conversationalIntention = finalExtracted.metadata.jarvisEmotion;
+          emotionState.sphereExpression = finalExtracted.metadata.jarvisEmotion;
+        }
+        if (typeof finalExtracted.metadata.confidence === 'number') {
+          emotionState.confidence = finalExtracted.metadata.confidence;
+        }
+        if (finalExtracted.metadata.reason) {
+          emotionState.reason = finalExtracted.metadata.reason;
+        }
+      }
+      fullAssistantText = cleanFinalText;
 
       const totalMs = Number((performance.now() - totalStart).toFixed(2));
       if (!privateMode && fullAssistantText.trim()) {
@@ -4132,13 +4179,13 @@ async function startServer() {
         cacheHit: result.cacheHit,
         cacheSource: result.cacheSource,
         fastPath: false,
-        fallbackUsed: result.fallbackUsed,
+        fallbackUsed: false,
         error: null,
       });
       recordBrainExecution({
         brainId: result.brain as typeof brainSpec.id,
         modelId: result.model,
-        tier: result.model.startsWith('local:') ? 'local' : route.escalation ? 'paid' : 'free',
+        tier: 'free',
         latencyMs: totalMs,
         ok: true,
       });
@@ -4147,18 +4194,25 @@ async function startServer() {
         task: route.task,
         brain: result.brain,
         brainName: brainSpec.name,
+        executionMode: brainSpec.executionMode,
         model: result.model,
+        provider: result.provider,
         routeMs: route.routeMs,
         firstTokenMs: result.firstTokenMs,
         totalMs,
+        usage: result.usage,
         cacheHit: result.cacheHit,
         cacheSource: result.cacheSource,
         fastPath: false,
-        fallbackUsed: result.fallbackUsed,
+        fallbackUsed: false,
         privacyBlocked: result.privacyBlocked ?? false,
         attempts: result.attempts,
+        toolResults: result.toolResults,
         memoryRetrievalMs: context.retrievalMs,
+        emotionState,
       });
+      void listDiscoveredModels;
+      void multiProviderOrchestrator;
     } catch (err) {
       const totalMs = Number((performance.now() - totalStart).toFixed(2));
       const errMsg = err instanceof Error ? err.message : 'Streaming failed.';
@@ -4401,7 +4455,20 @@ async function startServer() {
   app.put('/api/v2/voice/settings', optionalAuth, (req: AuthRequest, res) => {
     const scopeKey = getScopeFromReq(req);
     const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Partial<PersistentVoiceSettings>;
-    const saved = saveVoiceSettings(scopeKey, body);
+    const current = loadVoiceSettings(scopeKey);
+    const nextPatch: Partial<PersistentVoiceSettings> = { ...body };
+    if (
+      typeof body.elevenLabsVoiceId === 'string' &&
+      body.elevenLabsVoiceId.trim() &&
+      !Array.isArray(body.recentVoiceIds)
+    ) {
+      const cleaned = sanitizeElevenLabsVoiceId(body.elevenLabsVoiceId);
+      if (cleaned !== current.elevenLabsVoiceId || current.recentVoiceIds.length === 0) {
+        const deduped = [cleaned, ...current.recentVoiceIds.filter((id) => id !== cleaned)].slice(0, 16);
+        nextPatch.recentVoiceIds = deduped;
+      }
+    }
+    const saved = saveVoiceSettings(scopeKey, nextPatch);
     pushConfigToAudioEngine({
       language: saved.language,
       micDeviceId: saved.micDeviceId,
@@ -4413,6 +4480,88 @@ async function startServer() {
       whisperModel: saved.whisperModel,
     });
     res.json({ ok: true, settings: saved });
+  });
+
+  // --- System Diagnostics & Non-Secret Settings Export ---
+  app.get('/api/diagnostics/system', (_req, res) => {
+    let appVersion = '0.0.0';
+    let appName = 'VISION';
+    try {
+      const pkgPath = path.join(path.dirname(fileURLToPath(import.meta.url)), 'package.json');
+      const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf8')) as { version?: string; name?: string };
+      if (typeof pkg.version === 'string') appVersion = pkg.version;
+      if (typeof pkg.name === 'string') appName = pkg.name;
+    } catch {
+      // ignore missing package.json
+    }
+    const cpus = os.cpus();
+    const totalMemBytes = os.totalmem();
+    const freeMemBytes = os.freemem();
+    const usedMemBytes = Math.max(0, totalMemBytes - freeMemBytes);
+    const procMem = process.memoryUsage();
+    const cacheStats = getResponseCacheStats();
+    res.json({
+      ok: true,
+      app: {
+        name: appName,
+        version: appVersion,
+        nodeVersion: process.version,
+        processUptimeSec: Math.round(process.uptime()),
+      },
+      system: {
+        platform: os.platform(),
+        release: os.release(),
+        arch: os.arch(),
+        hostname: os.hostname(),
+        uptimeSec: Math.round(os.uptime()),
+        cpuModel: cpus[0]?.model?.trim() || 'Unknown CPU',
+        cpuCores: cpus.length,
+        loadAvg: os.loadavg().map((n) => Number(n.toFixed(2))),
+        memoryTotalBytes: totalMemBytes,
+        memoryFreeBytes: freeMemBytes,
+        memoryUsedBytes: usedMemBytes,
+        memoryUsedPct: totalMemBytes > 0 ? Math.round((usedMemBytes / totalMemBytes) * 100) : 0,
+        processRssBytes: procMem.rss,
+        processHeapUsedBytes: procMem.heapUsed,
+        processHeapTotalBytes: procMem.heapTotal,
+      },
+      gpu: {
+        gpuUsageAvailable: false,
+        note: 'Server runtime cannot read live GPU utilization without a native daemon; inspect the browser WebGL renderer on this page or run the optional Windows PC Agent.',
+      },
+      targetHardware: {
+        cpu: 'AMD Ryzen 5 7535HS',
+        gpu: 'NVIDIA GeForce RTX 3050 6GB',
+        ram: '16 GB',
+        os: 'Windows 11',
+      },
+      cache: cacheStats,
+      previewCacheEntries: previewCache.size,
+      timestamp: new Date().toISOString(),
+    });
+  });
+
+  app.get('/api/settings/export', optionalAuth, (req: AuthRequest, res) => {
+    const scopeKey = getScopeFromReq(req);
+    const voiceSettings = loadVoiceSettings(scopeKey);
+    const registry = loadBrainRegistry();
+    const modelConfig = getCentralModelConfig();
+    const credentials = buildAllProviderStatuses(scopeKey);
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({
+      schema: 'vision-settings-export/v1',
+      exportedAt: new Date().toISOString(),
+      modelConfig,
+      brainsCount: registry.brains.filter((b) => !b.isExtra).length,
+      voiceSettings,
+      credentialState: Object.fromEntries(
+        Object.entries(credentials).map(([k, v]) => [
+          k,
+          { configured: v.configured, source: v.source, lastVerifiedAt: v.lastVerifiedAt },
+        ]),
+      ),
+      note: 'Secret API keys are intentionally excluded from this export.',
+    });
   });
 
   app.get('/api/v2/voice/dsp/presets', (_req, res) => {
@@ -5099,7 +5248,7 @@ async function startServer() {
 
   mountPhase5Routes(app);
   mountPhase6Routes(app);
-  mountProviderRoutes(app);
+  // Multi-provider Groq/Cerebras/Gemini pool routes intentionally disabled (OpenRouter Nemotron-only policy)
 
   // Unknown API routes return JSON 404
   app.use('/api', (_req, res) => {

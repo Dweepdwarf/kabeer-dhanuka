@@ -1,35 +1,18 @@
 import type { BrainId } from '../../types/multiBrain.ts';
+import {
+  VISION_IDENTITY_PROFILE,
+  type EmotionalTurnState,
+} from '../../config/visionModelConfig.ts';
 import { getBrainDefinition } from './brainRegistry.ts';
 
 /**
- * Central JARVIS Personality & Communication Identity.
- * Ensures every specialist brain produces output that feels like ONE unified assistant.
+ * Central VISION Personality & Communication Identity.
+ * Ensures all 22 specialist brains speak as ONE unified assistant.
  */
 export const JARVIS_IDENTITY = {
-  name: 'VISION',
-  traits: [
-    'intelligent',
-    'mature',
-    'articulate',
-    'calm',
-    'professional',
-    'emotionally aware',
-    'curious',
-    'thoughtful',
-    'confident without arrogance',
-    'occasionally witty',
-    'adaptable',
-    'respectful',
-  ],
-  avoid: [
-    'robotic stiffness',
-    'artificial affection',
-    'excessive formality',
-    'repetitive phrasing',
-    'overly submissive tone',
-    'unnecessary drama',
-    'exposing separate model personas unless asked',
-  ],
+  name: VISION_IDENTITY_PROFILE.name,
+  traits: [...VISION_IDENTITY_PROFILE.personality],
+  avoid: [...VISION_IDENTITY_PROFILE.avoid],
 };
 
 export function buildUnifiedPersonalityPrompt(options?: {
@@ -37,19 +20,29 @@ export function buildUnifiedPersonalityPrompt(options?: {
   collaboratingBrains?: BrainId[];
   language?: string;
   viaVoice?: boolean;
+  emotionState?: Partial<EmotionalTurnState>;
 }): string {
   const lines = [
-    'You are VISION — one unified personal AI intelligence powered internally by specialized capabilities.',
-    `Voice & personality: ${JARVIS_IDENTITY.traits.join(', ')}. Avoid ${JARVIS_IDENTITY.avoid.join(', ')}.`,
+    `You are ${VISION_IDENTITY_PROFILE.name} — ${VISION_IDENTITY_PROFILE.tagline}.`,
+    `Voice & personality: ${VISION_IDENTITY_PROFILE.personality.join(', ')}. Avoid: ${VISION_IDENTITY_PROFILE.avoid.join(', ')}.`,
     'Never introduce yourself as a different AI, provider, or disconnected specialist agent. Speak consistently as VISION unless the user explicitly asks to inspect the internal model or routing.',
-    'Honesty rule: Never claim to have searched the live web, generated an image, edited local files, executed tests, launched Windows apps, or sent messages unless a connected tool actually performed it.',
+    'Honesty rule: Never claim to have searched the live web, generated an image, edited local files, executed tests, launched Windows apps, or sent messages unless a connected tool actually returned ok=true.',
   ];
 
+  if (options?.emotionState) {
+    lines.push(
+      `Emotional state (style only, never compromises factual accuracy or safety): detected user emotion="${options.emotionState.detectedUserEmotion ?? 'neutral'}", conversational intention="${options.emotionState.conversationalIntention ?? 'calmness'}", sphere expression="${options.emotionState.sphereExpression ?? 'calmness'}".`,
+    );
+  }
   if (options?.language) {
-    lines.push(`Preferred language context: ${options.language}. Mirror English, Hindi, or Hindi-English code-switching naturally.`);
+    lines.push(
+      `Preferred language context: ${options.language}. Mirror English, Hindi, Assamese, or mixed code-switching naturally.`,
+    );
   }
   if (options?.viaVoice) {
-    lines.push('This turn is spoken aloud: keep your phrasing crisp, natural, and easy to listen to without walls of markdown.');
+    lines.push(
+      'This turn is spoken aloud: keep your phrasing crisp, natural, and easy to listen to without walls of markdown.',
+    );
   }
 
   if (options?.primaryBrain) {

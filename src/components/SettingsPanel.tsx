@@ -1,27 +1,42 @@
-import React, { useMemo, useState } from 'react';
-import { RotateCcw } from 'lucide-react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  CameraOff,
+  Check,
+  Loader2,
+  Menu,
+  Mic,
+  MicOff,
+  Search,
+  ShieldAlert,
+  SlidersHorizontal,
+  Sparkles,
+  VolumeX,
+  X,
+} from 'lucide-react';
 import type { MicPrivacyInfo } from '../services/voiceEngine';
+import { visionOrchestrator } from '../services/vision/VisionOrchestrator';
 import type {
   EmotionKey,
   GestureBinding,
   JarvisSettings,
   SphereState,
 } from '../types/jarvis';
-import { SphereAppearanceStudio } from './SphereAppearanceStudio';
 import {
-  AuditLogsView,
-  BrainsRoutingView,
-  KeysVaultView,
-  LatencyProfilerView,
-  PerformanceModeView,
-} from './settings/Phase1SettingsViews';
-import { VoicePhase2Panel } from './settings/VoicePhase2Panel';
+  mapLegacyTabToSection,
+  SETTINGS_SEARCH_INDEX,
+  SETTINGS_SECTIONS,
+  type SettingsSectionId,
+} from './settings/settingsRegistry';
+import { CommandCentreView } from './settings/CommandCentreView';
+import { IntelligenceView } from './settings/IntelligenceView';
+import { VoicePersonalityView } from './settings/VoicePersonalityView';
+import { Phase6VisionPanel } from './settings/Phase6VisionPanel';
 import { MemorySyncPanel } from './settings/MemorySyncPanel';
 import { PcControlPanel } from './settings/PcControlPanel';
 import { ApiSecretsPanel } from './settings/ApiSecretsPanel';
-import { Phase5ConnectionsPanel } from './settings/Phase5ConnectionsPanel';
-import { WorkflowsPanel } from './settings/WorkflowsPanel';
-import { Phase6VisionPanel } from './settings/Phase6VisionPanel';
+import { AppearanceExperienceView } from './settings/AppearanceExperienceView';
+import { PerformanceDiagnosticsView } from './settings/PerformanceDiagnosticsView';
+import { AboutVisionView } from './settings/AboutVisionView';
 
 interface SettingsPanelProps {
   settings: JarvisSettings;
@@ -44,6 +59,7 @@ interface SettingsPanelProps {
 
 // Preserved union type so existing callers compile cleanly
 export type SettingsTab =
+  | 'ai'
   | 'brains'
   | 'vault'
   | 'studio'
@@ -67,192 +83,673 @@ export type SettingsTab =
   | 'api-secrets'
   | 'camera-vision';
 
-type ActivePhase1Tab =
-  | 'brains'
-  | 'memory'
-  | 'voice'
-  | 'camera-vision'
-  | 'connections'
-  | 'workflows'
-  | 'api-secrets'
-  | 'pc'
-  | 'vault'
-  | 'studio'
-  | 'performance'
-  | 'latency'
-  | 'logs';
+type SaveIndicatorState = 'idle' | 'saving' | 'saved' | 'error';
 
-const TABS: Array<{ key: ActivePhase1Tab; label: string }> = [
-  { key: 'brains', label: 'Brains & routing' },
-  { key: 'camera-vision', label: 'Camera & gestures' },
-  { key: 'connections', label: 'Google & accounts' },
-  { key: 'workflows', label: 'Workflows' },
-  { key: 'api-secrets', label: 'API keys & secrets' },
-  { key: 'memory', label: 'Memory & sync' },
-  { key: 'voice', label: 'Voice & DSP' },
-  { key: 'pc', label: 'PC control & audit' },
-  { key: 'vault', label: 'Keys & vault' },
-  { key: 'studio', label: 'Sphere appearance' },
-  { key: 'performance', label: 'Performance mode' },
-  { key: 'latency', label: 'Latency panel' },
-  { key: 'logs', label: 'Logs' },
-];
-
-function mapInitialTab(initial?: SettingsTab): ActivePhase1Tab {
-  if (!initial) return 'brains';
-  if (initial === 'vision' || initial === 'camera-vision') return 'camera-vision';
-  if (initial === 'connections') return 'connections';
-  if (initial === 'workflows') return 'workflows';
-  if (initial === 'api-secrets' || initial === 'integrations') return 'api-secrets';
-  if (initial === 'database' || initial === 'privacy') return 'memory';
-  if (initial === 'voice' || initial === 'voice-intel') return 'voice';
-  if (initial === 'security') return 'pc';
-  if (initial === 'vault') return 'vault';
-  if (initial === 'studio' || initial === 'appearance' || initial === 'animation') return 'studio';
-  if (initial === 'performance') return 'performance';
-  if (initial === 'latency') return 'latency';
-  if (initial === 'logs') return 'logs';
-  return 'brains';
-}
+const GROUP_LABELS: Record<'core' | 'capabilities' | 'system', string> = {
+  core: 'Core',
+  capabilities: 'Capabilities',
+  system: 'System',
+};
 
 export const SettingsPanel: React.FC<SettingsPanelProps> = ({
   settings,
   emotion,
   sphereState,
+  micActive,
   onUpdateSettings,
+  onToggleMasterMic,
+  onDisableMic,
   onResetAll,
   onOpenSetupWizard,
   onCredentialsChanged,
   onRunSphereCommand,
   initialTab,
 }) => {
-  const [tab, setTab] = useState<ActivePhase1Tab>(() => mapInitialTab(initialTab));
-  const [colorInput, setColorInput] = useState('');
-  const [colorNote, setColorNote] = useState<string | null>(null);
+  const [section, setSection] = useState<SettingsSectionId>(() => mapLegacyTabToSection(initialTab));
+  const [voiceSubTab, setVoiceSubTab] = useState<string | undefined>(undefined);
+  const [mobileNavOpen, setMobileNavOpen] = useState(false);
 
-  const activeLabel = useMemo(
-    () => TABS.find((t) => t.key === tab)?.label ?? 'Brains & routing',
-    [tab],
+  // Global search
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [searchQuery, setSearchQuery] = useState('');
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
+
+  // Quick settings drawer
+  const [quickOpen, setQuickOpen] = useState(false);
+  const [quickSilentMode, setQuickSilentMode] = useState(false);
+  const [quickPrivateMode, setQuickPrivateMode] = useState(false);
+  const [quickNotice, setQuickNotice] = useState<string | null>(null);
+
+  // Global save indicator
+  const [saveState, setSaveState] = useState<SaveIndicatorState>('idle');
+  const saveTimeoutRef = useRef<number | null>(null);
+
+  const handleSaveStateChange = useCallback((next: SaveIndicatorState) => {
+    setSaveState(next);
+    if (saveTimeoutRef.current !== null) {
+      window.clearTimeout(saveTimeoutRef.current);
+      saveTimeoutRef.current = null;
+    }
+    if (next === 'saved') {
+      saveTimeoutRef.current = window.setTimeout(() => setSaveState('idle'), 2800);
+    }
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (saveTimeoutRef.current !== null) window.clearTimeout(saveTimeoutRef.current);
+    };
+  }, []);
+
+  // Sync quick drawer toggles with server when opened
+  useEffect(() => {
+    if (!quickOpen) return;
+    setQuickNotice(null);
+    Promise.all([
+      fetch('/api/v2/voice/settings').then((r) => (r.ok ? r.json() : null)).catch(() => null),
+      fetch('/api/v2/memory/private-mode').then((r) => (r.ok ? r.json() : null)).catch(() => null),
+    ]).then(([vJson, pJson]) => {
+      if (vJson?.settings) setQuickSilentMode(Boolean(vJson.settings.silentTextMode));
+      if (typeof pJson?.privateMode === 'boolean') setQuickPrivateMode(pJson.privateMode);
+    });
+  }, [quickOpen]);
+
+  // Keyboard shortcuts: Ctrl+K / Cmd+K or / opens global settings search, Escape closes overlays
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      const isInput =
+        target?.tagName === 'INPUT' ||
+        target?.tagName === 'TEXTAREA' ||
+        target?.tagName === 'SELECT' ||
+        target?.isContentEditable;
+
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setSearchOpen(true);
+        setTimeout(() => searchInputRef.current?.focus(), 30);
+        return;
+      }
+      if (e.key === '/' && !isInput && !searchOpen) {
+        e.preventDefault();
+        setSearchOpen(true);
+        setTimeout(() => searchInputRef.current?.focus(), 30);
+        return;
+      }
+      if (e.key === 'Escape') {
+        if (searchOpen) setSearchOpen(false);
+        else if (quickOpen) setQuickOpen(false);
+        else if (mobileNavOpen) setMobileNavOpen(false);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [mobileNavOpen, quickOpen, searchOpen]);
+
+  const navigate = useCallback((nextSection: SettingsSectionId, subTab?: string) => {
+    setSection(nextSection);
+    if (nextSection === 'voice') setVoiceSubTab(subTab);
+    setMobileNavOpen(false);
+    setSearchOpen(false);
+    setSearchQuery('');
+  }, []);
+
+  const searchResults = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    if (!q) return SETTINGS_SEARCH_INDEX.slice(0, 8);
+    return SETTINGS_SEARCH_INDEX.filter(
+      (item) =>
+        item.label.toLowerCase().includes(q) ||
+        item.description.toLowerCase().includes(q) ||
+        item.keywords.some((k) => k.toLowerCase().includes(q)),
+    );
+  }, [searchQuery]);
+
+  const activeMeta = useMemo(
+    () => SETTINGS_SECTIONS.find((s) => s.id === section) ?? SETTINGS_SECTIONS[0],
+    [section],
   );
 
-  const handleApplyColor = (e: React.FormEvent) => {
-    e.preventDefault();
-    const q = colorInput.trim();
-    if (!q || !onRunSphereCommand) return;
-    const msg = onRunSphereCommand(`color ${q}`);
-    setColorNote(msg ?? `Requested sphere color shift to "${q}".`);
-    setColorInput('');
+  const groupedSections = useMemo(() => {
+    return (['core', 'capabilities', 'system'] as const).map((group) => ({
+      group,
+      label: GROUP_LABELS[group],
+      items: SETTINGS_SECTIONS.filter((s) => s.group === group),
+    }));
+  }, []);
+
+  // Scoped CSS variable override so Settings renders in obsidian + crimson without changing main app theme
+  const crimsonScopeStyle = {
+    '--jarvis-accent': '#DC2626',
+    '--jarvis-accent-soft': '#EF4444',
+    '--jarvis-accent-tint': 'rgba(220, 38, 38, 0.14)',
+    '--jarvis-accent-glow': 'rgba(220, 38, 38, 0.24)',
+  } as React.CSSProperties;
+
+  const handleToggleQuickSilent = async () => {
+    const next = !quickSilentMode;
+    setQuickSilentMode(next);
+    handleSaveStateChange('saving');
+    try {
+      const res = await fetch('/api/v2/voice/settings', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ silentTextMode: next }),
+      });
+      if (!res.ok) throw new Error('Failed');
+      handleSaveStateChange('saved');
+    } catch {
+      setQuickSilentMode(!next);
+      handleSaveStateChange('error');
+    }
   };
 
-  return (
-    <div className="flex h-full flex-col bg-[#050507] text-[#F2F2F5]">
-      <header className="flex shrink-0 flex-wrap items-center justify-between gap-4 border-b border-white/[0.06] px-6 py-4 md:px-8">
-        <div>
-          <h1 className="text-[18px] font-medium tracking-tight text-[#F2F2F5]">Settings</h1>
-          <p className="mt-0.5 text-[12px] text-[#8B8B96]">{activeLabel}</p>
+  const handleToggleQuickPrivate = async () => {
+    const next = !quickPrivateMode;
+    setQuickPrivateMode(next);
+    handleSaveStateChange('saving');
+    try {
+      const res = await fetch('/api/v2/memory/private-mode', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ privateMode: next }),
+      });
+      if (!res.ok) throw new Error('Failed');
+      handleSaveStateChange('saved');
+    } catch {
+      setQuickPrivateMode(!next);
+      handleSaveStateChange('error');
+    }
+  };
+
+  const handleEmergencyCameraKill = async () => {
+    try {
+      visionOrchestrator.stopAll();
+    } catch {
+      // continue to server kill switch
+    }
+    await fetch('/api/phase6/kill-switch', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ engaged: true }),
+    }).catch(() => {});
+    setQuickNotice('Camera tracks stopped and spatial processing halted.');
+  };
+
+  const handleWrappedUpdateSettings = useCallback(
+    (patch: Partial<JarvisSettings>) => {
+      onUpdateSettings(patch);
+      handleSaveStateChange('saved');
+    },
+    [handleSaveStateChange, onUpdateSettings],
+  );
+
+  const sidebarContent = (
+    <div className="flex h-full flex-col justify-between">
+      <div className="flex min-h-0 flex-1 flex-col">
+        {/* Wordmark */}
+        <div className="flex items-center justify-between px-4 pt-5 pb-4">
+          <div className="flex items-center gap-2.5">
+            <span className="h-2.5 w-2.5 rounded-full bg-[#DC2626]" />
+            <div>
+              <div className="text-[13px] font-semibold tracking-[0.06em] text-[#F2F2F5]">
+                VISION
+              </div>
+              <div className="text-[10px] uppercase tracking-[0.14em] text-[#6E6E78]">
+                Control Centre
+              </div>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => setMobileNavOpen(false)}
+            aria-label="Close navigation"
+            className="rounded-lg p-1 text-[#8B8B96] hover:text-[#F2F2F5] md:hidden"
+          >
+            <X className="h-4 w-4" />
+          </button>
         </div>
+
+        {/* Search trigger */}
+        <div className="px-3 pb-3">
+          <button
+            type="button"
+            onClick={() => {
+              setSearchOpen(true);
+              setTimeout(() => searchInputRef.current?.focus(), 30);
+            }}
+            className="flex w-full items-center justify-between rounded-lg border border-white/[0.07] bg-[#0B0B0F] px-3 py-2 text-[12px] text-[#8B8B96] transition hover:border-white/[0.14] hover:text-[#D4D4DC]"
+          >
+            <span className="inline-flex items-center gap-2">
+              <Search className="h-3.5 w-3.5" />
+              Search settings…
+            </span>
+            <kbd className="font-mono text-[10px] text-[#6E6E78]">⌘K</kbd>
+          </button>
+        </div>
+
+        {/* Grouped 10-section nav */}
+        <nav aria-label="Settings sections" className="flex-1 overflow-y-auto px-2.5 pb-4">
+          {groupedSections.map(({ group, label, items }) => (
+            <div key={group} className="mb-4 last:mb-0">
+              <div className="px-2.5 pb-1.5 text-[10px] font-medium uppercase tracking-[0.12em] text-[#5C5C66]">
+                {label}
+              </div>
+              <div className="space-y-0.5">
+                {items.map((item) => {
+                  const Icon = item.icon;
+                  const active = section === item.id;
+                  return (
+                    <button
+                      key={item.id}
+                      type="button"
+                      onClick={() => navigate(item.id)}
+                      className={`group relative flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-[12.5px] transition ${
+                        active
+                          ? 'bg-white/[0.06] font-medium text-[#F2F2F5]'
+                          : 'text-[#8B8B96] hover:bg-white/[0.03] hover:text-[#E4E4EA]'
+                      }`}
+                    >
+                      {active && (
+                        <span className="absolute left-0 top-1.5 bottom-1.5 w-[2px] rounded-full bg-[#DC2626]" />
+                      )}
+                      <Icon
+                        className={`h-4 w-4 shrink-0 transition ${
+                          active ? 'text-[#EF4444]' : 'text-[#6E6E78] group-hover:text-[#A1A1AA]'
+                        }`}
+                      />
+                      <span className="truncate">{item.shortLabel}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          ))}
+        </nav>
+      </div>
+
+      {/* Bottom Quick Settings button */}
+      <div className="border-t border-white/[0.068] p-3">
         <button
           type="button"
-          onClick={onResetAll}
-          className="inline-flex items-center gap-1.5 rounded-lg border border-white/[0.08] bg-white/[0.03] px-3 py-1.5 text-[12px] text-[#A1A1AA] hover:bg-white/[0.07] hover:text-[#F2F2F5]"
+          onClick={() => setQuickOpen(true)}
+          className="flex w-full items-center justify-between rounded-lg border border-white/[0.07] bg-[#0B0B0F] px-3 py-2 text-[12px] font-medium text-[#D4D4DC] transition hover:border-[#DC2626]/40 hover:text-[#F2F2F5]"
         >
-          <RotateCcw className="h-3.5 w-3.5" /> Reset Defaults
+          <span className="inline-flex items-center gap-2">
+            <SlidersHorizontal className="h-3.5 w-3.5 text-[#EF4444]" />
+            Quick Settings
+          </span>
+          <span className="text-[10px] text-[#6E6E78]">Controls</span>
         </button>
-      </header>
-
-      <div className="flex min-h-0 flex-1 flex-col md:flex-row">
-        <nav
-          aria-label="Settings sections"
-          className="flex shrink-0 gap-1 overflow-x-auto border-b border-white/[0.06] px-4 py-3 md:w-56 md:flex-col md:border-r md:border-b-0 md:px-3 md:py-4"
-        >
-          {TABS.map((t) => {
-            const active = tab === t.key;
-            return (
-              <button
-                key={t.key}
-                type="button"
-                onClick={() => setTab(t.key)}
-                className={`shrink-0 rounded-lg px-3.5 py-2 text-left text-[13px] font-medium transition-colors whitespace-nowrap ${
-                  active
-                    ? 'bg-[#12121A] text-[#F2F2F5]'
-                    : 'text-[#8B8B96] hover:bg-white/[0.03] hover:text-[#D4D4DC]'
-                }`}
-              >
-                {t.label}
-              </button>
-            );
-          })}
-        </nav>
-
-        <section className="min-h-0 flex-1 overflow-y-auto px-6 py-6 md:px-8">
-          <div className="mx-auto max-w-4xl">
-            {tab === 'brains' && <BrainsRoutingView />}
-            {tab === 'camera-vision' && <Phase6VisionPanel />}
-            {tab === 'connections' && <Phase5ConnectionsPanel />}
-            {tab === 'workflows' && <WorkflowsPanel />}
-            {tab === 'api-secrets' && (
-              <ApiSecretsPanel onCredentialsChanged={onCredentialsChanged} />
-            )}
-            {tab === 'memory' && <MemorySyncPanel />}
-            {tab === 'voice' && <VoicePhase2Panel />}
-            {tab === 'pc' && <PcControlPanel />}
-            {tab === 'vault' && (
-              <KeysVaultView
-                onOpenSetupWizard={onOpenSetupWizard}
-                onCredentialsChanged={onCredentialsChanged}
-              />
-            )}
-            {tab === 'studio' && (
-              <div className="space-y-6">
-                <form
-                  onSubmit={handleApplyColor}
-                  className="flex flex-wrap items-center gap-2 rounded-xl border border-white/[0.08] bg-white/[0.025] p-4"
-                >
-                  <input
-                    type="text"
-                    value={colorInput}
-                    onChange={(e) => setColorInput(e.target.value)}
-                    placeholder="CSS color name, hex, rgb, or gradient (e.g. crimson, #DC143C, teal to violet)"
-                    className="min-w-[240px] flex-1 rounded-lg border border-white/[0.1] bg-[#06060A] px-3 py-2 text-[12px] text-[#F2F2F5] outline-none focus:border-[var(--jarvis-accent)]"
-                  />
-                  <button
-                    type="submit"
-                    className="rounded-lg bg-[var(--jarvis-accent)] px-3.5 py-2 text-[12px] font-medium text-white hover:opacity-90"
-                  >
-                    Apply Color
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const msg = onRunSphereCommand?.('reset to original obsidian violet');
-                      setColorNote(msg ?? 'Sphere appearance reset to default.');
-                    }}
-                    className="rounded-lg border border-white/[0.1] bg-white/[0.04] px-3.5 py-2 text-[12px] text-[#D4D4DC] hover:bg-white/[0.08]"
-                  >
-                    Reset
-                  </button>
-                  {colorNote && (
-                    <p className="w-full text-[11px] text-[#A1A1AA]">{colorNote}</p>
-                  )}
-                </form>
-
-                <SphereAppearanceStudio
-                  settings={settings}
-                  liveEmotion={emotion}
-                  sphereState={sphereState}
-                  onUpdateSettings={onUpdateSettings}
-                  onRunSphereCommand={onRunSphereCommand}
-                />
-              </div>
-            )}
-            {tab === 'performance' && (
-              <PerformanceModeView settings={settings} onUpdateSettings={onUpdateSettings} />
-            )}
-            {tab === 'latency' && <LatencyProfilerView />}
-            {tab === 'logs' && <AuditLogsView />}
-          </div>
-        </section>
       </div>
     </div>
   );
+
+  return (
+    <div
+      style={crimsonScopeStyle}
+      className="relative flex h-full w-full bg-[#050507] text-[#F2F2F5]"
+    >
+      {/* Desktop sidebar */}
+      <aside className="hidden w-60 shrink-0 border-r border-white/[0.068] bg-[#07070A] md:block">
+        {sidebarContent}
+      </aside>
+
+      {/* Mobile slide-over nav */}
+      {mobileNavOpen && (
+        <div className="fixed inset-0 z-50 flex md:hidden">
+          <button
+            type="button"
+            aria-label="Close settings menu"
+            onClick={() => setMobileNavOpen(false)}
+            className="flex-1 bg-black/70"
+          />
+          <aside className="absolute left-0 top-0 bottom-0 w-64 border-r border-white/[0.08] bg-[#07070A]">
+            {sidebarContent}
+          </aside>
+        </div>
+      )}
+
+      {/* Main pane */}
+      <div className="flex min-w-0 flex-1 flex-col">
+        {/* Clean 1-row top bar */}
+        <header className="flex h-14 shrink-0 items-center justify-between gap-4 border-b border-white/[0.068] px-4 md:px-8">
+          <div className="flex min-w-0 items-center gap-3">
+            <button
+              type="button"
+              onClick={() => setMobileNavOpen(true)}
+              aria-label="Open settings sections"
+              className="rounded-lg border border-white/[0.08] p-1.5 text-[#A1A1AA] hover:text-[#F2F2F5] md:hidden"
+            >
+              <Menu className="h-4 w-4" />
+            </button>
+            <div className="flex min-w-0 items-center gap-2 text-[13px]">
+              <span className="hidden text-[#6E6E78] sm:inline">Settings</span>
+              <span className="hidden text-[#3F3F46] sm:inline">/</span>
+              <span className="truncate font-medium text-[#F2F2F5]">{activeMeta.label}</span>
+            </div>
+          </div>
+
+          <div className="flex shrink-0 items-center gap-3">
+            {/* Save indicator */}
+            <div className="hidden items-center gap-1.5 text-[11px] sm:flex">
+              {saveState === 'saving' ? (
+                <>
+                  <Loader2 className="h-3 w-3 animate-spin text-[#A1A1AA]" />
+                  <span className="text-[#A1A1AA]">Saving…</span>
+                </>
+              ) : saveState === 'saved' ? (
+                <>
+                  <Check className="h-3.5 w-3.5 text-emerald-400" />
+                  <span className="text-emerald-400">All changes saved</span>
+                </>
+              ) : saveState === 'error' ? (
+                <span className="text-[#EF4444]">Save failed</span>
+              ) : (
+                <span className="text-[#6E6E78]">Synced locally</span>
+              )}
+            </div>
+
+            <button
+              type="button"
+              onClick={() => {
+                setSearchOpen(true);
+                setTimeout(() => searchInputRef.current?.focus(), 30);
+              }}
+              aria-label="Search settings"
+              className="rounded-lg border border-white/[0.08] p-1.5 text-[#8B8B96] hover:text-[#F2F2F5] md:hidden"
+            >
+              <Search className="h-4 w-4" />
+            </button>
+          </div>
+        </header>
+
+        {/* Responsive section content */}
+        <main className="min-h-0 flex-1 overflow-y-auto px-5 py-7 md:px-10 md:py-9">
+          <div className="mx-auto w-full max-w-5xl">
+            {section === 'command-centre' && (
+              <CommandCentreView micActive={micActive} onNavigate={navigate} />
+            )}
+            {section === 'intelligence' && (
+              <IntelligenceView
+                onOpenSecurity={() => navigate('security')}
+                onSaveStateChange={handleSaveStateChange}
+              />
+            )}
+            {section === 'voice' && (
+              <VoicePersonalityView
+                initialSubTab={voiceSubTab}
+                onOpenSecurity={() => navigate('security')}
+                onSaveStateChange={handleSaveStateChange}
+              />
+            )}
+            {section === 'vision' && (
+              <div className="space-y-6">
+                <div className="border-b border-white/[0.068] pb-5">
+                  <p className="text-[11px] font-medium uppercase tracking-[0.14em] text-[#8B8B96]">
+                    Spatial Perception
+                  </p>
+                  <h2 className="mt-1.5 text-[24px] font-semibold tracking-[-0.025em] text-[#F2F2F5]">
+                    Vision & Spatial Interface
+                  </h2>
+                  <p className="mt-1.5 text-[13px] text-[#8B8B96]">
+                    Camera controls, hand/face/object/pose tracking, custom gestures, and emergency camera kill switch.
+                  </p>
+                </div>
+                <Phase6VisionPanel />
+              </div>
+            )}
+            {section === 'memory' && (
+              <div className="space-y-6">
+                <div className="border-b border-white/[0.068] pb-5">
+                  <p className="text-[11px] font-medium uppercase tracking-[0.14em] text-[#8B8B96]">
+                    Local Persistence
+                  </p>
+                  <h2 className="mt-1.5 text-[24px] font-semibold tracking-[-0.025em] text-[#F2F2F5]">
+                    Memory & Personalization
+                  </h2>
+                  <p className="mt-1.5 text-[13px] text-[#8B8B96]">
+                    Review, search, edit, export, and control long-term memory records and private mode.
+                  </p>
+                </div>
+                <MemorySyncPanel />
+              </div>
+            )}
+            {section === 'pc' && (
+              <div className="space-y-6">
+                <div className="border-b border-white/[0.068] pb-5">
+                  <p className="text-[11px] font-medium uppercase tracking-[0.14em] text-[#8B8B96]">
+                    Desktop Operator
+                  </p>
+                  <h2 className="mt-1.5 text-[24px] font-semibold tracking-[-0.025em] text-[#F2F2F5]">
+                    PC & Automation
+                  </h2>
+                  <p className="mt-1.5 text-[13px] text-[#8B8B96]">
+                    Policy-gated system permissions, file access controls, automation audit chain, and kill switch.
+                  </p>
+                </div>
+                <PcControlPanel />
+              </div>
+            )}
+            {section === 'security' && (
+              <div className="space-y-6">
+                <div className="border-b border-white/[0.068] pb-5">
+                  <p className="text-[11px] font-medium uppercase tracking-[0.14em] text-[#8B8B96]">
+                    Encrypted Credential Vault
+                  </p>
+                  <h2 className="mt-1.5 text-[24px] font-semibold tracking-[-0.025em] text-[#F2F2F5]">
+                    Connections & Security
+                  </h2>
+                  <p className="mt-1.5 text-[13px] text-[#8B8B96]">
+                    Manage the three authorized external credentials: OpenRouter API key, ElevenLabs API key, and Voice ID.
+                  </p>
+                </div>
+                <ApiSecretsPanel onCredentialsChanged={onCredentialsChanged} />
+              </div>
+            )}
+            {section === 'appearance' && (
+              <AppearanceExperienceView
+                settings={settings}
+                emotion={emotion}
+                sphereState={sphereState}
+                onUpdateSettings={handleWrappedUpdateSettings}
+                onRunSphereCommand={onRunSphereCommand}
+              />
+            )}
+            {section === 'diagnostics' && (
+              <PerformanceDiagnosticsView
+                settings={settings}
+                onUpdateSettings={handleWrappedUpdateSettings}
+              />
+            )}
+            {section === 'about' && (
+              <AboutVisionView
+                settings={settings}
+                onUpdateSettings={handleWrappedUpdateSettings}
+                onResetAll={onResetAll}
+                onOpenSetupWizard={onOpenSetupWizard}
+              />
+            )}
+          </div>
+        </main>
+      </div>
+
+      {/* Global Settings Search Modal (Ctrl+K / /) */}
+      {searchOpen && (
+        <div className="fixed inset-0 z-50 flex items-start justify-center bg-black/75 px-4 pt-[12vh]">
+          <button
+            type="button"
+            aria-label="Close search"
+            onClick={() => setSearchOpen(false)}
+            className="absolute inset-0"
+          />
+          <div className="relative z-10 w-full max-w-xl overflow-hidden rounded-xl border border-white/[0.1] bg-[#0B0B0F] shadow-2xl">
+            <div className="flex items-center gap-3 border-b border-white/[0.068] px-4 py-3">
+              <Search className="h-4 w-4 text-[#8B8B96]" />
+              <input
+                ref={searchInputRef}
+                type="text"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder="Search any setting, voice option, brain, or control…"
+                className="flex-1 bg-transparent text-[13px] text-[#F2F2F5] placeholder-[#6E6E78] outline-none"
+              />
+              <button
+                type="button"
+                onClick={() => setSearchOpen(false)}
+                className="rounded px-1.5 py-0.5 font-mono text-[10px] text-[#8B8B96] hover:bg-white/[0.06]"
+              >
+                ESC
+              </button>
+            </div>
+            <div className="max-h-80 divide-y divide-white/[0.05] overflow-y-auto">
+              {searchResults.length === 0 ? (
+                <div className="px-4 py-8 text-center text-[13px] text-[#6E6E78]">
+                  No settings match &ldquo;{searchQuery}&rdquo;.
+                </div>
+              ) : (
+                searchResults.map((item) => {
+                  const targetSec = SETTINGS_SECTIONS.find((s) => s.id === item.section);
+                  return (
+                    <button
+                      key={item.id}
+                      type="button"
+                      onClick={() => navigate(item.section, item.subTab)}
+                      className="flex w-full items-center justify-between gap-4 px-4 py-3 text-left transition hover:bg-white/[0.04]"
+                    >
+                      <div className="min-w-0">
+                        <div className="text-[13px] font-medium text-[#F2F2F5]">{item.label}</div>
+                        <div className="mt-0.5 truncate text-[12px] text-[#8B8B96]">
+                          {item.description}
+                        </div>
+                      </div>
+                      <span className="shrink-0 text-[11px] text-[#6E6E78]">
+                        {targetSec?.shortLabel ?? item.section}
+                      </span>
+                    </button>
+                  );
+                })
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Quick Settings Slide-Over Drawer */}
+      {quickOpen && (
+        <div className="fixed inset-0 z-50 flex justify-end">
+          <button
+            type="button"
+            aria-label="Close quick settings"
+            onClick={() => setQuickOpen(false)}
+            className="flex-1 bg-black/65"
+          />
+          <aside className="relative flex h-full w-full max-w-xs flex-col border-l border-white/[0.08] bg-[#0B0B0F] p-5 shadow-2xl">
+            <div className="flex items-center justify-between border-b border-white/[0.068] pb-4">
+              <div>
+                <h3 className="text-[14px] font-semibold text-[#F2F2F5]">Quick Settings</h3>
+                <p className="text-[11px] text-[#6E6E78]">Instant operational overrides</p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setQuickOpen(false)}
+                aria-label="Close"
+                className="rounded-lg p-1 text-[#8B8B96] hover:text-[#F2F2F5]"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="mt-5 flex-1 space-y-3">
+              <QuickToggle
+                icon={micActive ? Mic : MicOff}
+                label="Microphone"
+                description={micActive ? 'Listening enabled' : 'Muted'}
+                active={micActive}
+                onClick={() => {
+                  if (onToggleMasterMic) onToggleMasterMic();
+                  else if (micActive) onDisableMic();
+                }}
+              />
+              <QuickToggle
+                icon={VolumeX}
+                label="Silent Text Mode"
+                description={quickSilentMode ? 'Spoken output muted' : 'Voice playback active'}
+                active={quickSilentMode}
+                onClick={() => void handleToggleQuickSilent()}
+              />
+              <QuickToggle
+                icon={ShieldAlert}
+                label="Private Mode"
+                description={quickPrivateMode ? 'Memory saving paused' : 'Recording memories'}
+                active={quickPrivateMode}
+                onClick={() => void handleToggleQuickPrivate()}
+              />
+              <QuickToggle
+                icon={Sparkles}
+                label="Reduced Motion"
+                description={settings.reducedMotion ? 'Minimal animation' : 'Full sphere motion'}
+                active={settings.reducedMotion}
+                onClick={() =>
+                  handleWrappedUpdateSettings({ reducedMotion: !settings.reducedMotion })
+                }
+              />
+
+              <div className="pt-4 border-t border-white/[0.068]">
+                <button
+                  type="button"
+                  onClick={() => void handleEmergencyCameraKill()}
+                  className="flex w-full items-center justify-center gap-2 rounded-lg border border-[#DC2626]/50 bg-[#DC2626]/15 px-3.5 py-2.5 text-[12px] font-medium text-red-200 transition hover:bg-[#DC2626]/25"
+                >
+                  <CameraOff className="h-4 w-4" />
+                  Emergency Camera Kill Switch
+                </button>
+                {quickNotice && (
+                  <p className="mt-2 text-[11px] text-amber-300">{quickNotice}</p>
+                )}
+              </div>
+            </div>
+
+            <div className="border-t border-white/[0.068] pt-4">
+              <button
+                type="button"
+                onClick={() => {
+                  setQuickOpen(false);
+                  onOpenSetupWizard();
+                }}
+                className="w-full rounded-lg border border-white/[0.09] bg-[#101016] py-2 text-[12px] font-medium text-[#E4E4EA] transition hover:border-white/[0.18]"
+              >
+                Open Setup Wizard
+              </button>
+            </div>
+          </aside>
+        </div>
+      )}
+    </div>
+  );
 };
+
+const QuickToggle: React.FC<{
+  icon: React.ComponentType<{ className?: string }>;
+  label: string;
+  description: string;
+  active: boolean;
+  onClick: () => void;
+}> = ({ icon: Icon, label, description, active, onClick }) => (
+  <button
+    type="button"
+    onClick={onClick}
+    className="flex w-full items-center justify-between gap-3 rounded-lg border border-white/[0.068] bg-[#101016] px-3.5 py-3 text-left transition hover:border-white/[0.14]"
+  >
+    <div className="flex items-center gap-3">
+      <Icon className={`h-4 w-4 shrink-0 ${active ? 'text-[#EF4444]' : 'text-[#6E6E78]'}`} />
+      <div>
+        <div className="text-[12.5px] font-medium text-[#F2F2F5]">{label}</div>
+        <div className="text-[11px] text-[#6E6E78]">{description}</div>
+      </div>
+    </div>
+    <span
+      className={`h-2 w-2 rounded-full ${active ? 'bg-[#DC2626]' : 'bg-white/[0.15]'}`}
+    />
+  </button>
+);

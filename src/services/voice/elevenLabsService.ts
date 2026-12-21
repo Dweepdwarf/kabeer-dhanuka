@@ -30,9 +30,14 @@ export interface ElevenLabsVoiceSummary {
   voiceId: string;
   name: string;
   category: string;
+  description: string | null;
+  useCase: string | null;
+  age: string | null;
+  descriptive: string | null;
   accent: string | null;
   gender: string | null;
   language: string | null;
+  verifiedLanguages: string[];
   previewUrl: string | null;
 }
 
@@ -58,6 +63,7 @@ export interface ElevenLabsStreamParams {
   similarityBoost?: number;
   styleExaggeration?: number;
   speed?: number;
+  useSpeakerBoost?: boolean;
   preferPcm24k?: boolean;
   timeoutMs?: number;
   abortSignal?: AbortSignal;
@@ -187,6 +193,7 @@ export function computeVoiceSettingsForEmotion(params: {
   similarityBoost?: number;
   styleExaggeration?: number;
   speed?: number;
+  useSpeakerBoost?: boolean;
 }): {
   stability: number;
   similarity_boost: number;
@@ -198,6 +205,7 @@ export function computeVoiceSettingsForEmotion(params: {
   const baseSimilarity = clamp(params.similarityBoost ?? 0.78, 0.1, 1.0);
   const baseStyle = clamp(params.styleExaggeration ?? 0.12, 0.0, 1.0);
   const baseSpeed = clamp(params.speed ?? 1.0, 0.7, 1.2);
+  const speakerBoost = typeof params.useSpeakerBoost === 'boolean' ? params.useSpeakerBoost : true;
 
   if (params.emotionalDeliveryEnabled === false) {
     return {
@@ -205,7 +213,7 @@ export function computeVoiceSettingsForEmotion(params: {
       similarity_boost: Number(baseSimilarity.toFixed(2)),
       style: Number(baseStyle.toFixed(2)),
       speed: Number(baseSpeed.toFixed(2)),
-      use_speaker_boost: true,
+      use_speaker_boost: speakerBoost,
     };
   }
 
@@ -228,7 +236,7 @@ export function computeVoiceSettingsForEmotion(params: {
     similarity_boost: Number(baseSimilarity.toFixed(2)),
     style: Number(clamp(baseStyle + (styleDef.pitchVariation - 0.5) * 0.15, 0.0, 0.65).toFixed(2)),
     speed: Number(speedValue.toFixed(2)),
-    use_speaker_boost: true,
+    use_speaker_boost: speakerBoost,
   };
 }
 
@@ -393,24 +401,42 @@ export async function listElevenLabsVoices(
         voice_id?: string;
         name?: string;
         category?: string;
+        description?: string | null;
         preview_url?: string | null;
         labels?: Record<string, string | undefined>;
+        verified_languages?: Array<{ language?: string }>;
       }>;
     };
     const voices: ElevenLabsVoiceSummary[] = (payload.voices ?? [])
       .filter((v) => typeof v.voice_id === 'string' && SAFE_VOICE_ID_RE.test(v.voice_id))
-      .map((v) => ({
-        voiceId: String(v.voice_id),
-        name: String(v.name ?? 'Unnamed Voice'),
-        category: String(v.category ?? 'premade'),
-        accent: v.labels?.accent ?? null,
-        gender: v.labels?.gender ?? null,
-        language: v.labels?.language ?? null,
-        previewUrl:
-          typeof v.preview_url === 'string' && /^https:\/\//i.test(v.preview_url)
-            ? v.preview_url
-            : null,
-      }));
+      .map((v) => {
+        const verifiedLangs = Array.isArray(v.verified_languages)
+          ? Array.from(
+              new Set(
+                v.verified_languages
+                  .map((vl) => (typeof vl?.language === 'string' ? vl.language.trim() : ''))
+                  .filter(Boolean),
+              ),
+            )
+          : [];
+        return {
+          voiceId: String(v.voice_id),
+          name: String(v.name ?? 'Unnamed Voice'),
+          category: String(v.category ?? 'premade'),
+          description: typeof v.description === 'string' && v.description.trim() ? v.description.trim() : null,
+          useCase: v.labels?.use_case ?? v.labels?.['use case'] ?? null,
+          age: v.labels?.age ?? null,
+          descriptive: v.labels?.descriptive ?? v.labels?.description ?? null,
+          accent: v.labels?.accent ?? null,
+          gender: v.labels?.gender ?? null,
+          language: v.labels?.language ?? verifiedLangs[0] ?? null,
+          verifiedLanguages: verifiedLangs,
+          previewUrl:
+            typeof v.preview_url === 'string' && /^https:\/\//i.test(v.preview_url)
+              ? v.preview_url
+              : null,
+        };
+      });
     return {
       ok: true,
       voices,
@@ -477,6 +503,7 @@ export async function streamElevenLabsTts(
     similarityBoost: params.similarityBoost,
     styleExaggeration: params.styleExaggeration,
     speed: params.speed,
+    useSpeakerBoost: params.useSpeakerBoost,
   });
 
   const base = getSafeBaseUrl(params.baseUrl);

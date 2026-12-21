@@ -255,14 +255,18 @@ export function classifyTaskByLocalRules(
   }
 
   // Vision / Sight
-  if (/\b(what('?s| is) in (this|the) (image|photo|picture|camera|screenshot)|look at my screen|describe (this|the) scene)\b/i.test(lower)) {
+  if (
+    /\b(can you see|do you see|what am i holding|what(?:'?s| is) in my hand|see my hand|how many fingers|fingers? am i|what(?:'?s| is) in front of me|describe what you see|what do you see|am i smiling|my expression|my face|what is this object|look at this|look at my|check my camera|from my camera|on (?:the )?(?:camera|webcam)|live vision|what am i wearing|what(?:'?s| is) in (?:this|the) (?:image|photo|picture|camera|frame|screenshot)|look at my screen|describe (?:this|the) scene)\b/i.test(
+      lower,
+    )
+  ) {
     return {
       task: 'vision_analysis',
       brain: 'vision',
-      confidence: 0.9,
+      confidence: 0.92,
       fallback: 'ocr_docs',
       chain: ['vision'],
-      privacy: 'private',
+      privacy: privacy === 'public' ? 'personal' : privacy,
       online_required: false,
       escalation: false,
     };
@@ -331,7 +335,7 @@ export function classifyTaskByLocalRules(
   }
 
   // Translate (EN, HI, UR, AS + mixed)
-  if (/\b(translate|translation|in hindi|in urdu|in assamese|in spanish|in french|in german|in japanese|in chinese|in arabic|say .* in |hinglish)\b/i.test(lower)) {
+  if (/\b(translate|translation|in hindi|in urdu|in assamese|অসমীয়া|axomiya|in spanish|in french|in german|in japanese|in chinese|in arabic|say .* in |hinglish)\b/i.test(lower)) {
     return {
       task: 'translate',
       brain: 'translator',
@@ -583,17 +587,16 @@ export async function routeMessage(params: {
     paidEscalationEnabled: params.paidEscalationEnabled,
   });
 
-  // 3. Optional lightweight LLM router (ONLY for non-private prompts when API key available)
+  // 3. Optional lightweight LLM router (uses the single central model ONLY for non-private prompts)
   if (params.useLlmRouter && rules.privacy !== 'private' && params.apiKey?.trim()) {
     const routerBrain = getBrainById('router');
-    const freeSet = getVerifiedFreeModelSet();
-    const candidates = getCandidateModelsForBrain(routerBrain, freeSet).slice(0, 2);
+    const centralModel = getCandidateModelsForBrain(routerBrain)[0];
     const doFetch = params.fetchImpl ?? fetch;
 
-    for (const model of candidates) {
+    if (centralModel) {
       try {
         const controller = new AbortController();
-        const timer = setTimeout(() => controller.abort(), Math.min(1800, routerBrain.ttftTimeoutMs));
+        const timer = setTimeout(() => controller.abort(), Math.min(4000, routerBrain.ttftTimeoutMs));
         const res = await doFetch('https://openrouter.ai/api/v1/chat/completions', {
           method: 'POST',
           headers: {
@@ -601,14 +604,14 @@ export async function routeMessage(params: {
             'Content-Type': 'application/json',
           },
           body: JSON.stringify({
-            model,
+            model: centralModel,
             temperature: 0,
             max_tokens: 130,
             messages: [
               {
                 role: 'system',
                 content:
-                  'Classify only; never answer. Return STRICT JSON: {"task":"string","brain":"fast_chat|deep_reasoner|coder|debugger|vision|ocr_docs|image_gen|translator|researcher|summarizer|writer|psychologist|sociologist|tutor|math_data|pc_operator|memory_keeper|safety_guard|planner","confidence":0.0,"fallback":"brain_id","chain":["brain_id"],"privacy":"public|personal|private","online_required":false,"escalation":false}',
+                  'Classify only; never answer. Return STRICT JSON: {"task":"string","brain":"fast_chat|deep_reasoner|coder|debugger|vision|ocr_docs|image_gen|stt|tts|translator|researcher|summarizer|writer|psychologist|sociologist|tutor|math_data|pc_operator|memory_keeper|safety_guard|planner","confidence":0.0,"fallback":"brain_id","chain":["brain_id"],"privacy":"public|personal|private","online_required":false,"escalation":false}',
               },
               { role: 'user', content: params.message.slice(0, 600) },
             ],
@@ -616,44 +619,37 @@ export async function routeMessage(params: {
           signal: controller.signal,
         });
         clearTimeout(timer);
-        if (!res.ok) continue;
-        const json = (await res.json()) as {
-          choices?: Array<{ message?: { content?: string } }>;
-        };
-        const text = json.choices?.[0]?.message?.content ?? '';
-        const parsed = parseRouterJson(text);
-        if (parsed) {
-          // Never allow LLM router to silently escalate paid usage
-          const finalPrivacy = parsed.privacy;
-          const finalEscalation = Boolean(params.paidEscalationEnabled && parsed.escalation);
-          const targetBrain = getBrainById(parsed.brain);
-          return {
-            ...parsed,
-            privacy: finalPrivacy,
-            escalation: finalEscalation,
-            fastPath: false,
-            routeMs: Number((performance.now() - t0).toFixed(2)),
-            method: 'llm_router',
-            modelCandidates: getCandidateModelsForBrain(targetBrain, freeSet, {
-              allowPaid: finalEscalation,
-            }),
+        if (res.ok) {
+          const json = (await res.json()) as {
+            choices?: Array<{ message?: { content?: string } }>;
           };
+          const text = json.choices?.[0]?.message?.content ?? '';
+          const parsed = parseRouterJson(text);
+          if (parsed) {
+            const targetBrain = getBrainById(parsed.brain);
+            return {
+              ...parsed,
+              escalation: false,
+              fastPath: false,
+              routeMs: Number((performance.now() - t0).toFixed(2)),
+              method: 'llm_router',
+              modelCandidates: getCandidateModelsForBrain(targetBrain),
+            };
+          }
         }
       } catch {
-        // Rotate to next router candidate or deterministic fallback
+        // Fall back to deterministic local rules (never switches models)
       }
     }
   }
 
   const targetBrain = getBrainById(rules.brain);
-  const freeSet = getVerifiedFreeModelSet();
   return {
     ...rules,
+    escalation: false,
     fastPath: false,
     routeMs: Number((performance.now() - t0).toFixed(2)),
     method: 'local_rules',
-    modelCandidates: getCandidateModelsForBrain(targetBrain, freeSet, {
-      allowPaid: Boolean(params.paidEscalationEnabled && rules.escalation),
-    }),
+    modelCandidates: getCandidateModelsForBrain(targetBrain),
   };
 }
