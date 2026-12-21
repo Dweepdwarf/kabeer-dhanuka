@@ -246,6 +246,63 @@ def _win_lock_screen() -> str:
     return "Workstation locked."
 
 
+def _win_set_brightness(value: float) -> str:
+    """Set the built-in Windows display brightness through the WMI monitor API."""
+    if not IS_WINDOWS:
+        raise RuntimeError("Display brightness control is available only on Windows.")
+    level = max(0, min(100, int(round(value))))
+    script = (
+        "$m = Get-CimInstance -Namespace root/WMI -ClassName WmiMonitorBrightnessMethods; "
+        "if (-not $m) { throw 'No brightness-controllable internal display was found.' }; "
+        f"$m | ForEach-Object {{ Invoke-CimMethod -InputObject $_ -MethodName WmiSetBrightness "
+        f"-Arguments @{{Timeout=1; Brightness={level}}} | Out-Null }}; "
+        f"Write-Output 'Display brightness set to {level}%.'"
+    )
+    result = subprocess.run(
+        ["powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", script],
+        capture_output=True,
+        text=True,
+        timeout=8,
+        check=False,
+    )
+    if result.returncode != 0:
+        detail = (result.stderr or result.stdout or "Windows rejected the brightness request.").strip()
+        raise RuntimeError(detail[:220])
+    return (result.stdout.strip() or f"Display brightness set to {level}%.") 
+
+
+def _win_get_display_status() -> Dict[str, Any]:
+    if not IS_WINDOWS:
+        raise RuntimeError("Display status is available only on Windows.")
+    script = (
+        "$b = Get-CimInstance -Namespace root/WMI -ClassName WmiMonitorBrightness -ErrorAction SilentlyContinue | "
+        "Select-Object -First 1 -ExpandProperty CurrentBrightness; "
+        "if ($null -eq $b) { @{supported=$false; brightness=$null} | ConvertTo-Json -Compress } "
+        "else { @{supported=$true; brightness=[int]$b} | ConvertTo-Json -Compress }"
+    )
+    result = subprocess.run(
+        ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", script],
+        capture_output=True,
+        text=True,
+        timeout=8,
+        check=False,
+    )
+    if result.returncode != 0:
+        raise RuntimeError((result.stderr or "Unable to read display status.").strip()[:220])
+    import json
+    return json.loads(result.stdout.strip() or "{}")
+
+
+@app.get("/display/status", dependencies=[Depends(_verify_token)])
+def display_status() -> Dict[str, Any]:
+    if _KILL_SWITCH:
+        raise HTTPException(status_code=423, detail="Kill switch engaged.")
+    try:
+        return {"ok": True, **_win_get_display_status()}
+    except Exception as exc:
+        raise HTTPException(status_code=501, detail=str(exc)[:220]) from exc
+
+
 def _win_screenshot() -> str:
     import mss  # type: ignore
 
@@ -276,6 +333,8 @@ def execute_action(payload: ExecutePayload) -> Dict[str, Any]:
             msg = _win_set_volume(str(inp.get("mode", "set")), float(inp.get("value", 10)))
         elif aid == "audio.mute":
             msg = _win_set_mute(bool(inp.get("muted", True)))
+        elif aid == "system.brightness":
+            msg = _win_set_brightness(float(inp.get("value", 50)))
         elif aid == "system.lock":
             msg = _win_lock_screen()
         elif aid == "system.screenshot":
