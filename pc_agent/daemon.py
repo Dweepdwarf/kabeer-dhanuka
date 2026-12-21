@@ -76,6 +76,29 @@ class ExecutePayload(BaseModel):
     inputs: Dict[str, Any] = Field(default_factory=dict)
 
 
+
+# Google OAuth endpoints are local-only and require the configured PC-agent bearer token.
+@app.get("/google/status", dependencies=[Depends(_verify_token)])
+def google_oauth_status() -> Dict[str, Any]:
+    from google_desktop_oauth import status
+    return {"ok": True, **status()}
+
+
+@app.post("/google/connect", dependencies=[Depends(_verify_token)])
+def google_oauth_connect() -> Dict[str, Any]:
+    from google_desktop_oauth import start_desktop_oauth
+    try:
+        return {"ok": True, **start_desktop_oauth()}
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc)[:300]) from exc
+
+
+@app.post("/google/disconnect", dependencies=[Depends(_verify_token)])
+def google_oauth_disconnect() -> Dict[str, Any]:
+    from google_desktop_oauth import disconnect
+    disconnect()
+    return {"ok": True, "connected": False, "message": "Local Google refresh token removed from Windows Credential Manager."}
+
 @app.get("/health")
 def health() -> Dict[str, Any]:
     return {
