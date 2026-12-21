@@ -42,9 +42,9 @@ interface SetupWizardProps {
 }
 
 const STEP_TITLES = [
-  'OpenRouter API key',
-  'Neon connection string',
-  'Google sign-in & vault',
+  'Connect your AI provider',
+  'Enable NEON cloud memory',
+  'Secure your VISION account',
 ];
 
 export const SetupWizard: React.FC<SetupWizardProps> = ({
@@ -208,13 +208,13 @@ export const SetupWizard: React.FC<SetupWizardProps> = ({
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm">
-      <div className="w-full max-w-lg rounded-2xl border border-white/[0.1] bg-[#0B0B10] shadow-2xl">
-        <div className="flex items-center justify-between border-b border-white/[0.07] px-6 py-4">
+      <div className="w-full max-w-xl overflow-hidden rounded-3xl border border-red-500/20 bg-[#09090d] shadow-[0_30px_100px_rgba(0,0,0,.65)]">
+        <div className="flex items-center justify-between border-b border-white/[0.07] bg-gradient-to-r from-red-950/30 to-transparent px-6 py-5">
           <div>
-            <div className="text-[11px] uppercase tracking-wider text-[#8B8B96]">
-              First-run setup · Step {step + 1} of 3
+            <div className="text-[10px] font-semibold uppercase tracking-[.2em] text-red-300/70">
+              VISION INITIALISATION · STEP {step + 1} OF 3
             </div>
-            <h2 className="mt-0.5 text-[16px] font-medium text-[#F2F2F5]">{STEP_TITLES[step]}</h2>
+            <h2 className="mt-1 text-xl font-semibold tracking-tight text-[#F2F2F5]">{STEP_TITLES[step]}</h2>
           </div>
           <button
             type="button"
@@ -244,7 +244,7 @@ export const SetupWizard: React.FC<SetupWizardProps> = ({
               <div className="flex items-start gap-3">
                 <KeyRound className="mt-0.5 h-5 w-5 shrink-0 text-[var(--jarvis-accent-soft)]" />
                 <p className="text-[13px] text-[#B4B4BE]">
-                  Enter your OpenRouter API key. It will be encrypted on-device with AES-256-GCM and never logged or shown in chat.
+                  Connect the model provider once. VISION stores the credential through its encrypted credential service; Google sign-in is only for account identity and optional encrypted Drive backup.
                 </p>
               </div>
               <input
@@ -284,7 +284,7 @@ export const SetupWizard: React.FC<SetupWizardProps> = ({
               <div className="flex items-start gap-3">
                 <Database className="mt-0.5 h-5 w-5 shrink-0 text-[var(--jarvis-accent-soft)]" />
                 <p className="text-[13px] text-[#B4B4BE]">
-                  Enter your Neon Postgres connection string for cross-device sync, or test later if running with local SQLite only.
+                  Connect NEON once to enable cloud-backed memory and conversation sync. The connection string is stored through the server credential service, separately from Google authentication.
                 </p>
               </div>
               <input
@@ -324,7 +324,7 @@ export const SetupWizard: React.FC<SetupWizardProps> = ({
               <div className="flex items-start gap-3">
                 <ShieldCheck className="mt-0.5 h-5 w-5 shrink-0 text-[var(--jarvis-accent-soft)]" />
                 <p className="text-[13px] text-[#B4B4BE]">
-                  Sign in with Google (scopes: <span className="font-mono text-[11px]">openid, email, profile, drive.appdata</span>) to back up or restore your AES-256-GCM encrypted vault.
+                  Sign in with Google (scopes: <span className="font-mono text-[11px]">openid, email, profile, drive.appdata</span>) to back up or restore your AES-256-GCM encrypted vault. Google login does not supply or replace your AI provider or NEON credentials.
                 </p>
               </div>
               <div className="flex flex-wrap gap-2">
