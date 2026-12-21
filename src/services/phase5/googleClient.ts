@@ -728,3 +728,94 @@ export async function searchYouTubeWithToken(
 export function scanExternalText(text: string): InjectionScanResult {
   return scanForPromptInjection(text);
 }
+
+
+// ---------------------------------------------------------------------------
+// 7. GOOGLE DOCS / SHEETS / SLIDES — read helpers
+// ---------------------------------------------------------------------------
+
+export async function readGoogleDoc(accessToken: string, documentId: string) {
+  return googleFetch<Record<string, unknown>>(
+    'Google Docs',
+    `https://docs.googleapis.com/v1/documents/${encodeURIComponent(documentId)}`,
+    accessToken,
+  );
+}
+
+export async function readGoogleSheetValues(
+  accessToken: string,
+  spreadsheetId: string,
+  range = 'A1:Z100',
+) {
+  const params = new URLSearchParams({ majorDimension: 'ROWS' });
+  return googleFetch<{ range?: string; majorDimension?: string; values?: string[][] }>(
+    'Google Sheets',
+    `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(spreadsheetId)}/values/${encodeURIComponent(range)}?${params}`,
+    accessToken,
+  );
+}
+
+export async function readGoogleSlides(accessToken: string, presentationId: string) {
+  return googleFetch<Record<string, unknown>>(
+    'Google Slides',
+    `https://slides.googleapis.com/v1/presentations/${encodeURIComponent(presentationId)}`,
+    accessToken,
+  );
+}
+
+// ---------------------------------------------------------------------------
+// 8. YOUTUBE ANALYTICS — reports for channels the signed-in user owns
+// ---------------------------------------------------------------------------
+
+export async function getYouTubeChannelAnalytics(
+  accessToken: string,
+  options: { startDate: string; endDate: string; metrics?: string; dimensions?: string },
+) {
+  const metrics = options.metrics || 'views,estimatedMinutesWatched,subscribersGained,subscribersLost';
+  const params = new URLSearchParams({
+    ids: 'channel==MINE',
+    startDate: options.startDate,
+    endDate: options.endDate,
+    metrics,
+  });
+  if (options.dimensions) params.set('dimensions', options.dimensions);
+  return googleFetch<Record<string, unknown>>(
+    'YouTube Analytics',
+    `https://youtubeanalytics.googleapis.com/v2/reports?${params}`,
+    accessToken,
+  );
+}
+
+// ---------------------------------------------------------------------------
+// 9. GOOGLE MEET — supported space metadata only
+// ---------------------------------------------------------------------------
+
+export async function listGoogleMeetSpaces(accessToken: string) {
+  return googleFetch<{ spaces?: Array<{ name: string; meetingCode?: string; meetingUri?: string; activeConference?: unknown }> }>(
+    'Google Meet',
+    'https://meet.googleapis.com/v2/spaces',
+    accessToken,
+  );
+}
+
+// ---------------------------------------------------------------------------
+// 10. BIGQUERY — read-only query guard; never accepts mutation statements
+// ---------------------------------------------------------------------------
+
+export async function runBigQueryReadOnly(
+  accessToken: string,
+  projectId: string,
+  sql: string,
+) {
+  const normalized = sql.trim().replace(/^\\s*--[^\\n]*(?:\\n|$)/gm, '').trim();
+  if (!/^(SELECT|WITH)\\b/i.test(normalized) ||
+      /\\b(INSERT|UPDATE|DELETE|MERGE|CREATE|DROP|ALTER|TRUNCATE|EXPORT|LOAD|GRANT|REVOKE)\\b/i.test(normalized)) {
+    throw new GoogleApiError('VISION only permits read-only SELECT/WITH BigQuery queries here.', 400, 'BigQuery');
+  }
+  return googleFetch<Record<string, unknown>>(
+    'BigQuery',
+    `https://bigquery.googleapis.com/bigquery/v2/projects/${encodeURIComponent(projectId)}/queries`,
+    accessToken,
+    { method: 'POST', body: JSON.stringify({ query: normalized, useLegacySql: false, maxResults: 500 }) },
+  );
+}
