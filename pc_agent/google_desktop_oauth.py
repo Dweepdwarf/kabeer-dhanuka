@@ -22,7 +22,8 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 from typing import Any
 
 SERVICE_NAME = "VISION Google Workspace"
-CLIENT_ID = os.environ.get("VISION_GOOGLE_CLIENT_ID", "").strip()
+DEFAULT_CLIENT_ID = "455025836429-anpeeosu8vgcl8154jpdn28rvc8ohn9j.apps.googleusercontent.com"
+CLIENT_ID = os.environ.get("VISION_GOOGLE_CLIENT_ID", DEFAULT_CLIENT_ID).strip()
 KEYRING_USERNAME = "primary-account"
 SCOPES = [
     "openid",
