@@ -352,9 +352,15 @@ export default function App() {
           for (const thread of [...cloudThreads, ...current]) {
             if (thread && typeof thread.id === 'string' && Array.isArray(thread.messages)) {
               const prior = byId.get(thread.id);
-              // Prefer the copy with more messages; this avoids losing a locally newer
-              // in-progress thread when timestamps are display strings.
-              if (!prior || thread.messages.length >= prior.messages.length) byId.set(thread.id, thread);
+              const incomingTime = typeof (thread as ConversationThread & { updatedAtMs?: number }).updatedAtMs === 'number'
+                ? (thread as ConversationThread & { updatedAtMs: number }).updatedAtMs : 0;
+              const priorTime = prior && typeof (prior as ConversationThread & { updatedAtMs?: number }).updatedAtMs === 'number'
+                ? (prior as ConversationThread & { updatedAtMs: number }).updatedAtMs : 0;
+              // Prefer explicit modification time; use message count only for older records
+              // that predate the timestamp field.
+              if (!prior || (incomingTime && priorTime
+                ? incomingTime > priorTime
+                : thread.messages.length > prior.messages.length)) byId.set(thread.id, thread);
             }
           }
           return Array.from(byId.values()).sort((x, y) => y.messages.length - x.messages.length).slice(0, 60);
