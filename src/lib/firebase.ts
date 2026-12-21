@@ -28,7 +28,10 @@ export type GoogleServiceScopeKey =
   | 'slides'
   | 'contacts'
   | 'tasks'
-  | 'youtube';
+  | 'youtube'
+  | 'youtube_analytics'
+  | 'meet_read'
+  | 'bigquery_read';
 
 export interface GoogleScopeDefinition {
   key: GoogleServiceScopeKey;
@@ -159,6 +162,30 @@ export const GOOGLE_SCOPE_CATALOG: readonly GoogleScopeDefinition[] = [
     scope: 'https://www.googleapis.com/auth/youtube.readonly',
     accessLevel: 'read',
     reason: 'Search videos and read available details/caption metadata.',
+  },
+  {
+    key: 'youtube_analytics',
+    label: 'YouTube Analytics (Read-Only)',
+    service: 'YouTube Analytics',
+    scope: 'https://www.googleapis.com/auth/yt-analytics.readonly',
+    accessLevel: 'read',
+    reason: 'Read channel and video performance reports for channels you own.',
+  },
+  {
+    key: 'meet_read',
+    label: 'Google Meet (Read-Only)',
+    service: 'Google Meet',
+    scope: 'https://www.googleapis.com/auth/meetings.space.readonly',
+    accessLevel: 'read',
+    reason: 'List and inspect Meet spaces and supported meeting metadata.',
+  },
+  {
+    key: 'bigquery_read',
+    label: 'BigQuery (Read-Only)',
+    service: 'BigQuery',
+    scope: 'https://www.googleapis.com/auth/bigquery.readonly',
+    accessLevel: 'read',
+    reason: 'Run read-only queries and inspect BigQuery datasets you can access.',
   },
 ] as const;
 
