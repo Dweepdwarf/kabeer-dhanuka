@@ -2,7 +2,6 @@ import type { ComponentType } from 'react';
 import {
   Activity,
   Brain,
-  Camera,
   Cpu,
   Database,
   Info,
@@ -19,8 +18,6 @@ export type SettingsSectionId =
   | 'cognitive'
   | 'intelligence'
   | 'voice'
-  | 'vision'
-  | 'spatial'
   | 'memory'
   | 'education'
   | 'integrations'
@@ -75,14 +72,6 @@ export const SETTINGS_SECTIONS: SettingsSectionMeta[] = [
     group: 'core',
   },
   {
-    id: 'vision',
-    label: 'Vision & Spatial',
-    shortLabel: 'Vision & Spatial',
-    description: 'Camera pipeline, tracking, custom gestures, hologram rendering, GLB/GLTF, and WebXR AR',
-    icon: Camera,
-    group: 'capabilities',
-  },
-  {
     id: 'integrations',
     label: 'Integrations',
     shortLabel: 'Integrations',
@@ -94,7 +83,7 @@ export const SETTINGS_SECTIONS: SettingsSectionMeta[] = [
     id: 'memory',
     label: 'Memory',
     shortLabel: 'Memory',
-    description: 'Long-term recall, private mode, SQLite storage, optional Neon sync, and backup/restore',
+    description: 'Long-term recall, private mode, local storage, Neon cloud sync, conversation history, and backup/restore',
     icon: Database,
     group: 'capabilities',
   },
@@ -154,9 +143,6 @@ export const SETTINGS_SEARCH_INDEX: SettingsSearchItem[] = [
   { id: 'voice-tuning', label: 'Voice Settings & Language', description: 'Speed, stability, similarity, style, speaker boost, Hinglish', section: 'voice', subTab: 'tuning', keywords: ['speed', 'stability', 'similarity', 'style', 'speaker boost', 'hindi', 'assamese', 'urdu', 'english', 'hinglish', 'delay'] },
   { id: 'voice-convo', label: 'Conversation Modes, Wake Word & Mic', description: 'Push-to-talk, wake word, standby, continuous mode, and live mic test', section: 'voice', subTab: 'conversation', keywords: ['mic', 'microphone', 'wake word', 'standby', 'push to talk', 'continuous', 'vad', 'hotkey', 'dsp'] },
   { id: 'voice-personality', label: 'Personality & Response Style', description: 'Warmth, formality, humour, conciseness, emotional expression', section: 'voice', subTab: 'personality', keywords: ['personality', 'warmth', 'formality', 'humor', 'humour', 'conciseness', 'tone', 'style'] },
-  { id: 'vision-camera', label: 'Camera Selection & Preview', description: 'Live camera preview, resolution, permissions, and kill switch', section: 'vision', subTab: 'camera', keywords: ['camera', 'webcam', 'preview', 'kill switch', 'mediapipe', 'resolution'] },
-  { id: 'vision-gestures', label: 'Hand, Face, Object & Pose Tracking', description: 'Gesture sensitivity, custom gestures, and spatial settings', section: 'vision', subTab: 'camera', keywords: ['hand', 'face', 'pose', 'object', 'gesture'] },
-  { id: 'spatial-holo', label: 'Hologram Mode & AR Settings', description: 'Crimson rendering quality, brightness, particles, grid, GLB/GLTF library, and WebXR AR', section: 'vision', subTab: 'spatial', keywords: ['spatial', 'hologram', 'ar', 'augmented reality', 'webxr', 'gltf', 'glb', '3d', 'calibration', 'particles'] },
   { id: 'int-apps', label: 'Integrations & Connected Apps', description: 'Google Ecosystem, Spotify, WhatsApp, Telegram, Discord, Slack, GitHub, Notion, Browser & Windows', section: 'integrations', keywords: ['integrations', 'google', 'gmail', 'calendar', 'drive', 'docs', 'sheets', 'slides', 'whatsapp', 'telegram', 'discord', 'slack', 'spotify', 'music', 'instagram', 'github', 'notion', 'browser', 'chrome', 'windows'] },
   { id: 'mem-records', label: 'Memory Records & Sync', description: 'Inspect, edit, delete, import, export, and sync saved memories', section: 'memory', subTab: 'recall', keywords: ['memory', 'history', 'recall', 'search', 'delete', 'export', 'import', 'long-term', 'private'] },
   { id: 'db-backup', label: 'Database, Neon Sync & Backups', description: 'Local SQLite status, Neon PostgreSQL sync, backup export/restore', section: 'memory', subTab: 'database', keywords: ['database', 'sqlite', 'neon', 'postgres', 'backup', 'restore', 'sync'] },
