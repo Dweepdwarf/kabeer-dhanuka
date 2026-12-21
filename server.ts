@@ -714,7 +714,7 @@ async function startServer() {
             modelsCount: nvRes.models.length,
           },
         };
-      } else if (provider !== 'openrouter' && provider !== 'elevenlabs_voice_id') {
+      } else if (provider !== 'elevenlabs_voice_id') {
         const extRes = await testExternalCredential(scopeKey, provider, apiKey);
         if (!extRes.ok) {
           res.status(extRes.httpStatus).json({
@@ -3801,7 +3801,7 @@ async function startServer() {
           configured: nvConfigured,
           source: nvStatus.source,
           maskedKey: nvStatus.maskedKey,
-          verified: nvStatus.verified,
+          verified: Boolean(nvStatus.lastVerificationOk),
           lastVerifiedAt: nvStatus.lastVerifiedAt,
           role: policy.primaryProvider === 'nvidia' ? 'primary' : policy.backupProvider === 'nvidia' ? 'backup' : 'standby',
           enabled: policy.nvidiaEnabled,
@@ -3817,7 +3817,7 @@ async function startServer() {
           configured: orConfigured,
           source: orStatus.source,
           maskedKey: orStatus.maskedKey,
-          verified: orStatus.verified,
+          verified: Boolean(orStatus.lastVerificationOk),
           lastVerifiedAt: orStatus.lastVerifiedAt,
           role: policy.primaryProvider === 'openrouter' ? 'primary' : policy.backupProvider === 'openrouter' ? 'backup' : 'standby',
           enabled: policy.openrouterEnabled,

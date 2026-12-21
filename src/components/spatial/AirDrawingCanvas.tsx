@@ -106,7 +106,7 @@ export const AirDrawingCanvas: React.FC<AirDrawingCanvasProps> = ({
     }
 
     // Two-finger gesture resizes the most recent shape smoothly
-    if (sm.isTwoFinger && elementsRef.current.length > 0 && Math.abs(sm.dragDeltaX) + Math.abs(sm.dragDeltaY) > 0.002) {
+    if (sm.isTwoFingerScroll && elementsRef.current.length > 0 && Math.abs(sm.dragDeltaX) + Math.abs(sm.dragDeltaY) > 0.002) {
       const scaleFactor = Math.max(0.9, Math.min(1.1, 1 + (sm.dragDeltaX - sm.dragDeltaY) * 2.2));
       const lastIdx = elementsRef.current.length - 1;
       const next = elementsRef.current.map((el, i) => {
@@ -129,13 +129,13 @@ export const AirDrawingCanvas: React.FC<AirDrawingCanvasProps> = ({
 
     // Pinch selects and drags the nearest element (or last element)
     if (sm.isPinching) {
-      if (!handSelectedIdRef.current && elementsRef.current.length > 0) {
+      if (!handSelectedIdRef.current && elementsRef.current.length > 0 && sm.pointer) {
         let bestId = elementsRef.current[elementsRef.current.length - 1].id;
         let bestDist = Infinity;
         for (const el of elementsRef.current) {
           const ex = el.type === 'rectangle' ? (el.x ?? 0) + (el.width ?? 0) / 2 : el.x ?? 0.5;
           const ey = el.type === 'rectangle' ? (el.y ?? 0) + (el.height ?? 0) / 2 : el.y ?? 0.5;
-          const d = Math.hypot(ex - sm.pointerX, ey - sm.pointerY);
+          const d = Math.hypot(ex - sm.pointer.x, ey - sm.pointer.y);
           if (d < bestDist) {
             bestDist = d;
             bestId = el.id;
@@ -169,8 +169,8 @@ export const AirDrawingCanvas: React.FC<AirDrawingCanvasProps> = ({
       handSelectedIdRef.current = null;
     }
 
-    if (sm.isDrawingPose && !sm.isOpenPalm) {
-      const pt = { x: sm.pointerX, y: sm.pointerY };
+    if (sm.isPointing && sm.pointer && !sm.isOpenPalm) {
+      const pt = { x: sm.pointer.x, y: sm.pointer.y };
       if (!airStrokeRef.current) {
         const stroke: DiagramElement = {
           id: nextDiagramId('air'),
@@ -193,7 +193,7 @@ export const AirDrawingCanvas: React.FC<AirDrawingCanvasProps> = ({
           setActiveStroke(updated);
         }
       }
-    } else if (airStrokeRef.current && (sm.isOpenPalm || !sm.isDrawingPose)) {
+    } else if (airStrokeRef.current && (sm.isOpenPalm || !sm.isPointing)) {
       const finished = airStrokeRef.current;
       airStrokeRef.current = null;
       setActiveStroke(null);
@@ -566,12 +566,12 @@ export const AirDrawingCanvas: React.FC<AirDrawingCanvasProps> = ({
           })}
 
           {/* Live Index-Finger Air Cursor */}
-          {handDrawingEnabled && spatialManipulation && (
+          {handDrawingEnabled && spatialManipulation?.pointer && (
             <circle
-              cx={spatialManipulation.pointerX * 1000}
-              cy={spatialManipulation.pointerY * 600}
-              r={spatialManipulation.isDrawingPose ? 9 : 6}
-              fill={spatialManipulation.isDrawingPose ? color : 'none'}
+              cx={spatialManipulation.pointer.x * 1000}
+              cy={spatialManipulation.pointer.y * 600}
+              r={spatialManipulation.isPointing ? 9 : 6}
+              fill={spatialManipulation.isPointing ? color : 'none'}
               fillOpacity={0.35}
               stroke={spatialManipulation.isOpenPalm ? '#F59E0B' : color}
               strokeWidth={2}
