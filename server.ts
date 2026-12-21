@@ -3010,6 +3010,7 @@ async function startServer() {
   app.get('/api/database/conversations', optionalAuth, async (req: AuthRequest, res) => {
     try {
       const scopeKey = await resolveDatabaseDataScope(req);
+      if (createPool()) await syncScopeWithActiveNeon(scopeKey);
       const records = listLocalRecords({ scopeKey, recordType: 'conversation' });
       res.json({ ok: true, conversations: records.map((record) => record.payload) });
     } catch (error) {
