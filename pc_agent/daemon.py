@@ -502,3 +502,66 @@ if __name__ == "__main__":
     import uvicorn
 
     uvicorn.run(app, host="127.0.0.1", port=8788, log_level="warning")
+
+# Allowlisted desktop app bridge. Local bearer auth is mandatory; no LAN exposure.
+@app.get("/desktop/apps", dependencies=[Depends(_verify_google_token)])
+def desktop_apps() -> Dict[str, Any]:
+    from whatsapp_desktop import list_supported_apps
+    return {"ok": True, **list_supported_apps()}
+
+
+@app.post("/desktop/apps/{app_id}/launch", dependencies=[Depends(_verify_google_token)])
+def desktop_app_launch(app_id: str) -> Dict[str, Any]:
+    if _KILL_SWITCH:
+        raise HTTPException(status_code=423, detail="PC agent kill switch is engaged.")
+    from whatsapp_desktop import launch_app
+    try:
+        return {"ok": True, **launch_app(app_id)}
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=str(exc)[:240]) from exc
+
+
+@app.get("/desktop/apps/{app_id}/inspect", dependencies=[Depends(_verify_google_token)])
+def desktop_app_inspect(app_id: str, max_controls: int = Query(default=80, ge=1, le=150)) -> Dict[str, Any]:
+    if _KILL_SWITCH:
+        raise HTTPException(status_code=423, detail="PC agent kill switch is engaged.")
+    from whatsapp_desktop import inspect_app_foreground
+    try:
+        return {"ok": True, **inspect_app_foreground(app_id, max_controls)}
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=str(exc)[:240]) from exc
+
+
+@app.get("/whatsapp/status", dependencies=[Depends(_verify_google_token)])
+def whatsapp_status() -> Dict[str, Any]:
+    from whatsapp_desktop import get_status
+    return {"ok": True, **get_status()}
+
+
+@app.post("/whatsapp/launch", dependencies=[Depends(_verify_google_token)])
+def whatsapp_launch() -> Dict[str, Any]:
+    if _KILL_SWITCH:
+        raise HTTPException(status_code=423, detail="PC agent kill switch is engaged.")
+    from whatsapp_desktop import launch
+    try:
+        return {"ok": True, **launch()}
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=str(exc)[:240]) from exc
+
+
+@app.get("/whatsapp/inspect", dependencies=[Depends(_verify_google_token)])
+def whatsapp_inspect(max_controls: int = Query(default=80, ge=1, le=150)) -> Dict[str, Any]:
+    if _KILL_SWITCH:
+        raise HTTPException(status_code=423, detail="PC agent kill switch is engaged.")
+    from whatsapp_desktop import inspect_active_window
+    try:
+        return {"ok": True, **inspect_active_window(max_controls)}
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=str(exc)[:240]) from exc
+
