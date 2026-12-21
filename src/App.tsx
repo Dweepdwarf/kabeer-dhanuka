@@ -178,9 +178,7 @@ const NAV_ITEMS: Array<{
   icon: React.ComponentType<{ className?: string }>;
 }> = [
   { key: 'home', label: 'Home', icon: Home },
-  { key: 'chat', label: 'Chat', icon: MessageSquare },
-  { key: 'vision', label: 'Vision', icon: Eye },
-  { key: 'spatial', label: 'Spatial Studio', icon: Orbit },
+  { key: 'chat', label: 'Conversations', icon: MessageSquare },
   { key: 'automation', label: 'Automation', icon: Cpu },
   { key: 'integrations', label: 'Integrations', icon: PlugZap },
   { key: 'memory', label: 'Memory', icon: Database },
