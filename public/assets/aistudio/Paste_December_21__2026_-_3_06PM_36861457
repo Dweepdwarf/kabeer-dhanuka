@@ -1,0 +1,1230 @@
+# VISION — UNIVERSAL CONNECTIVITY AND COMPUTER CONTROL
+## Connect VISION to Applications, Accounts, APIs, Windows Desktop, Browser and Digital Services
+
+### ROLE
+
+Act as a senior software architect, AI agent engineer, Windows automation specialist, API integration engineer, cybersecurity engineer and product designer.
+
+Your task is to transform VISION into a genuinely connected personal AI assistant that can interact with the user's digital environment.
+
+I want VISION to connect to my applications, accounts, services, APIs and Windows desktop.
+
+It should be capable of understanding what I want, selecting the appropriate tool, performing the task and reporting the result.
+
+I do not want fake integrations, demonstration buttons or simulated automation.
+
+I want real, working integrations.
+
+The objective is:
+
+**I should be able to talk to VISION naturally and ask it to perform tasks across my connected applications and computer.**
+
+Examples:
+
+- "Jarvis, open Spotify and play my favourite music."
+- "Check my Gmail and tell me if anything important arrived."
+- "Send Gargi a WhatsApp message saying I'll call her later."
+- "Open Chrome and search for this topic."
+- "Find my latest assignment in Google Drive."
+- "Create a Google Calendar event for tomorrow."
+- "Open my downloads folder."
+- "Take a screenshot and explain what's on my screen."
+- "Open Word and create a document."
+- "Turn down the volume."
+- "Switch to the previous application."
+- "Find the file I was working on yesterday."
+- "Open my university website."
+- "Summarise the document currently on my screen."
+
+VISION should understand these as actions, not merely respond with instructions.
+
+---
+
+# PART 1 — AUDIT THE EXISTING ARCHITECTURE
+
+Before implementation, thoroughly inspect the existing VISION project.
+
+Identify:
+
+- Existing AI orchestration.
+- Existing 23 specialist brains.
+- Current Nemotron integration.
+- NVIDIA Direct and OpenRouter integrations.
+- Existing API infrastructure.
+- Existing backend.
+- Existing Windows agent or PC automation.
+- Existing voice and speech recognition.
+- Existing memory.
+- Existing browser integrations.
+- Existing settings.
+- Existing permission systems.
+- Existing camera and screen perception.
+- Existing database and secrets storage.
+
+Reuse working components.
+
+Do not create duplicate automation systems.
+
+Do not remove existing functionality.
+
+Do not replace the primary LLM architecture.
+
+Preserve VISION's existing crimson visual identity, AtomicSphere, voice identity and general conversation experience.
+
+---
+
+# PART 2 — UNIVERSAL INTEGRATION CENTRE
+
+Create a dedicated section inside VISION Settings:
+
+**INTEGRATIONS & CONNECTED APPS**
+
+This should become the central place to connect, configure, test, disconnect and manage external services.
+
+Organise integrations into categories.
+
+### A. Google Ecosystem
+- Gmail.
+- Google Calendar.
+- Google Drive.
+- Google Docs.
+- Google Sheets.
+- Google Slides.
+- Google Contacts.
+- Google Tasks.
+- Google Meet, where supported.
+
+### B. Communication
+- WhatsApp.
+- Telegram.
+- Discord.
+- Slack.
+- Other supported communication services.
+
+### C. Music and Entertainment
+- Spotify.
+- YouTube.
+- YouTube Music.
+- Other supported media services.
+
+### D. Browser and Internet
+- Chrome.
+- Microsoft Edge.
+- Firefox.
+- Browser automation.
+- Web research.
+- Website interaction.
+
+### E. Windows Applications
+- File Explorer.
+- Notepad.
+- Microsoft Word.
+- Excel.
+- PowerPoint.
+- Settings.
+- Terminal.
+- Task Manager.
+- Other installed applications.
+
+### F. Productivity and Cloud
+- OneDrive.
+- Dropbox.
+- Notion.
+- Trello.
+- GitHub.
+- Other supported services.
+
+### G. AI and API Providers
+- NVIDIA Direct.
+- OpenRouter.
+- ElevenLabs.
+- Other explicitly configured non-LLM services.
+
+Do not imply that an application is connected merely because it appears in the interface.
+
+Every integration must show its real connection state.
+
+---
+
+# PART 3 — CENTRAL API AND SECRETS MANAGER
+
+This is extremely important.
+
+I want a central API and secrets management system.
+
+I do not want API keys scattered throughout different settings pages or hardcoded into the application.
+
+Create:
+
+**VISION KEY VAULT**
+
+## 3.1 Central secrets dashboard
+
+Provide a dedicated interface to manage:
+
+- API keys.
+- OAuth connections.
+- Access tokens.
+- Refresh tokens.
+- Client IDs.
+- Client secrets.
+- Service credentials.
+- Provider configuration.
+
+Each integration should display:
+
+- Service name.
+- Connection status.
+- Authentication method.
+- Credential status.
+- Last successful connection.
+- Last error.
+- Test connection button.
+- Reconnect button.
+- Disconnect button.
+- Update credentials button.
+
+## 3.2 API key management
+
+Allow the user to add and manage API credentials through a secure interface.
+
+Requirements:
+
+- Mask secret values.
+- Never expose complete keys after saving.
+- Validate credentials where possible.
+- Provide a test connection.
+- Identify missing credentials.
+- Show authentication errors.
+- Allow secure replacement and revocation.
+- Avoid storing duplicate credentials.
+- Never expose keys in logs.
+- Never send secrets to the frontend unnecessarily.
+
+## 3.3 Secure storage
+
+Investigate the best secure storage architecture for the existing Windows application.
+
+Use:
+
+- Windows Credential Manager or Windows DPAPI for local Windows secrets where appropriate.
+- Secure server-side secret storage for backend services.
+- Encrypted token storage.
+- Secure OAuth refresh-token handling.
+- Appropriate environment configuration for development and deployment.
+
+Do not use ordinary localStorage as a secrets vault.
+
+Do not hardcode keys in source code.
+
+Do not commit `.env` files or secrets to GitHub.
+
+Ensure API keys are never included in frontend bundles, browser logs, error messages or diagnostic exports.
+
+## 3.4 Environment configuration
+
+Create a clean configuration system.
+
+Support:
+
+- `.env.example` containing placeholder variable names only.
+- Secure local configuration.
+- Production secret configuration.
+- Credential validation.
+- Missing-key diagnostics.
+- Safe startup behaviour.
+
+Audit the existing repository for accidentally committed secrets and remove exposure safely without destroying legitimate configuration.
+
+Never print real secret values in terminal output or reports.
+
+## 3.5 Integration health
+
+Create a central health monitor.
+
+Show:
+
+- Connected services.
+- Disconnected services.
+- Expired authentication.
+- API errors.
+- Rate limits.
+- Service availability.
+- Last successful request.
+- Request latency where available.
+
+Do not display fabricated green status indicators.
+
+---
+
+# PART 4 — GOOGLE ECOSYSTEM INTEGRATION
+
+Build a comprehensive Google integration.
+
+Use official Google APIs and OAuth 2.0.
+
+The user should be able to connect their Google account through an authentication flow.
+
+Do not request their Google password.
+
+Use the minimum required OAuth scopes.
+
+Where possible, let users choose which Google services VISION can access.
+
+## 4.1 Gmail
+
+VISION should be able to:
+
+- Read emails.
+- Search emails.
+- Find unread messages.
+- Identify important messages.
+- Summarise email threads.
+- Search by sender.
+- Search by date.
+- Find attachments.
+- Download permitted attachments.
+- Draft emails.
+- Reply to emails.
+- Forward emails.
+- Organise messages using supported labels.
+- Archive emails.
+- Mark messages as read or unread.
+
+Examples:
+
+"Check my Gmail."
+
+"Find the email from my university."
+
+"Summarise my unread emails."
+
+"Draft a reply to this email."
+
+"Find the PDF my professor sent me."
+
+Before sending an email, show the recipient and message and request confirmation unless the user has explicitly configured a trusted, narrowly scoped automation rule.
+
+## 4.2 Google Calendar
+
+VISION should be able to:
+
+- View upcoming events.
+- Search events.
+- Create events.
+- Update events.
+- Delete events.
+- Find free time.
+- Identify scheduling conflicts.
+- Create reminders.
+- Manage permitted calendars.
+
+Examples:
+
+"What do I have tomorrow?"
+
+"Schedule a study session for Friday."
+
+"Find a free two-hour slot this week."
+
+Confirm consequential calendar changes before execution when appropriate.
+
+## 4.3 Google Drive
+
+VISION should be able to:
+
+- Search files.
+- Find folders.
+- Read supported documents.
+- Upload files.
+- Download files.
+- Organise folders.
+- Rename files.
+- Create folders.
+- Summarise documents.
+- Search document content where supported.
+- Share files with explicitly selected recipients.
+
+Use the existing document intelligence system for uploaded and retrieved documents.
+
+Do not grant broad sharing permissions unnecessarily.
+
+Require confirmation before sharing files externally or deleting important files.
+
+## 4.4 Google Docs, Sheets and Slides
+
+Support:
+
+Google Docs:
+- Create documents.
+- Read documents.
+- Edit documents.
+- Append content.
+- Format documents.
+
+Google Sheets:
+- Create spreadsheets.
+- Read data.
+- Update cells.
+- Create tables.
+- Analyse datasets.
+- Generate charts.
+
+Google Slides:
+- Create presentations.
+- Read slides.
+- Update slide content.
+- Generate presentation structures.
+
+Use official APIs and preserve document formatting where possible.
+
+## 4.5 Google Contacts and Tasks
+
+Contacts:
+- Search contacts.
+- Retrieve contact details.
+- Resolve names into correct recipients.
+
+Tasks:
+- Create tasks.
+- Update tasks.
+- Complete tasks.
+- View pending tasks.
+
+Use contact resolution before sending messages or invitations.
+
+---
+
+# PART 5 — WHATSAPP INTEGRATION
+
+I want VISION to interact with WhatsApp.
+
+Investigate the legitimate available integration methods.
+
+Prioritise supported WhatsApp Business Platform capabilities where applicable.
+
+For personal WhatsApp desktop workflows, investigate whether local Windows UI automation is appropriate and permitted.
+
+Do not pretend the official Business API provides unrestricted access to personal WhatsApp conversations.
+
+## Capabilities
+
+Where technically and officially supported, allow VISION to:
+
+- Identify conversations.
+- Search messages.
+- Read permitted conversations.
+- Draft messages.
+- Send messages.
+- Reply to messages.
+- Identify unread messages.
+- Summarise conversations.
+- Search conversation history.
+- Send supported media and documents.
+- Open a specific conversation.
+- Notify the user about important messages.
+
+## Voice examples
+
+"Jarvis, open WhatsApp."
+
+"Send Gargi a message saying I'll be there in ten minutes."
+
+"Check whether I have any important messages."
+
+"Summarise my latest conversation."
+
+"Find the PDF someone sent me."
+
+## Safety requirements
+
+- Resolve recipients accurately.
+- Show the destination before sending when ambiguity exists.
+- Do not send messages to the wrong person.
+- Ask confirmation before sending messages by default.
+- Allow narrowly scoped trusted automation rules.
+- Never send messages silently in the background without an authorised rule.
+- Do not bypass authentication.
+- Do not scrape or circumvent WhatsApp security.
+- Respect privacy and platform restrictions.
+
+Do not claim support for a capability unless the selected integration method actually provides it.
+
+---
+
+# PART 6 — SPOTIFY INTEGRATION
+
+Integrate Spotify using its supported authentication and API capabilities.
+
+Allow VISION to:
+
+- Connect a Spotify account.
+- Search songs.
+- Search albums.
+- Search artists.
+- Search playlists.
+- Read available playback information.
+- Start playback where supported.
+- Pause playback.
+- Resume playback.
+- Skip tracks.
+- Go to the previous track.
+- Change volume where supported.
+- Select available playback devices.
+- Add tracks to playlists where supported.
+- Create playlists where supported.
+- Retrieve the user's available playlists.
+- Recommend music based on the user's request.
+
+Voice examples:
+
+"Jarvis, play some relaxing music."
+
+"Play my favourite playlist."
+
+"Play Zubeen Garg."
+
+"Pause Spotify."
+
+"Skip this song."
+
+"Turn the volume down."
+
+"Create a playlist for studying."
+
+Display actual track information when available.
+
+If Spotify requires an eligible playback device or subscription capability, explain the limitation accurately.
+
+Do not simulate successful playback.
+
+---
+
+# PART 7 — WINDOWS DESKTOP CONTROL
+
+This is one of the most important requirements.
+
+I want VISION to control my actual Windows 11 desktop.
+
+It should behave like an intelligent computer-use agent.
+
+Build or improve the existing Windows PC agent architecture.
+
+Do not rely entirely on browser-based simulation.
+
+Use a secure local Windows agent or daemon when necessary.
+
+## 7.1 Application control
+
+VISION should be able to:
+
+- Launch applications.
+- Close applications.
+- Switch between applications.
+- Minimise windows.
+- Maximise windows.
+- Restore windows.
+- Detect running applications.
+- Identify active windows.
+- Bring a window to the foreground.
+- Open files with their associated applications.
+- Manage supported application workflows.
+
+Examples:
+
+"Open Chrome."
+
+"Open Word."
+
+"Switch to Spotify."
+
+"Close Notepad."
+
+"Open my Downloads folder."
+
+"Bring the browser to the front."
+
+Use real Windows application detection and execution.
+
+## 7.2 Keyboard and mouse control
+
+Implement controlled input capabilities:
+
+- Mouse movement.
+- Mouse clicks.
+- Double-click.
+- Right-click.
+- Scroll.
+- Drag and drop.
+- Keyboard typing.
+- Keyboard shortcuts.
+- Key combinations.
+- Text selection.
+- Copy and paste.
+- Window switching.
+
+Examples:
+
+"Click the search bar."
+
+"Type this paragraph."
+
+"Copy the selected text."
+
+"Scroll down."
+
+"Press Ctrl+S."
+
+"Switch to the previous window."
+
+Do not allow unbounded or uncontrolled input loops.
+
+Provide interruption and emergency-stop capabilities.
+
+## 7.3 File system control
+
+Allow VISION to:
+
+- Navigate folders.
+- Search files.
+- Identify file types.
+- Open documents.
+- Create folders.
+- Rename files.
+- Move files.
+- Copy files.
+- Read permitted file contents.
+- Organise downloads.
+
+For destructive operations, require confirmation.
+
+Do not delete, overwrite or move important files without appropriate user approval.
+
+## 7.4 System controls
+
+Support appropriate Windows operations:
+
+- Volume control.
+- Brightness control where supported.
+- Wi-Fi status and settings.
+- Bluetooth settings.
+- Display settings.
+- Power status.
+- Battery information.
+- Screenshot capture.
+- Clipboard operations.
+- Opening system settings.
+- Application management.
+
+Do not bypass Windows security restrictions.
+
+Avoid privileged operations unless explicitly authorised.
+
+---
+
+# PART 8 — SCREEN PERCEPTION AND SCREEN CONTROL
+
+I want VISION to understand what is happening on my screen.
+
+This must integrate with its existing vision and spatial intelligence.
+
+Create a dedicated system:
+
+**VISION SCREEN INTELLIGENCE**
+
+## 8.1 Screen capture
+
+Support:
+
+- Full-screen screenshots.
+- Active-window screenshots.
+- Selected-region screenshots.
+- Periodic screen capture when explicitly enabled.
+- On-demand screen capture through voice commands.
+
+Example:
+
+"Jarvis, look at my screen."
+
+VISION should capture the appropriate screen content and analyse it.
+
+## 8.2 Screen understanding
+
+VISION should be able to identify:
+
+- Active application.
+- Visible windows.
+- Buttons.
+- Text fields.
+- Menus.
+- Dialogues.
+- Notifications.
+- Error messages.
+- Documents.
+- Browser tabs.
+- Important interface elements.
+
+Use appropriate combinations of:
+
+- Windows UI Automation.
+- Accessibility trees.
+- OCR.
+- Screenshot analysis.
+- Existing vision models.
+- Application-specific APIs.
+
+Prefer structured UI accessibility information over image guessing when available.
+
+## 8.3 Screen interaction
+
+VISION should be able to:
+
+1. Understand the user's request.
+2. Inspect the active application.
+3. Identify the relevant interface element.
+4. Plan the required action.
+5. Execute the action.
+6. Verify the result.
+7. Report completion or failure.
+
+Example:
+
+User:
+
+"Open Chrome and search for cognitive psychology."
+
+VISION should:
+
+1. Detect whether Chrome is running.
+2. Open it if necessary.
+3. Focus the address bar.
+4. Enter the search.
+5. Submit it.
+6. Verify that the browser navigated successfully.
+
+Do not claim that an action succeeded without checking the result.
+
+## 8.4 Continuous screen awareness
+
+Provide an opt-in screen-awareness mode.
+
+Possible states:
+
+- OFF.
+- STARTING.
+- ACTIVE.
+- ANALYSING.
+- PAUSED.
+- ERROR.
+
+The user should be able to say:
+
+- "Jarvis, watch my screen."
+- "Stop watching my screen."
+- "Pause screen awareness."
+- "Resume screen awareness."
+- "Look at my screen."
+
+Do not continuously record or upload screen contents without explicit permission.
+
+Keep screen capture local by default.
+
+Send screen content to an external AI service only when required, authorised and permitted by the applicable privacy settings.
+
+Show a clear visual indicator whenever screen monitoring is active.
+
+---
+
+# PART 9 — CHROME AND BROWSER AUTOMATION
+
+Build real browser interaction.
+
+Support:
+
+- Opening browsers.
+- Creating tabs.
+- Closing tabs.
+- Switching tabs.
+- Navigating websites.
+- Searching the web.
+- Reading visible webpage content.
+- Clicking buttons.
+- Filling forms.
+- Downloading files.
+- Uploading files.
+- Managing supported browser workflows.
+- Reading page titles and URLs.
+- Finding information in open pages.
+
+Use the appropriate combination of:
+
+- Playwright or supported browser automation.
+- Chrome DevTools Protocol where appropriate.
+- Windows UI Automation.
+- Existing browser services.
+
+Use secure browser sessions.
+
+Do not bypass CAPTCHA, MFA or other security challenges.
+
+Never submit purchases, payments, legal agreements or other consequential transactions without explicit user confirmation.
+
+Do not store passwords in plain text.
+
+---
+
+# PART 10 — WINDOWS COMPUTER AGENT
+
+If the existing architecture does not adequately support desktop control, create a dedicated local agent.
+
+Suggested architecture:
+
+**VISION Desktop Agent**
+
+- Runs locally on Windows 11.
+- Communicates with the VISION application through an authenticated local interface.
+- Executes permitted desktop operations.
+- Reports results.
+- Supports cancellation.
+- Exposes health and diagnostic information.
+
+Investigate appropriate technologies such as:
+
+- Python.
+- Windows UI Automation.
+- pywinauto.
+- Playwright.
+- Windows APIs.
+- PowerShell for narrowly scoped administrative tasks.
+
+Do not introduce unnecessary dependencies.
+
+The desktop agent should have a clear separation between:
+
+1. Request interpretation.
+2. Action planning.
+3. Permission checking.
+4. Action execution.
+5. Result verification.
+6. Reporting.
+
+Never execute arbitrary model-generated shell commands without validation and permission checks.
+
+---
+
+# PART 11 — UNIVERSAL TOOL ORCHESTRATION
+
+VISION should not require a different command system for every application.
+
+Create a unified tool architecture.
+
+Example logical structure:
+
+- GoogleToolAdapter.
+- GmailToolAdapter.
+- CalendarToolAdapter.
+- DriveToolAdapter.
+- WhatsAppToolAdapter.
+- SpotifyToolAdapter.
+- BrowserToolAdapter.
+- WindowsDesktopToolAdapter.
+- ScreenPerceptionToolAdapter.
+- FileSystemToolAdapter.
+
+These should be adapters around real integrations, not independent AI systems.
+
+## 11.1 Intelligent tool selection
+
+When the user gives a request, VISION should:
+
+1. Understand the intent.
+2. Identify the relevant application or service.
+3. Check connection status.
+4. Check required permissions.
+5. Select the appropriate tool.
+6. Plan the action.
+7. Execute the action.
+8. Verify the outcome.
+9. Report the result naturally.
+
+Example:
+
+User:
+
+"Find the document my professor emailed me and save it to my Psychology folder."
+
+VISION should:
+
+1. Search Gmail.
+2. Identify the relevant email.
+3. Locate the attachment.
+4. Retrieve the file.
+5. Find the appropriate Google Drive or local folder.
+6. Save the file.
+7. Verify that it exists.
+8. Report where it was saved.
+
+Do not ask the user to perform every intermediate step manually.
+
+## 11.2 Multi-step tasks
+
+Support chained workflows across different applications.
+
+Examples:
+
+### Workflow A — Email to document
+
+"Find the latest assignment email, download the attachment and open it."
+
+### Workflow B — Study management
+
+"Check my calendar, find a free two-hour slot and schedule psychology revision."
+
+### Workflow C — Music
+
+"Open Spotify and play my study playlist."
+
+### Workflow D — Research
+
+"Search for recent research on cognitive psychology, save useful papers to Drive and summarise them."
+
+### Workflow E — Communication
+
+"Find my latest message from a contact and draft a reply."
+
+VISION should maintain task context throughout the workflow.
+
+If a required step fails, explain what failed and what was completed.
+
+Do not silently pretend that the entire task succeeded.
+
+---
+
+# PART 12 — PERMISSIONS AND SECURITY
+
+This system will have access to sensitive accounts and desktop operations.
+
+Security is mandatory.
+
+Create a central permission manager.
+
+## 12.1 Permission levels
+
+Organise capabilities into levels.
+
+### Level 1 — Read
+
+Examples:
+
+- Read permitted emails.
+- Read calendar events.
+- Search Drive.
+- Inspect the active screen.
+- Read available Spotify information.
+
+### Level 2 — Reversible actions
+
+Examples:
+
+- Open applications.
+- Change volume.
+- Create a draft.
+- Create a calendar event.
+- Play or pause music.
+
+### Level 3 — Consequential actions
+
+Examples:
+
+- Send messages.
+- Send emails.
+- Share documents.
+- Delete files.
+- Change important account settings.
+- Modify or overwrite important documents.
+
+Require explicit confirmation by default for consequential operations.
+
+### Level 4 — Restricted operations
+
+Examples:
+
+- Financial transactions.
+- Password changes.
+- Security configuration changes.
+- Privileged system modifications.
+- Destructive administrative operations.
+
+Require stronger authentication and explicit approval. Some actions should remain unsupported.
+
+## 12.2 Permission controls
+
+Allow users to:
+
+- Enable or disable integrations.
+- Grant individual permissions.
+- Revoke permissions.
+- Set trusted automation rules.
+- Inspect recent actions.
+- Stop active tasks.
+- Disable all desktop automation.
+
+Never interpret general permission to use VISION as unlimited permission to access every account or perform every action.
+
+## 12.3 Audit log
+
+Maintain a useful action history.
+
+Record:
+
+- Action requested.
+- Application used.
+- Tool executed.
+- Time.
+- Permission level.
+- Result.
+- Failure reason where relevant.
+
+Avoid recording sensitive message contents, passwords, API keys or unnecessary private information.
+
+---
+
+# PART 13 — VOICE-FIRST COMPUTER CONTROL
+
+Integrate desktop and application control into the existing voice system.
+
+The user should be able to speak naturally.
+
+Examples:
+
+"Jarvis, open Spotify."
+
+"Jarvis, check Gmail."
+
+"Jarvis, look at my screen."
+
+"Jarvis, open my last assignment."
+
+"Jarvis, switch to Chrome."
+
+"Jarvis, send this message."
+
+"Jarvis, stop what you're doing."
+
+The system must support:
+
+- Natural language commands.
+- Hindi-English code-switching.
+- Supported multilingual commands.
+- Multi-step instructions.
+- Follow-up instructions.
+- Interruptions.
+- Cancellation.
+- Confirmation requests.
+- Spoken status updates.
+
+Do not require rigid command syntax.
+
+---
+
+# PART 14 — CENTRAL AUTOMATION SETTINGS
+
+Add a dedicated section:
+
+**COMPUTER & AUTOMATION**
+
+Include:
+
+- Desktop agent status.
+- Browser control.
+- Screen awareness.
+- Application access.
+- Keyboard and mouse control.
+- File system access.
+- Google permissions.
+- WhatsApp permissions.
+- Spotify permissions.
+- Automation history.
+- Confirmation settings.
+- Trusted actions.
+- Emergency stop.
+
+Every setting must control real functionality.
+
+Do not create fake toggles.
+
+---
+
+# PART 15 — EMERGENCY STOP
+
+Implement a global emergency stop.
+
+The user should be able to say:
+
+"Jarvis, stop everything."
+
+It should immediately:
+
+- Cancel queued automation tasks.
+- Stop active desktop input.
+- Stop browser automation.
+- Stop screen capture.
+- Stop active background perception where appropriate.
+- Prevent additional tool execution until the stop condition is cleared.
+
+Do not terminate unrelated essential application processes.
+
+Provide an obvious emergency-stop control in the interface.
+
+---
+
+# PART 16 — PERFORMANCE
+
+Target hardware:
+
+- Windows 11.
+- AMD Ryzen 5 7535HS.
+- NVIDIA RTX 3050 6GB.
+- 16GB RAM.
+
+Requirements:
+
+- Efficient background execution.
+- Low idle resource consumption.
+- No unnecessary screen capture.
+- No uncontrolled polling.
+- Efficient OCR.
+- Proper browser lifecycle management.
+- Resource-aware automation.
+- Avoid duplicate services.
+- Use asynchronous execution.
+- Avoid blocking the main interface.
+- Recover cleanly from application crashes.
+
+---
+
+# PART 17 — IMPLEMENTATION AND VERIFICATION
+
+Do not attempt to connect every service using one enormous untested implementation.
+
+Implement in stages.
+
+### Stage 1 — Infrastructure
+- Repository audit.
+- Secrets vault.
+- OAuth infrastructure.
+- Integration registry.
+- Permission manager.
+- Tool orchestration.
+- Audit logging.
+
+### Stage 2 — Google
+- Gmail.
+- Calendar.
+- Drive.
+- Docs.
+- Sheets.
+- Slides.
+- Contacts.
+- Tasks.
+
+### Stage 3 — Media and communication
+- Spotify.
+- WhatsApp using supported integration methods.
+- Other services where genuinely supported.
+
+### Stage 4 — Desktop
+- Windows agent.
+- Application launching.
+- Window management.
+- Keyboard and mouse control.
+- File system operations.
+
+### Stage 5 — Screen intelligence
+- Screenshot capture.
+- Screen understanding.
+- OCR.
+- UI element identification.
+- Screen interaction.
+- Active screen awareness.
+
+### Stage 6 — Browser
+- Chrome integration.
+- Navigation.
+- Search.
+- Tab management.
+- Form interaction.
+- Downloads and uploads.
+
+### Stage 7 — Unified automation
+- Multi-application workflows.
+- Voice-first control.
+- Task planning.
+- Action verification.
+- Recovery and cancellation.
+
+For each stage:
+
+1. Implement the actual backend.
+2. Connect the interface.
+3. Add permission checks.
+4. Test real authentication.
+5. Test actual API calls.
+6. Test real desktop operations where applicable.
+7. Verify results.
+8. Document limitations.
+
+Do not mark an integration complete merely because its card appears in Settings.
+
+---
+
+# PART 18 — FINAL ACCEPTANCE CRITERIA
+
+VISION should eventually be able to perform real tasks such as:
+
+1. Connect a Google account securely.
+2. Read and search permitted Gmail messages.
+3. Create and manage calendar events.
+4. Search and manage Drive files.
+5. Create and edit Google documents.
+6. Interact with supported WhatsApp workflows.
+7. Control Spotify playback.
+8. Launch and manage Windows applications.
+9. Control mouse and keyboard.
+10. Understand the active screen.
+11. Read visible screen content.
+12. Interact with browser pages.
+13. Execute multi-step workflows.
+14. Manage API credentials securely.
+15. Request appropriate confirmations.
+16. Cancel automation immediately.
+17. Verify completed actions.
+18. Maintain a trustworthy automation history.
+
+Clearly report which capabilities are fully implemented, partially implemented, awaiting authentication or blocked by platform limitations.
+
+Do not fabricate successful tests.
+
+# FINAL PRODUCT VISION
+
+I want VISION to become the central intelligent interface for my digital life.
+
+I should not have to manually open every application and perform every task.
+
+I should be able to tell VISION what I want.
+
+It should understand the request, access the appropriate authorised service, perform the work and tell me what happened.
+
+I want to be able to sit at my computer and say:
+
+"Jarvis, check my emails, find my assignment, open it in Word, and play my study playlist."
+
+VISION should understand that this is one connected workflow involving several different applications.
+
+It should be intelligent enough to coordinate those applications while respecting permissions and privacy.
+
+**Do not build a collection of disconnected integrations. Build one unified, secure, intelligent computer-use and application-control system.**
+
+The final result should feel like having a genuinely capable personal AI operating system inside Windows.
+
+Prioritise real functionality, security, reliability, natural voice interaction and seamless application coordination over visual demonstrations.

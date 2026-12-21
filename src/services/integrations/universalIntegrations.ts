@@ -1,0 +1,1149 @@
+/**
+ * VISION — Universal Integrations, Key Vault Verifiers, Spotify Web API,
+ * Integration Health Monitor & Global Emergency Stop routes.
+ *
+ * Security invariants:
+ * - All secrets stay server-side in EncryptedFileCredentialVault (AES-256-GCM).
+ * - Never returns plaintext tokens or keys in any JSON response or error message.
+ * - Never fabricates "connected" statuses; every probe hits the real API or reports offline/missing.
+ * - Outbound calls use strict timeouts and safe error redaction.
+ */
+
+import crypto from 'node:crypto';
+import type express from 'express';
+import { optionalAuth, type AuthRequest } from '../../middleware/auth.ts';
+import { credentialVault, resolveScopeKey } from '../credentialStore.ts';
+import type { CredentialProviderId } from '../credentialVaultContract.ts';
+import { engageKillSwitch, getKillSwitchState } from '../pcControl/killSwitch.ts';
+import { cancelQueuedRequests } from '../visionUnifiedClient.ts';
+
+export type IntegrationCategoryId =
+  | 'google'
+  | 'communication'
+  | 'media'
+  | 'browser'
+  | 'windows'
+  | 'productivity'
+  | 'ai';
+
+export type RealConnectionState =
+  | 'connected'
+  | 'configured_unverified'
+  | 'requires_oauth'
+  | 'offline'
+  | 'not_configured'
+  | 'platform_limited';
+
+export interface IntegrationHealthItem {
+  id: string;
+  name: string;
+  category: IntegrationCategoryId;
+  state: RealConnectionState;
+  authMethod: string;
+  detail: string;
+  lastVerifiedAt: string | null;
+  lastError: string | null;
+  latencyMs: number | null;
+  credentialIds: CredentialProviderId[];
+  permissionTier: 'SAFE' | 'ASK' | 'BLOCKED';
+  capabilities: string[];
+}
+
+export interface CredentialTestResult {
+  ok: boolean;
+  httpStatus: number;
+  message: string;
+  latencyMs: number;
+  meta?: Record<string, unknown>;
+}
+
+const FETCH_TIMEOUT_MS = 6000;
+
+const spotifyStates = new Map<string, { scopeKey: string; redirectUri: string; expiresAt: number }>();
+
+function safeErrorText(err: unknown): string {
+  const msg = err instanceof Error ? err.message : String(err ?? 'Unknown error');
+  return msg
+    .replace(/Bearer\s+[A-Za-z0-9._-]+/gi, 'Bearer [redacted]')
+    .replace(/key=[A-Za-z0-9._-]+/gi, 'key=[redacted]')
+    .replace(/bot\d+:[A-Za-z0-9_-]+/gi, 'bot[redacted]')
+    .slice(0, 220);
+}
+
+function normalizeHttpUrl(raw: string): string | null {
+  try {
+    const u = new URL(raw.trim());
+    if (u.protocol !== 'http:' && u.protocol !== 'https:') return null;
+    return u.toString().replace(/\/+$/, '');
+  } catch {
+    return null;
+  }
+}
+
+async function fetchWithTimeout(
+  url: string,
+  init: RequestInit = {},
+  timeoutMs = FETCH_TIMEOUT_MS,
+): Promise<{ res: Response; latencyMs: number }> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  const started = Date.now();
+  try {
+    const res = await fetch(url, { ...init, signal: controller.signal });
+    return { res, latencyMs: Date.now() - started };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function resolvePcAgentUrl(scopeKey: string): string | null {
+  const raw =
+    credentialVault.getSecret(scopeKey, 'pc_agent_url') ||
+    (process.env.JARVIS_PC_AGENT_URL ?? '').trim() ||
+    (process.env.JARVIS_WINDOWS_HOST_URL ?? '').trim();
+  return raw ? normalizeHttpUrl(raw) : null;
+}
+
+function resolvePlaywrightUrl(scopeKey: string): string | null {
+  const raw =
+    credentialVault.getSecret(scopeKey, 'playwright_host_url') ||
+    (process.env.JARVIS_PLAYWRIGHT_HOST_URL ?? '').trim();
+  return raw ? normalizeHttpUrl(raw) : null;
+}
+
+async function refreshSpotifyAccessToken(
+  scopeKey: string,
+  overrideRefreshToken?: string,
+): Promise<{ ok: true; accessToken: string; latencyMs: number } | { ok: false; status: number; error: string; latencyMs: number }> {
+  const clientId = credentialVault.getSecret(scopeKey, 'spotify_client_id');
+  const clientSecret = credentialVault.getSecret(scopeKey, 'spotify_client_secret');
+  const refreshToken = (overrideRefreshToken ?? credentialVault.getSecret(scopeKey, 'spotify_refresh_token') ?? '').trim();
+
+  if (!clientId || !clientSecret) {
+    return {
+      ok: false,
+      status: 400,
+      error: 'Add Spotify Client ID and Client Secret in VISION Key Vault first.',
+      latencyMs: 0,
+    };
+  }
+  if (!refreshToken) {
+    return {
+      ok: false,
+      status: 401,
+      error: 'Spotify account is not connected yet. Connect Spotify via OAuth or paste a refresh token.',
+      latencyMs: 0,
+    };
+  }
+
+  const basic = Buffer.from(`${clientId}:${clientSecret}`).toString('base64');
+  try {
+    const { res, latencyMs } = await fetchWithTimeout('https://accounts.spotify.com/api/token', {
+      method: 'POST',
+      headers: {
+        Authorization: `Basic ${basic}`,
+        'Content-Type': 'application/x-www-form-urlencoded',
+      },
+      body: new URLSearchParams({
+        grant_type: 'refresh_token',
+        refresh_token: refreshToken,
+      }).toString(),
+    });
+    const json = (await res.json().catch(() => ({}))) as {
+      access_token?: string;
+      error_description?: string;
+      error?: string;
+    };
+    if (!res.ok || !json.access_token) {
+      return {
+        ok: false,
+        status: res.status || 401,
+        error: safeErrorText(json.error_description || json.error || `Spotify token refresh failed (HTTP ${res.status}).`),
+        latencyMs,
+      };
+    }
+    return { ok: true, accessToken: json.access_token, latencyMs };
+  } catch (err) {
+    return { ok: false, status: 502, error: safeErrorText(err), latencyMs: 0 };
+  }
+}
+
+export async function testExternalCredential(
+  scopeKey: string,
+  provider: CredentialProviderId,
+  value: string,
+): Promise<CredentialTestResult> {
+  const started = Date.now();
+  try {
+    switch (provider) {
+      case 'telegram_bot': {
+        const { res, latencyMs } = await fetchWithTimeout(`https://api.telegram.org/bot${encodeURIComponent(value)}/getMe`);
+        const json = (await res.json().catch(() => ({}))) as { ok?: boolean; result?: { username?: string }; description?: string };
+        if (!res.ok || !json.ok) {
+          return { ok: false, httpStatus: res.status === 401 ? 401 : 502, message: json.description || 'Telegram token rejected.', latencyMs };
+        }
+        return {
+          ok: true,
+          httpStatus: 200,
+          message: `Telegram bot verified (@${json.result?.username ?? 'bot'}).`,
+          latencyMs,
+          meta: { username: json.result?.username ?? null },
+        };
+      }
+      case 'discord_bot': {
+        const { res, latencyMs } = await fetchWithTimeout('https://discord.com/api/v10/users/@me', {
+          headers: { Authorization: `Bot ${value}` },
+        });
+        const json = (await res.json().catch(() => ({}))) as { username?: string; message?: string };
+        if (!res.ok) {
+          return { ok: false, httpStatus: res.status === 401 ? 401 : 502, message: json.message || `Discord API HTTP ${res.status}.`, latencyMs };
+        }
+        return { ok: true, httpStatus: 200, message: `Discord bot verified (${json.username ?? 'bot'}).`, latencyMs };
+      }
+      case 'slack_bot_token': {
+        const { res, latencyMs } = await fetchWithTimeout('https://slack.com/api/auth.test', {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${value}` },
+        });
+        const json = (await res.json().catch(() => ({}))) as { ok?: boolean; team?: string; user?: string; error?: string };
+        if (!res.ok || !json.ok) {
+          return { ok: false, httpStatus: 401, message: json.error || 'Slack token verification failed.', latencyMs };
+        }
+        return { ok: true, httpStatus: 200, message: `Slack connected (${json.team ?? 'workspace'} · ${json.user ?? 'bot'}).`, latencyMs };
+      }
+      case 'whatsapp_token':
+      case 'whatsapp_phone_id': {
+        const token = provider === 'whatsapp_token' ? value : credentialVault.getSecret(scopeKey, 'whatsapp_token');
+        const phoneId = provider === 'whatsapp_phone_id' ? value : credentialVault.getSecret(scopeKey, 'whatsapp_phone_id');
+        if (!token || !phoneId) {
+          return {
+            ok: false,
+            httpStatus: 400,
+            message: 'Save both WhatsApp Business Cloud Token and Phone Number ID to verify.',
+            latencyMs: 0,
+          };
+        }
+        const { res, latencyMs } = await fetchWithTimeout(
+          `https://graph.facebook.com/v21.0/${encodeURIComponent(phoneId)}?fields=display_phone_number,verified_name`,
+          { headers: { Authorization: `Bearer ${token}` } },
+        );
+        const json = (await res.json().catch(() => ({}))) as {
+          display_phone_number?: string;
+          verified_name?: string;
+          error?: { message?: string };
+        };
+        if (!res.ok) {
+          return { ok: false, httpStatus: res.status === 401 ? 401 : 502, message: safeErrorText(json.error?.message || `Meta Graph API HTTP ${res.status}.`), latencyMs };
+        }
+        return {
+          ok: true,
+          httpStatus: 200,
+          message: `WhatsApp Business verified (${json.verified_name || json.display_phone_number || phoneId}).`,
+          latencyMs,
+        };
+      }
+      case 'github_token': {
+        const { res, latencyMs } = await fetchWithTimeout('https://api.github.com/user', {
+          headers: {
+            Authorization: `Bearer ${value}`,
+            Accept: 'application/vnd.github+json',
+            'User-Agent': 'VISION-Assistant',
+          },
+        });
+        const json = (await res.json().catch(() => ({}))) as { login?: string; message?: string };
+        if (!res.ok) {
+          return { ok: false, httpStatus: res.status === 401 ? 401 : 502, message: json.message || `GitHub API HTTP ${res.status}.`, latencyMs };
+        }
+        return { ok: true, httpStatus: 200, message: `GitHub verified (@${json.login ?? 'user'}).`, latencyMs };
+      }
+      case 'notion_token': {
+        const { res, latencyMs } = await fetchWithTimeout('https://api.notion.com/v1/users/me', {
+          headers: {
+            Authorization: `Bearer ${value}`,
+            'Notion-Version': '2022-06-28',
+          },
+        });
+        const json = (await res.json().catch(() => ({}))) as { name?: string; message?: string };
+        if (!res.ok) {
+          return { ok: false, httpStatus: res.status === 401 ? 401 : 502, message: json.message || `Notion API HTTP ${res.status}.`, latencyMs };
+        }
+        return { ok: true, httpStatus: 200, message: `Notion integration verified (${json.name ?? 'bot'}).`, latencyMs };
+      }
+      case 'youtube_api': {
+        const { res, latencyMs } = await fetchWithTimeout(
+          `https://www.googleapis.com/youtube/v3/videos?part=id&id=dQw4w9WgXcQ&key=${encodeURIComponent(value)}`,
+        );
+        const json = (await res.json().catch(() => ({}))) as { error?: { message?: string } };
+        if (!res.ok) {
+          return { ok: false, httpStatus: res.status === 403 || res.status === 400 ? 401 : 502, message: safeErrorText(json.error?.message || `YouTube API HTTP ${res.status}.`), latencyMs };
+        }
+        return { ok: true, httpStatus: 200, message: 'YouTube Data API v3 key verified.', latencyMs };
+      }
+      case 'google_maps': {
+        const { res, latencyMs } = await fetchWithTimeout(
+          `https://maps.googleapis.com/maps/api/geocode/json?address=New+Delhi&key=${encodeURIComponent(value)}`,
+        );
+        const json = (await res.json().catch(() => ({}))) as { status?: string; error_message?: string };
+        if (!res.ok || json.status === 'REQUEST_DENIED') {
+          return { ok: false, httpStatus: 401, message: safeErrorText(json.error_message || `Maps API status: ${json.status ?? res.status}`), latencyMs };
+        }
+        return { ok: true, httpStatus: 200, message: 'Google Maps API key verified.', latencyMs };
+      }
+      case 'spotify_refresh_token': {
+        const tokenRes = await refreshSpotifyAccessToken(scopeKey, value);
+        if (!tokenRes.ok) {
+          return { ok: false, httpStatus: tokenRes.status, message: tokenRes.error, latencyMs: tokenRes.latencyMs };
+        }
+        const { res, latencyMs } = await fetchWithTimeout('https://api.spotify.com/v1/me', {
+          headers: { Authorization: `Bearer ${tokenRes.accessToken}` },
+        });
+        const me = (await res.json().catch(() => ({}))) as { display_name?: string; product?: string };
+        if (!res.ok) {
+          return { ok: false, httpStatus: res.status, message: `Spotify /v1/me failed (HTTP ${res.status}).`, latencyMs: tokenRes.latencyMs + latencyMs };
+        }
+        return {
+          ok: true,
+          httpStatus: 200,
+          message: `Spotify verified (${me.display_name ?? 'Account'} · ${me.product ?? 'free'}).`,
+          latencyMs: tokenRes.latencyMs + latencyMs,
+        };
+      }
+      case 'pc_agent_url':
+      case 'pc_agent_token': {
+        const baseUrl = provider === 'pc_agent_url' ? normalizeHttpUrl(value) : resolvePcAgentUrl(scopeKey);
+        if (!baseUrl) {
+          return { ok: false, httpStatus: 400, message: 'Provide a valid Windows PC Agent URL (e.g. http://127.0.0.1:8788).', latencyMs: 0 };
+        }
+        const token = provider === 'pc_agent_token' ? value : credentialVault.getSecret(scopeKey, 'pc_agent_token');
+        const { res, latencyMs } = await fetchWithTimeout(`${baseUrl}/health`, {
+          headers: token ? { Authorization: `Bearer ${token}` } : {},
+        }, 4000);
+        const json = (await res.json().catch(() => ({}))) as { ok?: boolean; platform?: string; isWindows?: boolean; killSwitch?: boolean };
+        if (!res.ok || !json.ok) {
+          return { ok: false, httpStatus: 502, message: `PC Agent responded HTTP ${res.status}.`, latencyMs };
+        }
+        return {
+          ok: true,
+          httpStatus: 200,
+          message: `PC Agent online (${json.platform ?? 'OS'}${json.killSwitch ? ' · KILL SWITCH ENGAGED' : ''}).`,
+          latencyMs,
+          meta: json,
+        };
+      }
+      case 'playwright_host_url': {
+        const baseUrl = normalizeHttpUrl(value);
+        if (!baseUrl) {
+          return { ok: false, httpStatus: 400, message: 'Provide a valid http:// or https:// browser automation host URL.', latencyMs: 0 };
+        }
+        const { res, latencyMs } = await fetchWithTimeout(`${baseUrl}/json/version`, {}, 4000)
+          .catch(() => fetchWithTimeout(`${baseUrl}/health`, {}, 4000));
+        if (!res.ok) {
+          return { ok: false, httpStatus: 502, message: `Browser automation host returned HTTP ${res.status}.`, latencyMs };
+        }
+        return { ok: true, httpStatus: 200, message: 'Browser automation host reachable.', latencyMs };
+      }
+      default:
+        return { ok: false, httpStatus: 400, message: `No automated connection test available for ${provider}.`, latencyMs: Date.now() - started };
+    }
+  } catch (err) {
+    return {
+      ok: false,
+      httpStatus: 502,
+      message: safeErrorText(err),
+      latencyMs: Date.now() - started,
+    };
+  }
+}
+
+function getCallbackRedirectUri(req: express.Request): string {
+  const configured = (process.env['APP_URL'] ?? '').trim().replace(/\/+$/, '');
+  if (configured) return `${configured}/auth/spotify/callback`;
+  const proto = req.get('x-forwarded-proto') || req.protocol || 'http';
+  const host = req.get('x-forwarded-host') || req.get('host') || 'localhost:3000';
+  return `${proto}://${host}/auth/spotify/callback`;
+}
+
+export function mountUniversalIntegrationsRoutes(app: express.Express): void {
+  // -------------------------------------------------------------------------
+  // 1. REAL UNIVERSAL INTEGRATION HEALTH MONITOR
+  // -------------------------------------------------------------------------
+  app.get('/api/integrations/health', optionalAuth, async (req: AuthRequest, res) => {
+    const scopeKey = resolveScopeKey(req.user?.uid ?? null);
+    const st = (id: CredentialProviderId) => credentialVault.getStatus(scopeKey, id);
+
+    // Live probes for local Windows PC Agent & Browser Automation (non-blocking, short timeout)
+    const pcUrl = resolvePcAgentUrl(scopeKey);
+    let pcProbe: { online: boolean; platform?: string; isWindows?: boolean; killSwitch?: boolean; latencyMs: number | null; error: string | null } = {
+      online: false,
+      latencyMs: null,
+      error: pcUrl ? null : 'PC Agent URL not configured (pc_agent/daemon.py runs on your Windows 11 laptop).',
+    };
+    if (pcUrl) {
+      try {
+        const token = credentialVault.getSecret(scopeKey, 'pc_agent_token');
+        const { res: r, latencyMs } = await fetchWithTimeout(`${pcUrl}/health`, {
+          headers: token ? { Authorization: `Bearer ${token}` } : {},
+        }, 2500);
+        if (r.ok) {
+          const data = (await r.json().catch(() => ({}))) as { platform?: string; isWindows?: boolean; killSwitch?: boolean };
+          pcProbe = { online: true, platform: data.platform, isWindows: data.isWindows, killSwitch: data.killSwitch, latencyMs, error: null };
+        } else {
+          pcProbe = { online: false, latencyMs, error: `Agent returned HTTP ${r.status}.` };
+        }
+      } catch (err) {
+        pcProbe = { online: false, latencyMs: null, error: `Agent unreachable: ${safeErrorText(err)}` };
+      }
+    }
+
+    const pwUrl = resolvePlaywrightUrl(scopeKey);
+    let pwProbe: { online: boolean; latencyMs: number | null; error: string | null } = {
+      online: false,
+      latencyMs: null,
+      error: pwUrl ? null : 'Browser automation bridge URL not configured.',
+    };
+    if (pwUrl) {
+      try {
+        const { res: r, latencyMs } = await fetchWithTimeout(`${pwUrl}/json/version`, {}, 2500)
+          .catch(() => fetchWithTimeout(`${pwUrl}/health`, {}, 2500));
+        pwProbe = r.ok
+          ? { online: true, latencyMs, error: null }
+          : { online: false, latencyMs, error: `Browser host returned HTTP ${r.status}.` };
+      } catch (err) {
+        pwProbe = { online: false, latencyMs: null, error: `Browser host unreachable: ${safeErrorText(err)}` };
+      }
+    }
+
+    const credState = (id: CredentialProviderId): RealConnectionState => {
+      const s = st(id);
+      if (!s.configured) return 'not_configured';
+      if (s.lastVerificationOk === true) return 'connected';
+      if (s.lastVerificationOk === false) return 'offline';
+      return 'configured_unverified';
+    };
+
+    const items: IntegrationHealthItem[] = [
+      // Google Ecosystem
+      {
+        id: 'google_workspace',
+        name: 'Gmail, Calendar, Drive, Docs, Sheets, Slides, Contacts & Tasks',
+        category: 'google',
+        state: 'requires_oauth',
+        authMethod: 'Google OAuth 2.0 (Incremental Scopes)',
+        detail: 'Connect per-service scopes in the Google Ecosystem panel below. Tokens stay strictly in memory.',
+        lastVerifiedAt: null,
+        lastError: null,
+        latencyMs: null,
+        credentialIds: [],
+        permissionTier: 'ASK',
+        capabilities: ['Read/Search/Draft/Send Gmail', 'View/Create Calendar', 'Search/Read Drive', 'Docs/Sheets/Slides', 'Contacts & Tasks'],
+      },
+      {
+        id: 'google_meet',
+        name: 'Google Meet',
+        category: 'google',
+        state: 'requires_oauth',
+        authMethod: 'Google Calendar Conference Links',
+        detail: 'Meet links can be attached via Calendar events once calendar write scope is granted.',
+        lastVerifiedAt: null,
+        lastError: null,
+        latencyMs: null,
+        credentialIds: [],
+        permissionTier: 'ASK',
+        capabilities: ['Attach Meet links to Calendar events'],
+      },
+      {
+        id: 'google_maps',
+        name: 'Google Maps',
+        category: 'google',
+        state: credState('google_maps'),
+        authMethod: 'API Key (Server Proxy)',
+        detail: st('google_maps').configured ? 'Key stored in encrypted vault.' : 'Add GOOGLE_MAPS_API_KEY in Key Vault.',
+        lastVerifiedAt: st('google_maps').lastVerifiedAt,
+        lastError: st('google_maps').lastError,
+        latencyMs: null,
+        credentialIds: ['google_maps'],
+        permissionTier: 'SAFE',
+        capabilities: ['Travel time & route lookups'],
+      },
+      // Communication
+      {
+        id: 'whatsapp_business',
+        name: 'WhatsApp (Business Cloud API)',
+        category: 'communication',
+        state: st('whatsapp_token').configured && st('whatsapp_phone_id').configured ? credState('whatsapp_token') : 'not_configured',
+        authMethod: 'Meta Cloud API Token + Phone ID',
+        detail: 'Official Business Cloud API only (confirm-before-send). Personal chats require assisted handoff.',
+        lastVerifiedAt: st('whatsapp_token').lastVerifiedAt,
+        lastError: st('whatsapp_token').lastError,
+        latencyMs: null,
+        credentialIds: ['whatsapp_token', 'whatsapp_phone_id'],
+        permissionTier: 'ASK',
+        capabilities: ['Send confirmed template/text messages'],
+      },
+      {
+        id: 'whatsapp_personal',
+        name: 'WhatsApp (Personal Assisted Handoff)',
+        category: 'communication',
+        state: 'platform_limited',
+        authMethod: 'Assisted Confirm-Before-Send',
+        detail: 'Prepares drafted messages cleanly without scraping or storing passwords. Full desktop automation requires Windows PC Agent.',
+        lastVerifiedAt: null,
+        lastError: null,
+        latencyMs: null,
+        credentialIds: [],
+        permissionTier: 'ASK',
+        capabilities: ['Draft & confirm handoff link'],
+      },
+      {
+        id: 'telegram',
+        name: 'Telegram Bot',
+        category: 'communication',
+        state: credState('telegram_bot'),
+        authMethod: 'Bot Token',
+        detail: st('telegram_bot').configured ? 'Token stored in encrypted vault.' : 'Add TELEGRAM_BOT_TOKEN in Key Vault.',
+        lastVerifiedAt: st('telegram_bot').lastVerifiedAt,
+        lastError: st('telegram_bot').lastError,
+        latencyMs: null,
+        credentialIds: ['telegram_bot'],
+        permissionTier: 'ASK',
+        capabilities: ['Read bot updates', 'Send confirmed messages'],
+      },
+      {
+        id: 'discord',
+        name: 'Discord Bot',
+        category: 'communication',
+        state: credState('discord_bot'),
+        authMethod: 'Bot Token',
+        detail: st('discord_bot').configured ? 'Token stored in encrypted vault.' : 'Add DISCORD_BOT_TOKEN in Key Vault.',
+        lastVerifiedAt: st('discord_bot').lastVerifiedAt,
+        lastError: st('discord_bot').lastError,
+        latencyMs: null,
+        credentialIds: ['discord_bot'],
+        permissionTier: 'ASK',
+        capabilities: ['Read permitted channel messages', 'Send confirmed messages'],
+      },
+      {
+        id: 'slack',
+        name: 'Slack',
+        category: 'communication',
+        state: credState('slack_bot_token'),
+        authMethod: 'Bot OAuth Token (xoxb-)',
+        detail: st('slack_bot_token').configured ? 'Token stored in encrypted vault.' : 'Add SLACK_BOT_TOKEN in Key Vault.',
+        lastVerifiedAt: st('slack_bot_token').lastVerifiedAt,
+        lastError: st('slack_bot_token').lastError,
+        latencyMs: null,
+        credentialIds: ['slack_bot_token'],
+        permissionTier: 'ASK',
+        capabilities: ['Verify workspace connection', 'Messaging (with confirmed scope)'],
+      },
+      {
+        id: 'instagram',
+        name: 'Instagram (Meta Graph API)',
+        category: 'communication',
+        state: st('meta_app_id').configured && st('meta_app_secret').configured ? 'requires_oauth' : 'not_configured',
+        authMethod: 'Meta OAuth 2.0',
+        detail: st('meta_app_id').configured ? 'Connect account in the Instagram tab.' : 'Add META_APP_ID & META_APP_SECRET in Key Vault.',
+        lastVerifiedAt: null,
+        lastError: null,
+        latencyMs: null,
+        credentialIds: ['meta_app_id', 'meta_app_secret'],
+        permissionTier: 'ASK',
+        capabilities: ['DMs', 'Comments', 'Drafts', 'Insights'],
+      },
+      // Media & Entertainment
+      {
+        id: 'spotify',
+        name: 'Spotify',
+        category: 'media',
+        state:
+          st('spotify_client_id').configured && st('spotify_client_secret').configured
+            ? st('spotify_refresh_token').configured
+              ? credState('spotify_refresh_token')
+              : 'requires_oauth'
+            : 'not_configured',
+        authMethod: 'Spotify OAuth 2.0 (Server-Side)',
+        detail: st('spotify_refresh_token').configured
+          ? 'Refresh token stored in vault. Playback control requires Spotify Premium + active device.'
+          : st('spotify_client_id').configured
+            ? 'App keys saved — click Connect Spotify to authorize playback & playlists.'
+            : 'Add Spotify Client ID & Secret in Key Vault.',
+        lastVerifiedAt: st('spotify_refresh_token').lastVerifiedAt,
+        lastError: st('spotify_refresh_token').lastError,
+        latencyMs: null,
+        credentialIds: ['spotify_client_id', 'spotify_client_secret', 'spotify_refresh_token'],
+        permissionTier: 'SAFE',
+        capabilities: ['Search tracks/artists/playlists', 'Play/Pause/Skip/Volume', 'Manage playlists'],
+      },
+      {
+        id: 'youtube',
+        name: 'YouTube Data API',
+        category: 'media',
+        state: credState('youtube_api'),
+        authMethod: 'API Key (Server Proxy)',
+        detail: st('youtube_api').configured ? 'Key stored in encrypted vault.' : 'Add YOUTUBE_API_KEY in Key Vault.',
+        lastVerifiedAt: st('youtube_api').lastVerifiedAt,
+        lastError: st('youtube_api').lastError,
+        latencyMs: null,
+        credentialIds: ['youtube_api'],
+        permissionTier: 'SAFE',
+        capabilities: ['Search videos & metadata'],
+      },
+      {
+        id: 'youtube_music',
+        name: 'YouTube Music',
+        category: 'media',
+        state: 'platform_limited',
+        authMethod: 'No Official Public API',
+        detail: 'YouTube Music does not offer an official playback control API. Use YouTube Data API search or Windows PC Agent media keys.',
+        lastVerifiedAt: null,
+        lastError: null,
+        latencyMs: null,
+        credentialIds: [],
+        permissionTier: 'SAFE',
+        capabilities: ['Search via YouTube Data API'],
+      },
+      // Browser & Internet
+      {
+        id: 'browser_automation',
+        name: 'Chrome / Edge / Firefox Automation',
+        category: 'browser',
+        state: pwProbe.online ? 'connected' : pwUrl ? 'offline' : 'not_configured',
+        authMethod: 'Local Playwright / CDP Bridge',
+        detail: pwProbe.online
+          ? `Connected to ${pwUrl}`
+          : pwProbe.error || 'Run Playwright/CDP bridge on your PC and save its URL in Key Vault.',
+        lastVerifiedAt: pwProbe.online ? new Date().toISOString() : null,
+        lastError: pwProbe.error,
+        latencyMs: pwProbe.latencyMs,
+        credentialIds: ['playwright_host_url'],
+        permissionTier: 'ASK',
+        capabilities: ['Open tabs', 'Navigate & search', 'Read page content', 'Form interaction'],
+      },
+      {
+        id: 'web_research',
+        name: 'Web Research Providers (Brave / Serper / Tavily)',
+        category: 'browser',
+        state:
+          st('brave_search').configured || st('serper_api').configured || st('tavily_api').configured
+            ? 'configured_unverified'
+            : 'not_configured',
+        authMethod: 'API Key',
+        detail: 'Powers live citation-backed web research inside Education Mode and Research tools.',
+        lastVerifiedAt: null,
+        lastError: null,
+        latencyMs: null,
+        credentialIds: ['brave_search', 'serper_api', 'tavily_api'],
+        permissionTier: 'SAFE',
+        capabilities: ['Citation-backed web search'],
+      },
+      // Windows Applications
+      {
+        id: 'windows_desktop',
+        name: 'Windows 11 Desktop Agent (Explorer, Word, Excel, PowerPoint, Notepad, Terminal, Task Manager, Settings)',
+        category: 'windows',
+        state: pcProbe.online ? 'connected' : pcUrl ? 'offline' : 'not_configured',
+        authMethod: 'Local Bearer-Authenticated Daemon (pc_agent/daemon.py)',
+        detail: pcProbe.online
+          ? `Online on ${pcProbe.platform ?? 'OS'}${pcProbe.killSwitch ? ' (KILL SWITCH ACTIVE)' : ''}`
+          : pcProbe.error || 'Run pc_agent/daemon.py on Windows 11 and configure JARVIS_PC_AGENT_URL.',
+        lastVerifiedAt: pcProbe.online ? new Date().toISOString() : null,
+        lastError: pcProbe.error,
+        latencyMs: pcProbe.latencyMs,
+        credentialIds: ['pc_agent_url', 'pc_agent_token'],
+        permissionTier: 'ASK',
+        capabilities: ['Launch allowlisted apps', 'Snap/manage windows', 'Volume/Mute', 'Screenshots', 'UI Automation tree'],
+      },
+      // Productivity & Cloud
+      {
+        id: 'github',
+        name: 'GitHub',
+        category: 'productivity',
+        state: credState('github_token'),
+        authMethod: 'Personal Access Token',
+        detail: st('github_token').configured ? 'Token stored in encrypted vault.' : 'Add GITHUB_TOKEN in Key Vault.',
+        lastVerifiedAt: st('github_token').lastVerifiedAt,
+        lastError: st('github_token').lastError,
+        latencyMs: null,
+        credentialIds: ['github_token'],
+        permissionTier: 'SAFE',
+        capabilities: ['Read repositories', 'Verify account'],
+      },
+      {
+        id: 'notion',
+        name: 'Notion',
+        category: 'productivity',
+        state: credState('notion_token'),
+        authMethod: 'Internal Integration Secret',
+        detail: st('notion_token').configured ? 'Token stored in encrypted vault.' : 'Add NOTION_TOKEN in Key Vault.',
+        lastVerifiedAt: st('notion_token').lastVerifiedAt,
+        lastError: st('notion_token').lastError,
+        latencyMs: null,
+        credentialIds: ['notion_token'],
+        permissionTier: 'SAFE',
+        capabilities: ['Search shared Notion pages & databases'],
+      },
+      {
+        id: 'cloud_storage_others',
+        name: 'OneDrive, Dropbox & Trello',
+        category: 'productivity',
+        state: 'platform_limited',
+        authMethod: 'External OAuth App Required',
+        detail: 'Not yet wired with OAuth app credentials. Google Drive is currently supported directly.',
+        lastVerifiedAt: null,
+        lastError: null,
+        latencyMs: null,
+        credentialIds: [],
+        permissionTier: 'ASK',
+        capabilities: ['Planned OAuth connector'],
+      },
+      // AI & API Providers
+      {
+        id: 'nvidia_direct',
+        name: 'NVIDIA Direct (Nemotron 3.5 Super VL)',
+        category: 'ai',
+        state: credState('nvidia'),
+        authMethod: 'API Key',
+        detail: st('nvidia').configured ? 'NVIDIA Build key active.' : 'Add NVIDIA_API_KEY in Key Vault.',
+        lastVerifiedAt: st('nvidia').lastVerifiedAt,
+        lastError: st('nvidia').lastError,
+        latencyMs: null,
+        credentialIds: ['nvidia'],
+        permissionTier: 'SAFE',
+        capabilities: ['Primary/backup Nemotron inference'],
+      },
+      {
+        id: 'openrouter',
+        name: 'OpenRouter',
+        category: 'ai',
+        state: credState('openrouter'),
+        authMethod: 'API Key',
+        detail: st('openrouter').configured ? 'OpenRouter key active.' : 'Add OPENROUTER_API_KEY in Key Vault.',
+        lastVerifiedAt: st('openrouter').lastVerifiedAt,
+        lastError: st('openrouter').lastError,
+        latencyMs: null,
+        credentialIds: ['openrouter'],
+        permissionTier: 'SAFE',
+        capabilities: ['Nemotron 3.5 Super VL & model catalog'],
+      },
+      {
+        id: 'elevenlabs',
+        name: 'ElevenLabs Voice Synthesis',
+        category: 'ai',
+        state: credState('elevenlabs'),
+        authMethod: 'API Key + Voice ID',
+        detail: st('elevenlabs').configured ? 'Exclusive TTS engine configured.' : 'Add ELEVENLABS_API_KEY in Key Vault.',
+        lastVerifiedAt: st('elevenlabs').lastVerifiedAt,
+        lastError: st('elevenlabs').lastError,
+        latencyMs: null,
+        credentialIds: ['elevenlabs', 'elevenlabs_voice_id'],
+        permissionTier: 'SAFE',
+        capabilities: ['Voice synthesis & preview studio'],
+      },
+    ];
+
+    res.json({
+      ok: true,
+      checkedAtIso: new Date().toISOString(),
+      killSwitch: getKillSwitchState(),
+      summary: {
+        total: items.length,
+        connected: items.filter((i) => i.state === 'connected').length,
+        configuredUnverified: items.filter((i) => i.state === 'configured_unverified').length,
+        requiresOAuth: items.filter((i) => i.state === 'requires_oauth').length,
+        offline: items.filter((i) => i.state === 'offline').length,
+        notConfigured: items.filter((i) => i.state === 'not_configured').length,
+        platformLimited: items.filter((i) => i.state === 'platform_limited').length,
+      },
+      items,
+      pcAgent: pcProbe,
+      browserHost: pwProbe,
+    });
+  });
+
+  // -------------------------------------------------------------------------
+  // 2. SPOTIFY WEB API (REAL OAUTH, SEARCH, PLAYLISTS & PLAYBACK CONTROL)
+  // -------------------------------------------------------------------------
+  app.get('/api/integrations/spotify/status', optionalAuth, async (req: AuthRequest, res) => {
+    const scopeKey = resolveScopeKey(req.user?.uid ?? null);
+    const hasClientId = Boolean(credentialVault.getSecret(scopeKey, 'spotify_client_id'));
+    const hasClientSecret = Boolean(credentialVault.getSecret(scopeKey, 'spotify_client_secret'));
+    const hasRefreshToken = Boolean(credentialVault.getSecret(scopeKey, 'spotify_refresh_token'));
+
+    if (!hasClientId || !hasClientSecret || !hasRefreshToken) {
+      res.json({
+        ok: true,
+        configured: hasClientId && hasClientSecret,
+        connected: false,
+        needsOAuth: hasClientId && hasClientSecret && !hasRefreshToken,
+        playback: null,
+        account: null,
+      });
+      return;
+    }
+
+    const tokenRes = await refreshSpotifyAccessToken(scopeKey);
+    if (!tokenRes.ok) {
+      res.json({
+        ok: true,
+        configured: true,
+        connected: false,
+        needsOAuth: true,
+        error: tokenRes.error,
+        playback: null,
+        account: null,
+      });
+      return;
+    }
+
+    try {
+      const [meResp, playResp] = await Promise.all([
+        fetchWithTimeout('https://api.spotify.com/v1/me', {
+          headers: { Authorization: `Bearer ${tokenRes.accessToken}` },
+        }),
+        fetchWithTimeout('https://api.spotify.com/v1/me/player', {
+          headers: { Authorization: `Bearer ${tokenRes.accessToken}` },
+        }),
+      ]);
+      const account = meResp.res.ok ? await meResp.res.json() : null;
+      const playback = playResp.res.status === 200 ? await playResp.res.json() : null;
+      res.json({
+        ok: true,
+        configured: true,
+        connected: meResp.res.ok,
+        needsOAuth: false,
+        account: account
+          ? { displayName: account.display_name, product: account.product, country: account.country }
+          : null,
+        playback: playback?.item
+          ? {
+              isPlaying: Boolean(playback.is_playing),
+              trackName: playback.item.name,
+              artists: Array.isArray(playback.item.artists)
+                ? playback.item.artists.map((a: { name?: string }) => a.name).filter(Boolean).join(', ')
+                : '',
+              deviceName: playback.device?.name ?? null,
+              volumePct: playback.device?.volume_percent ?? null,
+              uri: playback.item.uri ?? null,
+            }
+          : null,
+      });
+    } catch (err) {
+      res.status(502).json({ ok: false, error: safeErrorText(err) });
+    }
+  });
+
+  app.get('/api/integrations/spotify/auth-url', optionalAuth, (req: AuthRequest, res) => {
+    const scopeKey = resolveScopeKey(req.user?.uid ?? null);
+    const clientId = credentialVault.getSecret(scopeKey, 'spotify_client_id');
+    const clientSecret = credentialVault.getSecret(scopeKey, 'spotify_client_secret');
+    if (!clientId || !clientSecret) {
+      res.status(400).json({ error: 'Save Spotify Client ID and Client Secret in VISION Key Vault first.' });
+      return;
+    }
+    const redirectUri = getCallbackRedirectUri(req);
+    const state = crypto.randomBytes(24).toString('hex');
+    spotifyStates.set(state, { scopeKey, redirectUri, expiresAt: Date.now() + 10 * 60 * 1000 });
+    const scopes = [
+      'user-read-private',
+      'user-read-playback-state',
+      'user-modify-playback-state',
+      'user-read-currently-playing',
+      'playlist-read-private',
+      'playlist-modify-private',
+      'playlist-modify-public',
+    ].join(' ');
+    const authUrl = new URL('https://accounts.spotify.com/authorize');
+    authUrl.searchParams.set('response_type', 'code');
+    authUrl.searchParams.set('client_id', clientId);
+    authUrl.searchParams.set('scope', scopes);
+    authUrl.searchParams.set('redirect_uri', redirectUri);
+    authUrl.searchParams.set('state', state);
+    res.json({ ok: true, authUrl: authUrl.toString(), redirectUri });
+  });
+
+  app.get('/auth/spotify/callback', async (req, res) => {
+    const code = String(req.query.code ?? '').trim();
+    const state = String(req.query.state ?? '').trim();
+    const error = String(req.query.error ?? '').trim();
+    const entry = spotifyStates.get(state);
+    spotifyStates.delete(state);
+
+    if (error || !code || !entry || Date.now() > entry.expiresAt) {
+      res.status(400).type('html').send(
+        `<!doctype html><html><body style="background:#050507;color:#f2f2f5;font-family:sans-serif;padding:24px;"><h3>Spotify connection failed</h3><p>${error ? error.replace(/</g, '&lt;') : 'Invalid or expired OAuth state.'}</p></body></html>`,
+      );
+      return;
+    }
+
+    const clientId = credentialVault.getSecret(entry.scopeKey, 'spotify_client_id');
+    const clientSecret = credentialVault.getSecret(entry.scopeKey, 'spotify_client_secret');
+    if (!clientId || !clientSecret) {
+      res.status(400).send('Spotify client credentials missing.');
+      return;
+    }
+
+    try {
+      const basic = Buffer.from(`${clientId}:${clientSecret}`).toString('base64');
+      const { res: tokRes } = await fetchWithTimeout('https://accounts.spotify.com/api/token', {
+        method: 'POST',
+        headers: {
+          Authorization: `Basic ${basic}`,
+          'Content-Type': 'application/x-www-form-urlencoded',
+        },
+        body: new URLSearchParams({
+          grant_type: 'authorization_code',
+          code,
+          redirect_uri: entry.redirectUri,
+        }).toString(),
+      });
+      const tokJson = (await tokRes.json().catch(() => ({}))) as { refresh_token?: string; error_description?: string };
+      if (!tokRes.ok || !tokJson.refresh_token) {
+        throw new Error(tokJson.error_description || 'Spotify did not return a refresh token.');
+      }
+      credentialVault.setSecret(entry.scopeKey, 'spotify_refresh_token', tokJson.refresh_token);
+      credentialVault.recordVerification(entry.scopeKey, 'spotify_refresh_token', true);
+      res.type('html').send(
+        `<!doctype html><html><body style="background:#050507;color:#f2f2f5;font-family:sans-serif;padding:24px;"><h3>Spotify connected!</h3><p>You can close this window and return to VISION.</p><script>if(window.opener){window.opener.postMessage({type:'spotify_oauth_done',ok:true},window.location.origin);setTimeout(()=>window.close(),800);}</script></body></html>`,
+      );
+    } catch (err) {
+      res.status(502).type('html').send(
+        `<!doctype html><html><body style="background:#050507;color:#f2f2f5;font-family:sans-serif;padding:24px;"><h3>Spotify OAuth Error</h3><p>${safeErrorText(err).replace(/</g, '&lt;')}</p></body></html>`,
+      );
+    }
+  });
+
+  app.get('/api/integrations/spotify/search', optionalAuth, async (req: AuthRequest, res) => {
+    const q = String(req.query.q ?? '').trim();
+    if (!q) {
+      res.status(400).json({ error: 'Search query q is required.' });
+      return;
+    }
+    const tokenRes = await refreshSpotifyAccessToken(resolveScopeKey(req.user?.uid ?? null));
+    if (!tokenRes.ok) {
+      res.status(tokenRes.status).json({ error: tokenRes.error });
+      return;
+    }
+    try {
+      const { res: r } = await fetchWithTimeout(
+        `https://api.spotify.com/v1/search?q=${encodeURIComponent(q)}&type=track,artist,playlist&limit=8`,
+        { headers: { Authorization: `Bearer ${tokenRes.accessToken}` } },
+      );
+      const data = await r.json().catch(() => ({}));
+      if (!r.ok) {
+        res.status(r.status).json({ error: `Spotify search failed (HTTP ${r.status}).` });
+        return;
+      }
+      res.json({
+        ok: true,
+        tracks: ((data.tracks?.items ?? []) as Array<{ id: string; name: string; uri: string; artists?: Array<{ name: string }>; album?: { name?: string } }>).map((t) => ({
+          id: t.id,
+          name: t.name,
+          uri: t.uri,
+          artists: (t.artists ?? []).map((a) => a.name).join(', '),
+          album: t.album?.name ?? '',
+        })),
+        playlists: ((data.playlists?.items ?? []) as Array<{ id: string; name: string; uri: string } | null>)
+          .filter((p): p is { id: string; name: string; uri: string } => Boolean(p))
+          .map((p) => ({ id: p.id, name: p.name, uri: p.uri })),
+      });
+    } catch (err) {
+      res.status(502).json({ error: safeErrorText(err) });
+    }
+  });
+
+  app.get('/api/integrations/spotify/playlists', optionalAuth, async (req: AuthRequest, res) => {
+    const tokenRes = await refreshSpotifyAccessToken(resolveScopeKey(req.user?.uid ?? null));
+    if (!tokenRes.ok) {
+      res.status(tokenRes.status).json({ error: tokenRes.error });
+      return;
+    }
+    try {
+      const { res: r } = await fetchWithTimeout('https://api.spotify.com/v1/me/playlists?limit=20', {
+        headers: { Authorization: `Bearer ${tokenRes.accessToken}` },
+      });
+      const data = await r.json().catch(() => ({}));
+      if (!r.ok) {
+        res.status(r.status).json({ error: `Spotify playlists failed (HTTP ${r.status}).` });
+        return;
+      }
+      res.json({
+        ok: true,
+        playlists: ((data.items ?? []) as Array<{ id: string; name: string; uri: string; tracks?: { total?: number } }>).map((p) => ({
+          id: p.id,
+          name: p.name,
+          uri: p.uri,
+          trackCount: p.tracks?.total ?? 0,
+        })),
+      });
+    } catch (err) {
+      res.status(502).json({ error: safeErrorText(err) });
+    }
+  });
+
+  app.post('/api/integrations/spotify/player/:action', optionalAuth, async (req: AuthRequest, res) => {
+    if (getKillSwitchState().engaged) {
+      res.status(423).json({ error: 'Emergency stop kill switch is engaged.' });
+      return;
+    }
+    const action = String(req.params.action ?? '').toLowerCase();
+    const tokenRes = await refreshSpotifyAccessToken(resolveScopeKey(req.user?.uid ?? null));
+    if (!tokenRes.ok) {
+      res.status(tokenRes.status).json({ error: tokenRes.error });
+      return;
+    }
+    const body = (req.body ?? {}) as { uri?: string; contextUri?: string; volumePct?: number };
+    try {
+      let url = '';
+      let method: 'PUT' | 'POST' = 'PUT';
+      let reqBody: string | undefined;
+      if (action === 'play') {
+        url = 'https://api.spotify.com/v1/me/player/play';
+        if (body.uri) reqBody = JSON.stringify({ uris: [body.uri] });
+        else if (body.contextUri) reqBody = JSON.stringify({ context_uri: body.contextUri });
+      } else if (action === 'pause') {
+        url = 'https://api.spotify.com/v1/me/player/pause';
+      } else if (action === 'next') {
+        url = 'https://api.spotify.com/v1/me/player/next';
+        method = 'POST';
+      } else if (action === 'previous') {
+        url = 'https://api.spotify.com/v1/me/player/previous';
+        method = 'POST';
+      } else if (action === 'volume') {
+        const vol = Math.max(0, Math.min(100, Math.round(Number(body.volumePct ?? 50))));
+        url = `https://api.spotify.com/v1/me/player/volume?volume_percent=${vol}`;
+      } else {
+        res.status(400).json({ error: `Unsupported Spotify playback action: ${action}` });
+        return;
+      }
+
+      const { res: r } = await fetchWithTimeout(url, {
+        method,
+        headers: {
+          Authorization: `Bearer ${tokenRes.accessToken}`,
+          ...(reqBody ? { 'Content-Type': 'application/json' } : {}),
+        },
+        ...(reqBody ? { body: reqBody } : {}),
+      });
+      if (r.status === 204 || r.ok) {
+        res.json({ ok: true, action });
+        return;
+      }
+      const errJson = (await r.json().catch(() => ({}))) as { error?: { message?: string; reason?: string } };
+      res.status(r.status).json({
+        ok: false,
+        error: errJson.error?.message || `Spotify playback returned HTTP ${r.status} (requires Spotify Premium and an active device).`,
+        reason: errJson.error?.reason ?? null,
+      });
+    } catch (err) {
+      res.status(502).json({ error: safeErrorText(err) });
+    }
+  });
+
+  // -------------------------------------------------------------------------
+  // 3. GITHUB & NOTION REAL READ PROXIES
+  // -------------------------------------------------------------------------
+  app.get('/api/integrations/github/repos', optionalAuth, async (req: AuthRequest, res) => {
+    const token = credentialVault.getSecret(resolveScopeKey(req.user?.uid ?? null), 'github_token');
+    if (!token) {
+      res.status(400).json({ error: 'Add GITHUB_TOKEN in VISION Key Vault first.' });
+      return;
+    }
+    try {
+      const { res: r } = await fetchWithTimeout('https://api.github.com/user/repos?sort=updated&per_page=10', {
+        headers: {
+          Authorization: `Bearer ${token}`,
+          Accept: 'application/vnd.github+json',
+          'User-Agent': 'VISION-Assistant',
+        },
+      });
+      const data = await r.json().catch(() => []);
+      if (!r.ok) {
+        res.status(r.status).json({ error: `GitHub API HTTP ${r.status}.` });
+        return;
+      }
+      res.json({
+        ok: true,
+        repos: (data as Array<{ id: number; full_name: string; html_url: string; private: boolean; updated_at: string }>).map((repo) => ({
+          id: repo.id,
+          name: repo.full_name,
+          url: repo.html_url,
+          private: repo.private,
+          updatedAt: repo.updated_at,
+        })),
+      });
+    } catch (err) {
+      res.status(502).json({ error: safeErrorText(err) });
+    }
+  });
+
+  app.post('/api/integrations/notion/search', optionalAuth, async (req: AuthRequest, res) => {
+    const token = credentialVault.getSecret(resolveScopeKey(req.user?.uid ?? null), 'notion_token');
+    if (!token) {
+      res.status(400).json({ error: 'Add NOTION_TOKEN in VISION Key Vault first.' });
+      return;
+    }
+    const query = String((req.body as { query?: string } | undefined)?.query ?? '').trim();
+    try {
+      const { res: r } = await fetchWithTimeout('https://api.notion.com/v1/search', {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${token}`,
+          'Notion-Version': '2022-06-28',
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ query, page_size: 10 }),
+      });
+      const data = (await r.json().catch(() => ({}))) as { results?: Array<{ id: string; url?: string; object?: string; properties?: Record<string, { title?: Array<{ plain_text?: string }> }> }> };
+      if (!r.ok) {
+        res.status(r.status).json({ error: `Notion API HTTP ${r.status}.` });
+        return;
+      }
+      const results = (data.results ?? []).map((p) => {
+        const titleProp = Object.values(p.properties ?? {}).find((v) => Array.isArray(v?.title));
+        const title = titleProp?.title?.map((t) => t.plain_text ?? '').join('') || 'Untitled';
+        return { id: p.id, title, object: p.object ?? 'page', url: p.url ?? '' };
+      });
+      res.json({ ok: true, results });
+    } catch (err) {
+      res.status(502).json({ error: safeErrorText(err) });
+    }
+  });
+
+  // -------------------------------------------------------------------------
+  // 4. GLOBAL EMERGENCY STOP
+  // -------------------------------------------------------------------------
+  app.post('/api/integrations/emergency-stop', optionalAuth, async (req: AuthRequest, res) => {
+    const scopeKey = resolveScopeKey(req.user?.uid ?? null);
+    const reason = String((req.body as { reason?: string } | undefined)?.reason ?? 'Global emergency stop triggered by user.');
+    const ks = engageKillSwitch('api', reason);
+    let cancelledAiRequests = 0;
+    try {
+      cancelledAiRequests = cancelQueuedRequests();
+    } catch {
+      cancelledAiRequests = 0;
+    }
+
+    let pcAgentHalted = false;
+    const pcUrl = resolvePcAgentUrl(scopeKey);
+    if (pcUrl) {
+      const token = credentialVault.getSecret(scopeKey, 'pc_agent_token');
+      await fetchWithTimeout(`${pcUrl}/kill-switch/engage`, {
+        method: 'POST',
+        headers: token ? { Authorization: `Bearer ${token}` } : {},
+      }, 2500)
+        .then((r) => {
+          pcAgentHalted = r.res.ok;
+        })
+        .catch(() => {
+          pcAgentHalted = false;
+        });
+    }
+
+    res.json({
+      ok: true,
+      killSwitch: ks,
+      cancelledAiRequests,
+      pcAgentHalted,
+    });
+  });
+}

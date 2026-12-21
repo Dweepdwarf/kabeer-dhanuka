@@ -212,6 +212,46 @@ export function getEnvFallbackSecret(provider: CredentialProviderId): string | n
       return clean(process.env.ELEVENLABS_API_KEY);
     case 'elevenlabs_voice_id':
       return clean(process.env.ELEVENLABS_VOICE_ID);
+    case 'whatsapp_token':
+      return clean(process.env.WHATSAPP_BUSINESS_TOKEN);
+    case 'whatsapp_phone_id':
+      return clean(process.env.WHATSAPP_PHONE_NUMBER_ID);
+    case 'telegram_bot':
+      return clean(process.env.TELEGRAM_BOT_TOKEN);
+    case 'discord_bot':
+      return clean(process.env.DISCORD_BOT_TOKEN);
+    case 'slack_bot_token':
+      return clean(process.env.SLACK_BOT_TOKEN);
+    case 'spotify_client_id':
+      return clean(process.env.SPOTIFY_CLIENT_ID);
+    case 'spotify_client_secret':
+      return clean(process.env.SPOTIFY_CLIENT_SECRET);
+    case 'spotify_refresh_token':
+      return clean(process.env.SPOTIFY_REFRESH_TOKEN);
+    case 'meta_app_id':
+      return clean(process.env.META_APP_ID);
+    case 'meta_app_secret':
+      return clean(process.env.META_APP_SECRET);
+    case 'google_maps':
+      return clean(process.env.GOOGLE_MAPS_API_KEY);
+    case 'youtube_api':
+      return clean(process.env.YOUTUBE_API_KEY);
+    case 'github_token':
+      return clean(process.env.GITHUB_TOKEN);
+    case 'notion_token':
+      return clean(process.env.NOTION_TOKEN);
+    case 'brave_search':
+      return clean(process.env.BRAVE_SEARCH_API_KEY);
+    case 'serper_api':
+      return clean(process.env.SERPER_API_KEY);
+    case 'tavily_api':
+      return clean(process.env.TAVILY_API_KEY);
+    case 'pc_agent_url':
+      return clean(process.env.JARVIS_PC_AGENT_URL);
+    case 'pc_agent_token':
+      return clean(process.env.JARVIS_PC_AGENT_TOKEN);
+    case 'playwright_host_url':
+      return clean(process.env.JARVIS_PLAYWRIGHT_HOST_URL);
     default:
       return null;
   }
@@ -266,8 +306,8 @@ export class EncryptedFileCredentialVault implements ICredentialVault {
     const clean = secret.trim();
     const meta = CREDENTIAL_PROVIDER_CATALOG.find((p) => p.id === provider);
     const minLen = meta?.minLength ?? 6;
-    if (clean.length < minLen || clean.length > 512) {
-      throw new Error(`Credential length looks invalid (expected ${minLen}–512 characters).`);
+    if (clean.length < minLen || clean.length > 2048) {
+      throw new Error(`Credential length looks invalid (expected ${minLen}–2048 characters).`);
     }
     if (provider === 'openrouter' && /^postgres(?:ql)?:\/\//i.test(clean)) {
       throw new Error('Cannot save a PostgreSQL URL as an OpenRouter API key (expected sk-or-...).');

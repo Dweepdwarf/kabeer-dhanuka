@@ -306,6 +306,10 @@ import {
 } from './src/services/credentialVaultContract.ts';
 import { mountPhase5Routes } from './src/services/phase5/serverRoutes.ts';
 import { mountPhase6Routes } from './src/services/phase6/serverRoutes.ts';
+import {
+  mountUniversalIntegrationsRoutes,
+  testExternalCredential,
+} from './src/services/integrations/universalIntegrations.ts';
 import { multiProviderOrchestrator } from './src/services/providers/orchestrator.ts';
 import { clearProviderCooldowns, listDiscoveredModels } from './src/services/providers/providerStore.ts';
 import type { TaskKind } from './src/services/providers/types.ts';
@@ -703,6 +707,17 @@ async function startServer() {
             modelsCount: nvRes.models.length,
           },
         };
+      } else if (provider !== 'openrouter' && provider !== 'elevenlabs_voice_id') {
+        const extRes = await testExternalCredential(scopeKey, provider, apiKey);
+        if (!extRes.ok) {
+          res.status(extRes.httpStatus).json({
+            code: extRes.httpStatus === 401 ? 'AUTH_FAILED' : 'PROVIDER_ERROR',
+            error: extRes.message,
+            verified: false,
+          });
+          return;
+        }
+        verification = { ok: true, info: { message: extRes.message, latencyMs: extRes.latencyMs, ...(extRes.meta ?? {}) } };
       } else {
         verification = { ok: true };
       }
@@ -880,6 +895,36 @@ async function startServer() {
           models: nvRes.models,
         },
         status: credentialVault.getStatus(scopeKey, 'nvidia'),
+      });
+      return;
+    }
+
+    if (provider !== 'openrouter') {
+      const extRes = await testExternalCredential(scopeKey, provider, keyToTest);
+      if (!suppliedKey) {
+        credentialVault.recordVerification(
+          scopeKey,
+          provider,
+          extRes.ok,
+          extRes.ok ? null : extRes.message,
+        );
+      }
+      if (!extRes.ok) {
+        res.status(extRes.httpStatus).json({
+          ok: false,
+          provider,
+          error: extRes.message,
+          latencyMs: extRes.latencyMs,
+        });
+        return;
+      }
+      res.json({
+        ok: true,
+        provider,
+        message: extRes.message,
+        latencyMs: extRes.latencyMs,
+        meta: extRes.meta ?? null,
+        status: credentialVault.getStatus(scopeKey, provider),
       });
       return;
     }
@@ -5775,6 +5820,7 @@ async function startServer() {
 
   mountPhase5Routes(app);
   mountPhase6Routes(app);
+  mountUniversalIntegrationsRoutes(app);
   mountEducationRoutes(app, {
     getScopeFromReq,
     resolveOpenRouterKey: resolvePhase1OpenRouterKey,

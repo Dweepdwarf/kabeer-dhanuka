@@ -5,13 +5,16 @@ import {
   Camera,
   Database,
   GraduationCap,
+  HardDrive,
   Info,
   LayoutGrid,
   Orbit,
   Palette,
+  PlugZap,
   ShieldCheck,
   Terminal,
   Volume2,
+  Workflow,
 } from 'lucide-react';
 import type { SettingsTab } from '../SettingsPanel';
 
@@ -23,7 +26,10 @@ export type SettingsSectionId =
   | 'spatial'
   | 'memory'
   | 'education'
+  | 'integrations'
+  | 'workflows'
   | 'pc'
+  | 'database-sync'
   | 'security'
   | 'appearance'
   | 'diagnostics'
@@ -96,6 +102,22 @@ export const SETTINGS_SECTIONS: SettingsSectionMeta[] = [
     group: 'capabilities',
   },
   {
+    id: 'integrations',
+    label: 'Integrations & Connected Apps',
+    shortLabel: 'Integrations',
+    description: 'Google Ecosystem, WhatsApp, Telegram, Discord, Spotify, GitHub, Notion, Browser & Desktop health',
+    icon: PlugZap,
+    group: 'capabilities',
+  },
+  {
+    id: 'workflows',
+    label: 'Cross-App Workflows',
+    shortLabel: 'Workflows',
+    description: 'Permission-gated email, Drive, Calendar, and Instagram workflows with dry-run & audit log',
+    icon: Workflow,
+    group: 'capabilities',
+  },
+  {
     id: 'pc',
     label: 'PC & Automation',
     shortLabel: 'PC Control',
@@ -104,10 +126,18 @@ export const SETTINGS_SECTIONS: SettingsSectionMeta[] = [
     group: 'capabilities',
   },
   {
+    id: 'database-sync',
+    label: 'Database, Backup & Security Audit',
+    shortLabel: 'Database & Backup',
+    description: 'Local SQLite, optional Neon PostgreSQL sync, backup/restore, and non-secret config export',
+    icon: HardDrive,
+    group: 'system',
+  },
+  {
     id: 'security',
-    label: 'Connections & Security',
-    shortLabel: 'Connections',
-    description: 'NVIDIA Direct (primary), OpenRouter (secondary, 600+ models), and ElevenLabs vault',
+    label: 'VISION Key Vault & Providers',
+    shortLabel: 'Key Vault',
+    description: 'Central AES-256-GCM vault for AI, Voice, Google/Meta, Messaging, Spotify, Productivity & PC Agent keys',
     icon: ShieldCheck,
     group: 'system',
   },
@@ -169,7 +199,9 @@ export const SETTINGS_SEARCH_INDEX: SettingsSearchItem[] = [
   { id: 'app-ui', label: 'Theme, Density, Motion & Sound', description: 'Crimson accent, compact density, reduced motion, chimes', section: 'appearance', keywords: ['theme', 'crimson', 'accent', 'density', 'motion', 'reduced motion', 'sound', 'chime', 'clock', 'notifications'] },
   { id: 'diag-sys', label: 'System Resources & Hardware', description: 'Real CPU, RAM, WebGL renderer, and target hardware profile', section: 'diagnostics', keywords: ['cpu', 'ram', 'memory', 'gpu', 'webgl', 'hardware', 'ryzen', 'rtx', 'network', 'performance'] },
   { id: 'diag-adv', label: 'Latency Profiler, Logs & Cache', description: 'Per-stage timings, redacted logs, and cache clearing', section: 'diagnostics', keywords: ['latency', 'ttft', 'logs', 'audit', 'cache', 'clear', 'profiler'] },
-  { id: 'about-export', label: 'Export / Import Configuration', description: 'Download safe non-secret JSON settings or restore defaults', section: 'about', keywords: ['about', 'version', 'credits', 'license', 'licence', 'update', 'export', 'import', 'reset'] },
+  { id: 'int-apps', label: 'Integrations & Connected Apps', description: 'Google Ecosystem, Spotify, WhatsApp, Telegram, Discord, Slack, GitHub, Notion, Browser & Windows', section: 'integrations', keywords: ['integrations', 'google', 'gmail', 'calendar', 'drive', 'docs', 'sheets', 'slides', 'whatsapp', 'telegram', 'discord', 'slack', 'spotify', 'music', 'instagram', 'github', 'notion', 'browser', 'chrome', 'windows', 'connected apps'] },
+  { id: 'int-workflows', label: 'Cross-App Workflows & Audit', description: 'Create, dry-run, and audit permission-gated automations across connected apps', section: 'workflows', keywords: ['workflow', 'automation', 'trigger', 'email', 'invoice', 'audit', 'dry run'] },
+  { id: 'db-backup', label: 'Database, Neon Sync & Backups', description: 'Local SQLite status, Neon PostgreSQL sync, backup export/restore, security wipe', section: 'database-sync', keywords: ['database', 'sqlite', 'neon', 'postgres', 'backup', 'restore', 'sync', 'export'] },
 ];
 
 export function mapLegacyTabToSection(tab?: SettingsTab): SettingsSectionId {
@@ -178,8 +210,9 @@ export function mapLegacyTabToSection(tab?: SettingsTab): SettingsSectionId {
     case 'ai':
     case 'brains':
     case 'models':
-    case 'workflows':
       return 'intelligence';
+    case 'workflows':
+      return 'workflows';
     case 'voice':
     case 'voice-intel':
     case 'emotions':
@@ -192,12 +225,14 @@ export function mapLegacyTabToSection(tab?: SettingsTab): SettingsSectionId {
     case 'ar':
       return 'spatial';
     case 'database':
+      return 'database-sync';
     case 'privacy':
       return 'memory';
-    case 'security':
-    case 'api-secrets':
     case 'integrations':
     case 'connections':
+      return 'integrations';
+    case 'security':
+    case 'api-secrets':
     case 'vault':
       return 'security';
     case 'studio':

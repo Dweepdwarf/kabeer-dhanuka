@@ -40,6 +40,10 @@ import { AppearanceExperienceView } from './settings/AppearanceExperienceView';
 import { PerformanceDiagnosticsView } from './settings/PerformanceDiagnosticsView';
 import { AboutVisionView } from './settings/AboutVisionView';
 import { EducationSettingsView } from './education/EducationSettingsView';
+import { IntegrationsCentrePanel } from './settings/IntegrationsCentrePanel';
+import { WorkflowsPanel } from './settings/WorkflowsPanel';
+import { DatabaseSettingsSection } from './DatabaseSettingsSection';
+import { SecuritySettingsSection } from './SecuritySettingsSection';
 
 interface SettingsPanelProps {
   settings: JarvisSettings;
@@ -274,12 +278,17 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
     } catch {
       // continue to server kill switch
     }
+    await fetch('/api/integrations/emergency-stop', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ reason: 'Emergency stop triggered from Quick Settings.' }),
+    }).catch(() => {});
     await fetch('/api/phase6/kill-switch', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ engaged: true }),
     }).catch(() => {});
-    setQuickNotice('Camera tracks stopped and spatial processing halted.');
+    setQuickNotice('Emergency stop engaged: camera, AI queue & automation halted.');
   };
 
   const handleWrappedUpdateSettings = useCallback(
@@ -527,6 +536,10 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
             {section === 'education' && (
               <EducationSettingsView onSaveStateChange={handleSaveStateChange} />
             )}
+            {section === 'integrations' && (
+              <IntegrationsCentrePanel onOpenKeyVault={() => navigate('security')} />
+            )}
+            {section === 'workflows' && <WorkflowsPanel />}
             {section === 'pc' && (
               <div className="space-y-6">
                 <div className="border-b border-white/[0.068] pb-5">
@@ -534,13 +547,30 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
                     Desktop Operator
                   </p>
                   <h2 className="mt-1.5 text-[24px] font-semibold tracking-[-0.025em] text-[#F2F2F5]">
-                    PC & Automation
+                    PC &amp; Automation
                   </h2>
                   <p className="mt-1.5 text-[13px] text-[#8B8B96]">
                     Policy-gated system permissions, file access controls, automation audit chain, and kill switch.
                   </p>
                 </div>
                 <PcControlPanel />
+              </div>
+            )}
+            {section === 'database-sync' && (
+              <div className="space-y-6">
+                <div className="border-b border-white/[0.068] pb-5">
+                  <p className="text-[11px] font-medium uppercase tracking-[0.14em] text-[#8B8B96]">
+                    Restored Legacy Settings
+                  </p>
+                  <h2 className="mt-1.5 text-[24px] font-semibold tracking-[-0.025em] text-[#F2F2F5]">
+                    Database, Backup &amp; Security Audit
+                  </h2>
+                  <p className="mt-1.5 text-[13px] text-[#8B8B96]">
+                    Manage local SQLite storage, optional Neon PostgreSQL sync, backup/restore bundles, and safe configuration exports.
+                  </p>
+                </div>
+                <DatabaseSettingsSection />
+                <SecuritySettingsSection onCredentialsChanged={onCredentialsChanged} />
               </div>
             )}
             {section === 'security' && (
@@ -550,10 +580,10 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
                     Encrypted Credential Vault
                   </p>
                   <h2 className="mt-1.5 text-[24px] font-semibold tracking-[-0.025em] text-[#F2F2F5]">
-                    Connections & Security
+                    VISION Key Vault &amp; Providers
                   </h2>
                   <p className="mt-1.5 text-[13px] text-[#8B8B96]">
-                    Manage NVIDIA Direct (primary), OpenRouter (secondary with full 600+ model catalog), failover routing, and encrypted ElevenLabs voice credentials.
+                    Central AES-256-GCM manager for NVIDIA Direct, OpenRouter, ElevenLabs, Google/Meta, Messaging, Spotify, Productivity, and Windows PC Agent credentials.
                   </p>
                 </div>
                 <AiProvidersPanel />
@@ -715,7 +745,7 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
                   className="flex w-full items-center justify-center gap-2 rounded-lg border border-[#DC2626]/50 bg-[#DC2626]/15 px-3.5 py-2.5 text-[12px] font-medium text-red-200 transition hover:bg-[#DC2626]/25"
                 >
                   <CameraOff className="h-4 w-4" />
-                  Emergency Camera Kill Switch
+                  Emergency Stop (All)
                 </button>
                 {quickNotice && (
                   <p className="mt-2 text-[11px] text-amber-300">{quickNotice}</p>
