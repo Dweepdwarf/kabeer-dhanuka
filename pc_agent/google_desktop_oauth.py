@@ -133,13 +133,14 @@ def _refresh_access_token() -> str:
 
 def google_api_get(path: str, params: dict[str, str] | None = None) -> dict[str, Any]:
     # Explicit allowlist: only read-only Google endpoints are reachable here.
-    allowed = (
-        "https://gmail.googleapis.com/gmail/v1/users/me/profile",
-        "https://www.googleapis.com/calendar/v3/users/me/calendarList",
-        "https://www.googleapis.com/drive/v3/about",
-    )
+    allowed = {
+        ("gmail.googleapis.com", "/gmail/v1/users/me/profile"),
+        ("www.googleapis.com", "/calendar/v3/users/me/calendarList"),
+        ("www.googleapis.com", "/drive/v3/about"),
+    }
     url = "https://www.googleapis.com" + path if path.startswith("/") else path
-    if not any(url.startswith(prefix) for prefix in allowed):
+    parsed = urllib.parse.urlparse(url)
+    if parsed.scheme != "https" or (parsed.hostname, parsed.path) not in allowed or parsed.port not in (None, 443):
         raise ValueError("Google API endpoint is not allowlisted.")
     query = urllib.parse.urlencode(params or {})
     if query:
@@ -219,6 +220,9 @@ def start_desktop_oauth() -> dict[str, str]:
             return
 
     server = HTTPServer(("127.0.0.1", 0), CallbackHandler)
+    # A single callback request is sufficient. handle_request() honours the
+    # timeout; serve_forever() does not, so it could otherwise leak a listener
+    # forever when the user closes the Google consent tab.
     server.timeout = 180
     port = server.server_address[1]
     redirect_uri = f"http://127.0.0.1:{port}/oauth2callback"
@@ -235,10 +239,23 @@ def start_desktop_oauth() -> dict[str, str]:
         "include_granted_scopes": "true",
     }
     auth_url = "https://accounts.google.com/o/oauth2/v2/auth?" + urllib.parse.urlencode(params)
-    threading.Thread(target=server.serve_forever, daemon=True).start()
+    def await_oauth_callback() -> None:
+        global _connecting, _last_error
+        try:
+            server.handle_request()
+            with _lock:
+                if _connecting:
+                    _connecting = False
+                    _last_error = "Google sign-in timed out. Please try connecting again."
+        finally:
+            server.server_close()
+
+    callback_thread = threading.Thread(target=await_oauth_callback, daemon=True)
+    callback_thread.start()
     if not webbrowser.open(auth_url):
         with _lock:
             _connecting = False
-        server.shutdown()
+            _last_error = "Could not open the system browser."
+        server.server_close()
         raise RuntimeError("Could not open the system browser. Open the local VISION companion on this PC.")
     return {"started": "true", "message": "Google sign-in opened in your system browser."}
