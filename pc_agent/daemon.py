@@ -464,6 +464,40 @@ def whatsapp_desktop_inspect(max_controls: int = Query(default=80, ge=1, le=150)
         raise HTTPException(status_code=501, detail=str(exc)[:220]) from exc
 
 
+
+# Multi-app desktop bridge. Only allowlisted applications can be launched or inspected.
+@app.get("/desktop/apps", dependencies=[Depends(_verify_google_token)])
+def desktop_apps() -> Dict[str, Any]:
+    from whatsapp_desktop import list_supported_apps
+    return {"ok": True, **list_supported_apps()}
+
+
+@app.post("/desktop/apps/{app_id}/launch", dependencies=[Depends(_verify_google_token)])
+def desktop_app_launch(app_id: str) -> Dict[str, Any]:
+    if _KILL_SWITCH:
+        raise HTTPException(status_code=423, detail="Kill switch engaged.")
+    from whatsapp_desktop import launch_app
+    try:
+        return {"ok": True, **launch_app(app_id)}
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=str(exc)[:220]) from exc
+
+
+@app.get("/desktop/apps/{app_id}/inspect", dependencies=[Depends(_verify_google_token)])
+def desktop_app_inspect(app_id: str, max_controls: int = Query(default=80, ge=1, le=150)) -> Dict[str, Any]:
+    if _KILL_SWITCH:
+        raise HTTPException(status_code=423, detail="Kill switch engaged.")
+    from whatsapp_desktop import inspect_app_foreground
+    try:
+        return {"ok": True, **inspect_app_foreground(app_id, max_controls)}
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=501, detail=str(exc)[:220]) from exc
+
+
 if __name__ == "__main__":
     import uvicorn
 
