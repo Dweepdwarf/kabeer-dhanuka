@@ -334,6 +334,41 @@ export default function App() {
     activeThreadIdRef.current = activeThreadId;
   }, [activeThreadId]);
 
+  const conversationCloudReadyRef = useRef(false);
+
+  // Hydrate local conversation history from the local SQLite/NEON sync layer.
+  // Browser storage remains a fallback and is never cleared by a cloud failure.
+  useEffect(() => {
+    let cancelled = false;
+    const hydrate = async () => {
+      try {
+        const response = await fetch('/api/database/conversations', { credentials: 'include' });
+        if (!response.ok) throw new Error('Conversation cloud restore is unavailable.');
+        const data = await response.json() as { conversations?: ConversationThread[] };
+        if (cancelled) return;
+        const cloudThreads = Array.isArray(data.conversations) ? data.conversations : [];
+        setThreads((current) => {
+          const byId = new Map<string, ConversationThread>();
+          for (const thread of [...cloudThreads, ...current]) {
+            if (thread && typeof thread.id === 'string' && Array.isArray(thread.messages)) {
+              const prior = byId.get(thread.id);
+              // Prefer the copy with more messages; this avoids losing a locally newer
+              // in-progress thread when timestamps are display strings.
+              if (!prior || thread.messages.length >= prior.messages.length) byId.set(thread.id, thread);
+            }
+          }
+          return Array.from(byId.values()).sort((x, y) => y.messages.length - x.messages.length).slice(0, 60);
+        });
+        conversationCloudReadyRef.current = true;
+      } catch {
+        // Keep local browser history available when the backend or NEON is offline.
+        conversationCloudReadyRef.current = true;
+      }
+    };
+    void hydrate();
+    return () => { cancelled = true; };
+  }, []);
+
   useEffect(() => {
     try {
       window.localStorage.setItem(
@@ -343,6 +378,18 @@ export default function App() {
     } catch {
       // Ignore quota errors
     }
+    if (!conversationCloudReadyRef.current) return;
+    const timer = window.setTimeout(() => {
+      void fetch('/api/database/conversations', {
+        method: 'PUT',
+        credentials: 'include',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ conversations: threads.slice(0, 60) }),
+      }).catch(() => {
+        // Browser/local history remains the offline fallback.
+      });
+    }, 1200);
+    return () => window.clearTimeout(timer);
   }, [threads, activeThreadId]);
 
   useEffect(() => {
