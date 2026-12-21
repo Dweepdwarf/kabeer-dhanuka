@@ -73,6 +73,7 @@ import { interpretVoiceControlCommand } from './multiBrain/voiceCommandInterpret
 import type { OpenRouterUsageSnapshot } from './openRouterService.ts';
 import { listTasksForScope } from './taskManager.ts';
 import { multiProviderOrchestrator } from './providers/orchestrator.ts';
+import { callVisionUnifiedModel } from './visionUnifiedClient.ts';
 import { listDiscoveredModels } from './providers/providerStore.ts';
 import type { TaskKind } from './providers/types.ts';
 import type {
@@ -388,14 +389,95 @@ export async function orchestrateJarvisTurn(
 
   // Step 2: Retrieve credentials & preferences for this user scope
   const apiKey = credentialVault.getSecret(req.scopeKey, 'openrouter');
+  const nvidiaApiKey = credentialVault.getSecret(req.scopeKey, 'nvidia');
   const hasMultiProviderPool = listDiscoveredModels(req.scopeKey).length > 0;
+
+  // NVIDIA Direct is VISION's primary hosted provider. It is managed by the
+  // central vision client, not by the legacy OpenRouter-only provider pool.
+  // Route NVIDIA-only accounts through that client instead of incorrectly
+  // reporting that no AI provider key is configured.
+  if (!apiKey && nvidiaApiKey) {
+    try {
+      const result = await callVisionUnifiedModel({
+        brainId: 'reasoning',
+        brainName: 'VISION Core',
+        task: classifyPromptTask(req.prompt, req.viaVoice),
+        systemPrompt: buildJarvisSystemInstruction({
+          agentInstruction: 'You are VISION, a capable and concise personal AI assistant.',
+          emotionInstruction: buildEmotionSystemInstruction(req.currentEmotion, null),
+          memoryContextBlock: '',
+          personalityInstruction: buildUnifiedPersonalityPrompt({
+            primaryBrain: 'reasoning',
+            collaboratingBrains: [],
+            language: req.language,
+            viaVoice: req.viaVoice,
+          }),
+          jsonOutput: false,
+          viaVoice: req.viaVoice,
+        }),
+        message: req.prompt,
+        history: req.history.map((h) => ({ role: h.role, content: h.content })),
+        nvidiaApiKey,
+        preferredProvider: 'nvidia',
+        allowFailover: false,
+        temperature: 0.4,
+        maxTokens: req.viaVoice ? 1024 : 2048,
+        stream: Boolean(req.stream && req.onDelta),
+        priority: 'high',
+        signal: req.signal,
+        onToken: req.onDelta,
+      });
+      const emotionAnalysis = resolveEmotionTransition({
+        currentEmotion: req.currentEmotion,
+        candidateJarvisEmotion: req.currentEmotion,
+        userEmotion: 'neutral',
+        userSecondaryEmotions: [],
+        confidence: 0.75,
+        reason: 'NVIDIA Direct response.',
+      });
+      return {
+        ok: true,
+        text: result.content,
+        conversationId: req.conversationId ?? null,
+        suggestedEmotion: emotionAnalysis.jarvisEmotion,
+        emotionAnalysis,
+        source: 'openrouter',
+        model: `nvidia:${result.model}`,
+        task: classifyPromptTask(req.prompt, req.viaVoice),
+        agent: 'JARVIS Core',
+        usedFallback: result.fallbackUsed,
+        usage: {
+          promptTokens: result.usage.promptTokens,
+          completionTokens: result.usage.completionTokens,
+          totalTokens: result.usage.totalTokens,
+        },
+        memoriesUsed: [],
+        memoriesSaved: [],
+        pendingSensitiveMemories: [],
+        memoryStatus: 'unauthenticated',
+        failoverNotice: result.fallbackUsed ? 'NVIDIA Direct failover was used.' : null,
+        providerId: 'nvidia',
+        estimatedCostUsd: 0,
+        estimatedCostInr: 0,
+        failoverChain: result.attempts.map((a) => `${a.provider ?? 'nvidia'}:${a.model}`),
+      };
+    } catch (err) {
+      return {
+        ok: false,
+        status: err instanceof Error && 'httpStatus' in err ? Number((err as Error & { httpStatus: number }).httpStatus) : 502,
+        code: err instanceof Error && 'code' in err ? String((err as Error & { code: string }).code) : 'NVIDIA_REQUEST_FAILED',
+        error: err instanceof Error ? err.message : 'NVIDIA Direct request failed.',
+      };
+    }
+  }
+
   if (!apiKey && !hasMultiProviderPool) {
     return {
       ok: false,
       status: 503,
       code: 'MISSING_API_KEY',
       error:
-        'No AI provider key is configured yet. Add GEMINI_API_KEY to Secrets, connect Groq/Cerebras/OpenRouter in Settings → API Keys & Secrets, or start local Ollama.',
+        'No AI provider key is configured yet. Connect NVIDIA Direct or OpenRouter in Settings → Connections & Security → AI Providers, or start local Ollama.',
     };
   }
 
