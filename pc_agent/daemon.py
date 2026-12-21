@@ -44,6 +44,8 @@ APP_MAP_WIN = {
     "vscode": "code",
     "vs code": "code",
     "spotify": "spotify.exe",
+    "whatsapp": "whatsapp:",
+    "whatsapp desktop": "whatsapp:",
     "word": "winword.exe",
     "microsoft word": "winword.exe",
     "excel": "excel.exe",
@@ -426,6 +428,38 @@ def execute_action(payload: ExecutePayload) -> Dict[str, Any]:
         return {"ok": True, "actionId": aid, "message": msg}
     except Exception as exc:
         raise HTTPException(status_code=500, detail=f"Adapter error: {exc}") from exc
+
+
+# Personal WhatsApp Desktop — local-only, authenticated UI bridge.
+# This does not access WhatsApp databases, browser storage, session tokens, or private APIs.
+@app.get("/whatsapp/status", dependencies=[Depends(_verify_google_token)])
+def whatsapp_desktop_status() -> Dict[str, Any]:
+    from whatsapp_desktop import get_status
+    return {"ok": True, **get_status()}
+
+
+@app.post("/whatsapp/launch", dependencies=[Depends(_verify_google_token)])
+def whatsapp_desktop_launch() -> Dict[str, Any]:
+    if _KILL_SWITCH:
+        raise HTTPException(status_code=423, detail="Kill switch engaged.")
+    from whatsapp_desktop import launch
+    try:
+        return {"ok": True, **launch()}
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=str(exc)[:220]) from exc
+
+
+@app.get("/whatsapp/inspect", dependencies=[Depends(_verify_google_token)])
+def whatsapp_desktop_inspect(max_controls: int = Query(default=80, ge=1, le=150)) -> Dict[str, Any]:
+    if _KILL_SWITCH:
+        raise HTTPException(status_code=423, detail="Kill switch engaged.")
+    from whatsapp_desktop import inspect_active_window
+    try:
+        return {"ok": True, **inspect_active_window(max_controls=max_controls)}
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=501, detail=str(exc)[:220]) from exc
 
 
 if __name__ == "__main__":
