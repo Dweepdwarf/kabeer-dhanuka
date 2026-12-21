@@ -10,6 +10,7 @@ import base64
 import hashlib
 import json
 import os
+import re
 import secrets
 import threading
 import time
@@ -133,14 +134,18 @@ def _refresh_access_token() -> str:
 
 def google_api_get(path: str, params: dict[str, str] | None = None) -> dict[str, Any]:
     # Explicit allowlist: only read-only Google endpoints are reachable here.
-    allowed = {
+    allowed_exact = {
         ("gmail.googleapis.com", "/gmail/v1/users/me/profile"),
+        ("gmail.googleapis.com", "/gmail/v1/users/me/messages"),
         ("www.googleapis.com", "/calendar/v3/users/me/calendarList"),
+        ("www.googleapis.com", "/calendar/v3/calendars/primary/events"),
         ("www.googleapis.com", "/drive/v3/about"),
+        ("www.googleapis.com", "/drive/v3/files"),
     }
     url = "https://www.googleapis.com" + path if path.startswith("/") else path
     parsed = urllib.parse.urlparse(url)
-    if parsed.scheme != "https" or (parsed.hostname, parsed.path) not in allowed or parsed.port not in (None, 443):
+    dynamic_gmail_message = bool(re.fullmatch(r"/gmail/v1/users/me/messages/[A-Za-z0-9_-]+", parsed.path))
+    if parsed.scheme != "https" or ((parsed.hostname, parsed.path) not in allowed_exact and not (parsed.hostname == "gmail.googleapis.com" and dynamic_gmail_message)) or parsed.port not in (None, 443):
         raise ValueError("Google API endpoint is not allowlisted.")
     query = urllib.parse.urlencode(params or {})
     if query:
@@ -148,6 +153,37 @@ def google_api_get(path: str, params: dict[str, str] | None = None) -> dict[str,
     req = urllib.request.Request(url, headers={"Authorization": f"Bearer {_refresh_access_token()}"})
     with urllib.request.urlopen(req, timeout=20) as response:
         return json.loads(response.read().decode())
+
+
+def list_gmail_messages(query: str = "", max_results: int = 20) -> dict[str, Any]:
+    if not 1 <= max_results <= 100:
+        raise ValueError("max_results must be between 1 and 100.")
+    params: dict[str, str] = {"maxResults": str(max_results)}
+    if query.strip():
+        params["q"] = query.strip()[:500]
+    return google_api_get("https://gmail.googleapis.com/gmail/v1/users/me/messages", params)
+
+
+def get_gmail_message(message_id: str) -> dict[str, Any]:
+    if not re.fullmatch(r"[A-Za-z0-9_-]{1,200}", message_id):
+        raise ValueError("Invalid Gmail message ID.")
+    return google_api_get(f"https://gmail.googleapis.com/gmail/v1/users/me/messages/{message_id}", {"format": "full"})
+
+
+def list_calendar_events(time_min: str, time_max: str, max_results: int = 50) -> dict[str, Any]:
+    if not 1 <= max_results <= 250:
+        raise ValueError("max_results must be between 1 and 250.")
+    params = {"timeMin": time_min, "timeMax": time_max, "maxResults": str(max_results), "singleEvents": "true", "orderBy": "startTime"}
+    return google_api_get("https://www.googleapis.com/calendar/v3/calendars/primary/events", params)
+
+
+def list_drive_files(query: str = "", page_size: int = 25) -> dict[str, Any]:
+    if not 1 <= page_size <= 100:
+        raise ValueError("page_size must be between 1 and 100.")
+    params = {"pageSize": str(page_size), "orderBy": "modifiedTime desc", "fields": "files(id,name,mimeType,modifiedTime,webViewLink),nextPageToken"}
+    if query.strip():
+        params["q"] = query.strip()[:500]
+    return google_api_get("https://www.googleapis.com/drive/v3/files", params)
 
 
 def start_desktop_oauth() -> dict[str, str]:
