@@ -71,6 +71,15 @@ def _verify_token(authorization: Optional[str] = Header(default=None)) -> None:
         raise HTTPException(status_code=401, detail="Invalid or missing PC agent token.")
 
 
+def _verify_google_token(authorization: Optional[str] = Header(default=None)) -> None:
+    """Google credential operations fail closed unless a local bearer token is configured."""
+    if not _AGENT_TOKEN:
+        raise HTTPException(status_code=503, detail="Google OAuth is disabled until JARVIS_PC_AGENT_TOKEN is configured.")
+    expected = f"Bearer {_AGENT_TOKEN}"
+    if not authorization or not hmac.compare_digest(authorization.strip(), expected):
+        raise HTTPException(status_code=401, detail="Invalid or missing local Google OAuth token.")
+
+
 class ExecutePayload(BaseModel):
     actionId: str = Field(..., min_length=1, max_length=100)
     inputs: Dict[str, Any] = Field(default_factory=dict)
@@ -78,13 +87,13 @@ class ExecutePayload(BaseModel):
 
 
 # Google OAuth endpoints are local-only and require the configured PC-agent bearer token.
-@app.get("/google/status", dependencies=[Depends(_verify_token)])
+@app.get("/google/status", dependencies=[Depends(_verify_google_token)])
 def google_oauth_status() -> Dict[str, Any]:
     from google_desktop_oauth import status
     return {"ok": True, **status()}
 
 
-@app.post("/google/connect", dependencies=[Depends(_verify_token)])
+@app.post("/google/connect", dependencies=[Depends(_verify_google_token)])
 def google_oauth_connect() -> Dict[str, Any]:
     from google_desktop_oauth import start_desktop_oauth
     try:
@@ -93,7 +102,7 @@ def google_oauth_connect() -> Dict[str, Any]:
         raise HTTPException(status_code=400, detail=str(exc)[:300]) from exc
 
 
-@app.post("/google/disconnect", dependencies=[Depends(_verify_token)])
+@app.post("/google/disconnect", dependencies=[Depends(_verify_google_token)])
 def google_oauth_disconnect() -> Dict[str, Any]:
     from google_desktop_oauth import disconnect
     disconnect()
