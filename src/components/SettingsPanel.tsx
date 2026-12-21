@@ -31,9 +31,11 @@ import { CommandCentreView } from './settings/CommandCentreView';
 import { IntelligenceView } from './settings/IntelligenceView';
 import { VoicePersonalityView } from './settings/VoicePersonalityView';
 import { Phase6VisionPanel } from './settings/Phase6VisionPanel';
+import { SpatialInterfaceSettings } from './settings/SpatialInterfaceSettings';
 import { MemorySyncPanel } from './settings/MemorySyncPanel';
 import { PcControlPanel } from './settings/PcControlPanel';
 import { ApiSecretsPanel } from './settings/ApiSecretsPanel';
+import { AiProvidersPanel } from './settings/AiProvidersPanel';
 import { AppearanceExperienceView } from './settings/AppearanceExperienceView';
 import { PerformanceDiagnosticsView } from './settings/PerformanceDiagnosticsView';
 import { AboutVisionView } from './settings/AboutVisionView';
@@ -81,7 +83,10 @@ export type SettingsTab =
   | 'connections'
   | 'workflows'
   | 'api-secrets'
-  | 'camera-vision';
+  | 'camera-vision'
+  | 'spatial'
+  | 'hologram'
+  | 'ar';
 
 type SaveIndicatorState = 'idle' | 'saving' | 'saved' | 'error';
 
@@ -499,6 +504,9 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
                 <Phase6VisionPanel />
               </div>
             )}
+            {section === 'spatial' && (
+              <SpatialInterfaceSettings />
+            )}
             {section === 'memory' && (
               <div className="space-y-6">
                 <div className="border-b border-white/[0.068] pb-5">
@@ -541,9 +549,10 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
                     Connections & Security
                   </h2>
                   <p className="mt-1.5 text-[13px] text-[#8B8B96]">
-                    Manage the three authorized external credentials: OpenRouter API key, ElevenLabs API key, and Voice ID.
+                    Manage NVIDIA Direct (primary), OpenRouter (secondary with full 600+ model catalog), failover routing, and encrypted ElevenLabs voice credentials.
                   </p>
                 </div>
+                <AiProvidersPanel />
                 <ApiSecretsPanel onCredentialsChanged={onCredentialsChanged} />
               </div>
             )}

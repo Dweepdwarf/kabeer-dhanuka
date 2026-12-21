@@ -229,21 +229,21 @@ export const IntelligenceView: React.FC<IntelligenceViewProps> = ({
       {/* Central Model summary */}
       <div className="grid grid-cols-1 gap-x-8 gap-y-5 border-b border-white/[0.068] pb-7 sm:grid-cols-3">
         <div>
-          <div className="text-[11px] uppercase tracking-wider text-[#8B8B96]">Central Model (Locked)</div>
+          <div className="text-[11px] uppercase tracking-wider text-[#8B8B96]">Primary Model</div>
           <div className="mt-1.5 font-mono text-[13px] text-[#F2F2F5]">
-            {config?.modelId || 'nvidia/nemotron-3.5-super-vl:free'}
+            nvidia/nemotron-3.5-super-vl-120b-a12b
           </div>
-          <div className="mt-0.5 text-[11px] text-[#6E6E78]">No automatic model switching</div>
+          <div className="mt-0.5 text-[11px] text-[#6E6E78]">NVIDIA Direct default · customizable</div>
         </div>
         <div>
-          <div className="text-[11px] uppercase tracking-wider text-[#8B8B96]">Provider</div>
-          <div className="mt-1.5 text-[15px] font-medium text-[#F2F2F5]">OpenRouter</div>
-          <div className="mt-0.5 text-[11px] text-[#6E6E78]">Streaming chat completions</div>
+          <div className="text-[11px] uppercase tracking-wider text-[#8B8B96]">Providers</div>
+          <div className="mt-1.5 text-[15px] font-medium text-[#F2F2F5]">NVIDIA Direct (primary) + OpenRouter</div>
+          <div className="mt-0.5 text-[11px] text-[#6E6E78]">All 600+ OpenRouter models selectable in Connections &amp; Security</div>
         </div>
         <div>
           <div className="text-[11px] uppercase tracking-wider text-[#8B8B96]">Connection Status</div>
           <div className={`mt-1.5 text-[15px] font-medium ${apiKeyConfigured ? 'text-emerald-400' : 'text-[#EF4444]'}`}>
-            {apiKeyConfigured ? `Configured (${credSource})` : 'API Key Missing'}
+            {apiKeyConfigured ? `Secondary ready (${credSource})` : 'Check Connections & Security'}
           </div>
           <div className="mt-0.5 text-[11px] text-[#6E6E78]">Health state: {healthStatus}</div>
         </div>

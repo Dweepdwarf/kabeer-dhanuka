@@ -198,6 +198,10 @@ export class MicrophoneService {
     return this.activeDeviceId;
   }
 
+  getActiveStream(): MediaStream | null {
+    return this.stream;
+  }
+
   /** Immediately halts all audio tracks, removes analyzers, and closes AudioContext. */
   stop(): void {
     if (this.levelTimer !== null) {

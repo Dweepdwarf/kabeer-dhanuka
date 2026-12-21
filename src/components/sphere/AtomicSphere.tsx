@@ -20,6 +20,7 @@ import type {
 import type { VisionSphereSignal } from '../../types/vision';
 import { createOrbitalSystem } from './OrbitalSystem';
 import { createParticleSystem } from './ParticleSystem';
+import { sphereControlService } from '../../services/spatial/sphereControlService';
 
 export interface AtomicSphereProps {
   emotion: EmotionKey;
@@ -401,6 +402,13 @@ export const AtomicSphere: React.FC<AtomicSphereProps> = ({
     let currentAudio = livePropsRef.current.audioLevel;
     let currentDisintegrate = livePropsRef.current.disintegration;
 
+    let ctrlOffsetX = 0;
+    let ctrlOffsetY = 0;
+    let ctrlRotX = 0;
+    let ctrlRotY = 0;
+    let ctrlScale = 1.0;
+    let ctrlSpread = 0;
+
     let pointerX = 0;
     let pointerY = 0;
     let dampedPointerX = 0;
@@ -751,7 +759,18 @@ export const AtomicSphere: React.FC<AtomicSphereProps> = ({
       currentSpread = THREE.MathUtils.damp(currentSpread, emo.physics.particleSpread, 2.8, rawDelta);
       currentRegularity = THREE.MathUtils.damp(currentRegularity, emo.physics.orbitalRegularity, 2.8, rawDelta);
       currentPulseRate = THREE.MathUtils.damp(currentPulseRate, emo.pulseRate, 2.8, rawDelta);
-      const vsPulse = p.visionSignal?.gesturePulse ?? 0;
+      // Strictly isolated Exclusive Sphere Hand-Control Mode:
+      // Normal hand movements NEVER move/rotate/scale the sphere unless explicitly activated.
+      const ctrl = sphereControlService.getState();
+      const ctrlActive = ctrl.active;
+      ctrlOffsetX = THREE.MathUtils.damp(ctrlOffsetX, ctrlActive ? ctrl.offsetX : 0, 5.5, rawDelta);
+      ctrlOffsetY = THREE.MathUtils.damp(ctrlOffsetY, ctrlActive ? ctrl.offsetY : 0, 5.5, rawDelta);
+      ctrlRotX = THREE.MathUtils.damp(ctrlRotX, ctrlActive ? ctrl.rotX : 0, 5.5, rawDelta);
+      ctrlRotY = THREE.MathUtils.damp(ctrlRotY, ctrlActive ? ctrl.rotY : 0, 5.5, rawDelta);
+      ctrlScale = THREE.MathUtils.damp(ctrlScale, ctrlActive ? ctrl.scale : 1.0, 5.5, rawDelta);
+      ctrlSpread = THREE.MathUtils.damp(ctrlSpread, ctrlActive ? ctrl.particleSpread : 0, 4.5, rawDelta);
+
+      const vsPulse = ctrlActive ? (p.visionSignal?.gesturePulse ?? 0) : 0;
       const analyzingBoost = p.visionSignal?.analyzing ? 1.18 : 1.0;
       const pulseMultiplier = THREE.MathUtils.clamp(
         (p.energyPulse ?? 1) * analyzingBoost * brainPulseBoost + vsPulse * 0.25,
@@ -766,14 +785,14 @@ export const AtomicSphere: React.FC<AtomicSphereProps> = ({
       );
       currentScale = THREE.MathUtils.damp(
         currentScale,
-        p.sizeMultiplier * (1 + vsPulse * 0.035),
+        p.sizeMultiplier * ctrlScale * (1 + vsPulse * 0.035),
         4.5,
         rawDelta,
       );
       currentAudio = THREE.MathUtils.damp(currentAudio, p.audioLevel, 10.0, rawDelta);
       currentDisintegrate = THREE.MathUtils.damp(
         currentDisintegrate,
-        THREE.MathUtils.clamp(p.disintegration, 0, 1),
+        THREE.MathUtils.clamp(p.disintegration + (ctrlActive && ctrlSpread > 0 ? ctrlSpread * 0.45 : 0), 0, 1),
         4.2,
         rawDelta,
       );
@@ -794,36 +813,30 @@ export const AtomicSphere: React.FC<AtomicSphereProps> = ({
         userRotX = THREE.MathUtils.clamp(userRotX + velRotX, -Math.PI * 0.9, Math.PI * 0.9);
       }
 
-      const vs = p.visionSignal;
-      const visionBiasX =
-        vs?.cameraActive && vs.handCenter ? (vs.handCenter.x - 0.5) * 0.65 : 0;
-      const visionBiasY =
-        vs?.cameraActive && vs.handCenter ? (vs.handCenter.y - 0.5) * 0.55 : 0;
       const followRange = p.interactive ? 1.4 : 1.0;
-      const targetPx =
-        (p.cursorFollow ? pointerX * p.mouseSensitivity * followRange : 0) + visionBiasX;
-      const targetPy =
-        (p.cursorFollow ? pointerY * p.mouseSensitivity * followRange : 0) + visionBiasY;
+      const targetPx = p.cursorFollow ? pointerX * p.mouseSensitivity * followRange : 0;
+      const targetPy = p.cursorFollow ? pointerY * p.mouseSensitivity * followRange : 0;
       dampedPointerX = THREE.MathUtils.damp(dampedPointerX, targetPx, 4.6, rawDelta);
       dampedPointerY = THREE.MathUtils.damp(dampedPointerY, targetPy, 4.6, rawDelta);
       panX = THREE.MathUtils.damp(panX, targetPanX, 6.0, rawDelta);
       panY = THREE.MathUtils.damp(panY, targetPanY, 6.0, rawDelta);
 
       const motionMult = (isReduced ? 0.14 : 1) * animIntensity;
-      if (!dragging) {
+      if (!dragging && !ctrlActive) {
         autoSpinY += rawDelta * 0.18 * st.orbitSpeed * globalSpeed * motionMult;
       }
 
-      rootGroup.rotation.y = autoSpinY + userRotY + dampedPointerX * 0.14;
+      rootGroup.rotation.y = autoSpinY + userRotY + ctrlRotY + dampedPointerX * 0.14;
       rootGroup.rotation.x =
-        userRotX + dampedPointerY * 0.34 + Math.sin(elapsedSimTime * 0.28) * 0.08 * motionMult;
+        userRotX + ctrlRotX + dampedPointerY * 0.34 + Math.sin(elapsedSimTime * 0.28) * 0.08 * motionMult;
       rootGroup.rotation.z = -dampedPointerX * 0.18;
 
       const heroLiftY = p.variant === 'hero' ? 0.28 : 0;
-      rootGroup.position.x = panX + dampedPointerX * (p.interactive ? 0.36 : 0.16);
+      rootGroup.position.x = panX + ctrlOffsetX + dampedPointerX * (p.interactive ? 0.36 : 0.16);
       rootGroup.position.y =
         heroLiftY +
-        panY -
+        panY +
+        ctrlOffsetY -
         dampedPointerY * (p.interactive ? 0.26 : 0.12) +
         Math.sin(elapsedSimTime * 0.65) * 0.052 * motionMult;
       rootGroup.scale.setScalar(currentScale * (p.variant === 'compact' ? 0.96 : 1.0));
@@ -904,7 +917,7 @@ export const AtomicSphere: React.FC<AtomicSphereProps> = ({
         animationIntensity: animIntensity,
         dimFactor: currentDim,
         disintegrate: currentDisintegrate,
-        particleSpread: currentSpread,
+        particleSpread: THREE.MathUtils.clamp(currentSpread + (ctrlActive ? ctrlSpread * 0.85 : 0), 0.35, 2.2),
         pulseRate: currentPulseRate,
         pulseAmplitude: currentPulseAmp,
         pixelRatio,

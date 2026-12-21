@@ -45,6 +45,7 @@ export interface BuiltContext {
   recentTurns: Array<{ role: P3Message['role']; content: string }>;
   retrievalMs: number;
   highestPrivacyLevel: PrivacyLevel;
+  privateMemoriesWithheld?: number;
   embeddingModel: string;
 }
 
@@ -61,6 +62,7 @@ export async function buildContextPrompt(input: {
   topKMemories?: number;
   maxRecentTurns?: number;
   touchMentions?: boolean;
+  excludePrivateForHosted?: boolean;
 }): Promise<BuiltContext> {
   const brainId = input.brainId ?? 'fast_chat';
   const tokenBudget = Math.max(
@@ -68,6 +70,7 @@ export async function buildContextPrompt(input: {
     input.tokenBudget ?? BRAIN_TOKEN_BUDGETS[brainId] ?? BRAIN_TOKEN_BUDGETS.default,
   );
   const persona = (input.persona ?? DEFAULT_PERSONA).trim();
+  const excludePrivate = input.excludePrivateForHosted === true;
 
   // Reserve budget sections cleanly
   let remaining = tokenBudget;
@@ -87,10 +90,15 @@ export async function buildContextPrompt(input: {
   let memTokensUsed = 0;
   const memoriesUsed: BuiltContext['memoriesUsed'] = [];
   let highestPrivacyLevel: PrivacyLevel = 'public';
+  let privateMemoriesWithheld = 0;
 
   const rankPrivacy = (p: PrivacyLevel) => (p === 'private' ? 2 : p === 'personal' ? 1 : 0);
 
   for (const hit of memSearch.hits) {
+    if (excludePrivate && hit.memory.privacyLevel === 'private') {
+      privateMemoriesWithheld += 1;
+      continue;
+    }
     const line = `[${hit.memory.memoryType}] ${hit.memory.content}`;
     const tok = estimateTokens(line);
     if (memTokensUsed + tok > memoryBudget) continue;
@@ -128,6 +136,9 @@ export async function buildContextPrompt(input: {
     const keptReversed: BuiltContext['recentTurns'] = [];
     for (let i = msgs.length - 1; i >= 0; i -= 1) {
       const m = msgs[i];
+      if (excludePrivate && m.privacyLevel === 'private') {
+        continue;
+      }
       const tok = estimateTokens(m.content) + 4;
       if (tok > remaining) continue;
       remaining -= tok;
@@ -164,6 +175,7 @@ export async function buildContextPrompt(input: {
     recentTurns,
     retrievalMs: memSearch.latencyMs,
     highestPrivacyLevel,
+    privateMemoriesWithheld,
     embeddingModel: memSearch.modelName,
   };
 }

@@ -1,6 +1,9 @@
 import * as THREE from 'three';
 
+import type { SpatialMaterialMode } from './spatialStore';
+
 export type HologramPresetId =
+  | 'human_brain'
   | 'atom'
   | 'solar_system'
   | 'human_skeleton'
@@ -10,6 +13,8 @@ export type HologramPresetId =
   | 'molecule'
   | 'neural_network'
   | 'math_graph'
+  | 'economic_graph'
+  | 'psychology_model'
   | 'mechanical'
   | 'architecture';
 
@@ -22,12 +27,26 @@ export interface HologramPartMeta {
 export interface HologramPresetInfo {
   id: HologramPresetId;
   label: string;
-  category: 'Science' | 'Anatomy' | 'Space' | 'Engineering' | 'Math';
+  category: 'Science' | 'Anatomy' | 'Space' | 'Engineering' | 'Math' | 'Analytics' | 'Cognition';
   subtitle: string;
   parts: HologramPartMeta[];
 }
 
 export const HOLOGRAM_PRESETS: HologramPresetInfo[] = [
+  {
+    id: 'human_brain',
+    label: 'Human Brain',
+    category: 'Anatomy',
+    subtitle: 'Interactive schematic brain with folded hemispheres, cerebellum, brainstem, and internal limbic core',
+    parts: [
+      { id: 'left_hemisphere', label: 'Left Hemisphere', description: 'Analytical reasoning, language processing, and sequential motor control.' },
+      { id: 'right_hemisphere', label: 'Right Hemisphere', description: 'Spatial perception, pattern synthesis, music, and holistic processing.' },
+      { id: 'corpus_callosum', label: 'Corpus Callosum', description: 'Dense commissural white-matter bridge connecting left and right hemispheres.' },
+      { id: 'limbic_core', label: 'Thalamus & Limbic Core', description: 'Deep sensory relay and emotional memory hub (thalamus, amygdala, hippocampus).' },
+      { id: 'cerebellum', label: 'Cerebellum', description: 'Posterior striated lobe coordinating balance, timing, and fine motor precision.' },
+      { id: 'brainstem', label: 'Brainstem', description: 'Midbrain, pons, and medulla regulating autonomic vital functions.' },
+    ],
+  },
   {
     id: 'atom',
     label: 'Atomic Structure',
@@ -159,22 +178,56 @@ export const HOLOGRAM_PRESETS: HologramPresetInfo[] = [
       { id: 'exoskeleton', label: 'Exoskeleton', description: 'Outer diagonal bracing frame.' },
     ],
   },
+  {
+    id: 'economic_graph',
+    label: 'Economic Trend 3D',
+    category: 'Analytics',
+    subtitle: 'Interactive 3D multi-series output bars with ascending forecast curve and baseline grid',
+    parts: [
+      { id: 'revenue_bars', label: 'Primary Series', description: 'Quarterly output magnitude bars across the active horizon.' },
+      { id: 'growth_bars', label: 'Comparison Series', description: 'Baseline/projected contrast series aligned per period.' },
+      { id: 'trend_curve', label: 'Trend Ribbon', description: 'Smoothed trajectory curve tracking cumulative momentum.' },
+      { id: 'axes', label: 'Reference Axes', description: 'Time (X), value (Y), and series (Z) coordinate frame.' },
+    ],
+  },
+  {
+    id: 'psychology_model',
+    label: 'Cognitive & Psychology Model',
+    category: 'Cognition',
+    subtitle: 'Schematic layered mind architecture connecting attention, memory, emotion, and conscious layers',
+    parts: [
+      { id: 'conscious_shell', label: 'Conscious Awareness', description: 'Outer working-memory and deliberate executive reasoning shell.' },
+      { id: 'subconscious_core', label: 'Subconscious Core', description: 'Deep implicit pattern processing, habits, and autonomic heuristics.' },
+      { id: 'memory_nodes', label: 'Memory Clusters', description: 'Episodic and semantic retrieval nodes orbiting the central core.' },
+      { id: 'emotion_circuit', label: 'Affective Ring', description: 'Valence and arousal modulation loop coupling perception to action.' },
+      { id: 'attention_links', label: 'Attention Pathways', description: 'Bidirectional routing vectors weighting salient stimuli.' },
+    ],
+  },
 ];
 
 export function matchHologramPreset(query: string): HologramPresetId | null {
   const q = query.toLowerCase();
   if (/\b(skeleton|bones?|skull|ribcage|spine)\b/.test(q)) return 'human_skeleton';
-  if (/\b(brain|cerebrum|nervous system|nerves?|spinal cord|neurons?)\b/.test(q)) return 'nervous_system';
+  if (/\b(brain|cerebrum|cortex|hippocampus|amygdala|cerebellum|brainstem|lobes?)\b/.test(q)) return 'human_brain';
+  if (/\b(nervous system|nerves?|spinal cord|neurons?)\b/.test(q)) return 'nervous_system';
   if (/\b(anatomy|organs?|heart|lungs?|liver|stomach)\b/.test(q)) return 'human_anatomy';
   if (/\b(solar system|planets?|saturn|jupiter|orbit)\b/.test(q)) return 'solar_system';
   if (/\b(planet|earth|globe|core|mantle)\b/.test(q)) return 'planet';
   if (/\b(atom|atomic|nucleus|electron)\b/.test(q)) return 'atom';
   if (/\b(molecule|molecular|chemistry|chemical|benzene|dna)\b/.test(q)) return 'molecule';
   if (/\b(neural network|ai model|perceptron|deep learning)\b/.test(q)) return 'neural_network';
+  if (/\b(economic|economy|gdp|market|revenue|inflation|finance|financial|growth chart|bar chart|sales)\b/.test(q)) return 'economic_graph';
+  if (/\b(psychology|cognitive|mind|conscious|subconscious|emotion|mental model|memory model)\b/.test(q)) return 'psychology_model';
   if (/\b(math|graph|surface|wave|equation|plot|3d diagram|diagram)\b/.test(q)) return 'math_graph';
   if (/\b(gear|mechanical|engine|turbine|machine)\b/.test(q)) return 'mechanical';
   if (/\b(architecture|building|tower|structure)\b/.test(q)) return 'architecture';
   return null;
+}
+
+export interface HologramStyleOptions {
+  materialMode: SpatialMaterialMode;
+  crimsonIntensity: number;
+  brightness: number;
 }
 
 export interface BuiltHologram {
@@ -185,17 +238,23 @@ export interface BuiltHologram {
   update: (elapsedSec: number, dt: number, explodeFactor: number) => void;
   highlightPart: (partId: string | null) => void;
   setHiddenParts: (hiddenIds: string[]) => void;
+  applyStyle: (style: HologramStyleOptions) => void;
   dispose: () => void;
 }
 
 const COLORS = {
-  purple: 0x8b5cf6,
-  cyan: 0x22d3ee,
-  blue: 0x3b82f6,
+  crimson: 0xdc2626,
   red: 0xef4444,
-  violet: 0xc4b5fd,
-  white: 0xf4f4f8,
+  rose: 0xf87171,
+  ember: 0x991b1b,
+  white: 0xf8fafc,
+  silver: 0xcbd5e1,
   amber: 0xf59e0b,
+  // Accent aliases kept for distinct organ/axis differentiation under crimson theme
+  purple: 0xf43f5e,
+  cyan: 0xe2e8f0,
+  blue: 0xf87171,
+  violet: 0xfca5a5,
 };
 
 function makeHoloMat(color: number, opacity = 0.72, wireframe = false): THREE.MeshStandardMaterial {
@@ -241,7 +300,174 @@ export function buildHologramModel(preset: HologramPresetId): BuiltHologram {
   const explodeDirs = new Map<THREE.Object3D, THREE.Vector3>();
   const updaters: Array<(t: number, dt: number) => void> = [];
 
-  if (preset === 'atom') {
+  if (preset === 'human_brain') {
+    const createCorticalHemisphere = (side: -1 | 1): THREE.Mesh => {
+      const geo = new THREE.SphereGeometry(0.92, 42, 34);
+      const pos = geo.attributes.position as THREE.BufferAttribute;
+      for (let i = 0; i < pos.count; i++) {
+        let x = pos.getX(i);
+        let y = pos.getY(i);
+        let z = pos.getZ(i);
+
+        // Flatten medial wall where left/right hemispheres face each other
+        const isMedial = side * x < 0;
+        if (isMedial) {
+          x *= 0.24;
+        }
+        // Elongate anterior-posterior (Z) and slightly compress height (Y)
+        z *= 1.32;
+        y *= 0.88;
+        x *= 0.72;
+
+        // Taper frontal pole slightly & carve slight temporal lobe bulge on bottom-side
+        if (z < -0.55) {
+          const frontalT = Math.min(1, (-z - 0.55) / 0.7);
+          x *= 1 - frontalT * 0.2;
+          y *= 1 - frontalT * 0.14;
+        }
+        if (y < -0.15 && Math.abs(z) < 0.7 && !isMedial) {
+          x += side * 0.08 * Math.exp(-z * z * 2.4);
+          y -= 0.08 * Math.exp(-z * z * 3.0);
+        }
+
+        // Procedural gyri / sulci cortical folding ripples
+        const gyri =
+          Math.sin(x * 11.5 + z * 8.2) *
+          Math.cos(y * 10.5 - z * 7.1) *
+          0.048 +
+          Math.sin(y * 16.0 + x * 9.0) * 0.022;
+        const rLen = Math.hypot(x, y, z) || 1;
+        const foldScale = isMedial ? 0.3 : 1.0;
+        x += (x / rLen) * gyri * foldScale;
+        y += (y / rLen) * gyri * foldScale;
+        z += (z / rLen) * gyri * foldScale;
+
+        pos.setXYZ(i, x, y, z);
+      }
+      geo.computeVertexNormals();
+      const mesh = new THREE.Mesh(geo, makeHoloMat(COLORS.crimson, 0.72));
+      mesh.position.set(side * 0.14, 0.28, -0.05);
+      return mesh;
+    };
+
+    const leftHemi = createCorticalHemisphere(-1);
+    const leftWire = new THREE.Mesh(
+      leftHemi.geometry,
+      makeHoloMat(COLORS.rose, 0.24, true),
+    );
+    const leftGroup = new THREE.Group();
+    leftGroup.add(leftHemi, leftWire);
+    leftWire.position.copy(leftHemi.position);
+    group.add(leftGroup);
+    registerPart('left_hemisphere', leftGroup, new THREE.Vector3(-1.05, 0.12, 0), partMap, basePositions, explodeDirs);
+
+    const rightHemi = createCorticalHemisphere(1);
+    const rightWire = new THREE.Mesh(
+      rightHemi.geometry,
+      makeHoloMat(COLORS.white, 0.18, true),
+    );
+    const rightGroup = new THREE.Group();
+    rightGroup.add(rightHemi, rightWire);
+    rightWire.position.copy(rightHemi.position);
+    group.add(rightGroup);
+    registerPart('right_hemisphere', rightGroup, new THREE.Vector3(1.05, 0.12, 0), partMap, basePositions, explodeDirs);
+
+    // Corpus callosum arch linking hemispheres
+    const callosumGeo = new THREE.TorusGeometry(0.36, 0.095, 14, 34, Math.PI * 1.15);
+    const callosum = new THREE.Mesh(callosumGeo, makeHoloMat(COLORS.white, 0.88));
+    callosum.rotation.y = Math.PI / 2;
+    callosum.rotation.z = -0.18;
+    callosum.scale.set(1.3, 0.72, 1.85);
+    callosum.position.set(0, 0.22, -0.04);
+    group.add(callosum);
+    registerPart('corpus_callosum', callosum, new THREE.Vector3(0, 0.72, 0), partMap, basePositions, explodeDirs);
+
+    // Internal Thalamus + Limbic Core (hippocampus curves + amygdala nuclei)
+    const limbicGroup = new THREE.Group();
+    const thalamusGeo = new THREE.SphereGeometry(0.21, 20, 16);
+    [-1, 1].forEach((side) => {
+      const thal = new THREE.Mesh(thalamusGeo, makeHoloMat(COLORS.red, 0.94));
+      thal.scale.set(0.75, 0.82, 1.3);
+      thal.position.set(side * 0.14, 0.05, -0.04);
+      limbicGroup.add(thal);
+
+      const hippoCurve = new THREE.CatmullRomCurve3([
+        new THREE.Vector3(side * 0.22, 0.08, 0.28),
+        new THREE.Vector3(side * 0.34, -0.08, 0.1),
+        new THREE.Vector3(side * 0.26, -0.18, -0.22),
+      ]);
+      const hippo = new THREE.Mesh(
+        new THREE.TubeGeometry(hippoCurve, 18, 0.042, 10, false),
+        makeHoloMat(COLORS.amber, 0.9),
+      );
+      limbicGroup.add(hippo);
+
+      const amygdala = new THREE.Mesh(
+        new THREE.SphereGeometry(0.068, 12, 12),
+        makeHoloMat(COLORS.white, 0.95),
+      );
+      amygdala.position.set(side * 0.24, -0.19, -0.26);
+      limbicGroup.add(amygdala);
+    });
+    group.add(limbicGroup);
+    registerPart('limbic_core', limbicGroup, new THREE.Vector3(0, 0.02, -0.55), partMap, basePositions, explodeDirs);
+
+    // Cerebellum with fine folia ridges
+    const cerebellumGroup = new THREE.Group();
+    [-1, 1].forEach((side) => {
+      const lobeGeo = new THREE.SphereGeometry(0.38, 26, 20);
+      const lp = lobeGeo.attributes.position as THREE.BufferAttribute;
+      for (let i = 0; i < lp.count; i++) {
+        const x = lp.getX(i);
+        const y = lp.getY(i);
+        const z = lp.getZ(i);
+        const folia = Math.sin(y * 34) * 0.018;
+        lp.setXYZ(i, x * (1 + folia), y * 0.72, z * (0.9 + folia));
+      }
+      lobeGeo.computeVertexNormals();
+      const lobe = new THREE.Mesh(lobeGeo, makeHoloMat(COLORS.rose, 0.8));
+      lobe.position.set(side * 0.26, -0.52, 0.62);
+      cerebellumGroup.add(lobe);
+    });
+    group.add(cerebellumGroup);
+    registerPart('cerebellum', cerebellumGroup, new THREE.Vector3(0, -0.35, 0.92), partMap, basePositions, explodeDirs);
+
+    // Brainstem (midbrain + pons + medulla)
+    const stemGroup = new THREE.Group();
+    const pons = new THREE.Mesh(new THREE.SphereGeometry(0.24, 18, 14), makeHoloMat(COLORS.silver, 0.84));
+    pons.scale.set(0.95, 0.85, 0.92);
+    pons.position.set(0, -0.45, 0.06);
+    const medulla = new THREE.Mesh(new THREE.CylinderGeometry(0.145, 0.11, 0.72, 16), makeHoloMat(COLORS.silver, 0.82));
+    medulla.rotation.x = 0.24;
+    medulla.position.set(0, -0.84, 0.18);
+    stemGroup.add(pons, medulla);
+    group.add(stemGroup);
+    registerPart('brainstem', stemGroup, new THREE.Vector3(0, -0.85, 0.15), partMap, basePositions, explodeDirs);
+
+    // Subtle synaptic pulse nodes orbiting the cortex
+    const pulseCount = 26;
+    const pulseGeo = new THREE.BufferGeometry();
+    const pulseArr = new Float32Array(pulseCount * 3);
+    for (let i = 0; i < pulseCount; i++) {
+      const a = (i / pulseCount) * Math.PI * 2;
+      const e = ((i * 7) % 11) / 11 - 0.5;
+      pulseArr[i * 3] = Math.cos(a) * 0.92 * Math.cos(e);
+      pulseArr[i * 3 + 1] = 0.28 + Math.sin(e) * 0.76;
+      pulseArr[i * 3 + 2] = Math.sin(a) * 1.18 * Math.cos(e);
+    }
+    pulseGeo.setAttribute('position', new THREE.BufferAttribute(pulseArr, 3));
+    const pulsePoints = new THREE.Points(
+      pulseGeo,
+      new THREE.PointsMaterial({ color: COLORS.white, size: 0.055, transparent: true, opacity: 0.82 }),
+    );
+    group.add(pulsePoints);
+
+    updaters.push((t) => {
+      const beat = 0.96 + Math.sin(t * 2.1) * 0.03;
+      limbicGroup.scale.setScalar(beat);
+      pulsePoints.rotation.y = Math.sin(t * 0.35) * 0.08;
+    });
+  } else if (preset === 'atom') {
     const nucleus = new THREE.Group();
     const protonMat = makeHoloMat(COLORS.red, 0.92);
     const neutronMat = makeHoloMat(COLORS.purple, 0.9);
@@ -666,20 +892,217 @@ export function buildHologramModel(preset: HologramPresetId): BuiltHologram {
     exo.rotation.y = Math.PI / 4;
     group.add(exo);
     registerPart('exoskeleton', exo, new THREE.Vector3(-0.7, 0, 0), partMap, basePositions, explodeDirs);
+  } else if (preset === 'economic_graph') {
+    const primaryVals = [0.65, 0.82, 0.74, 1.05, 1.28, 1.44, 1.85, 2.15];
+    const compareVals = [0.55, 0.62, 0.72, 0.85, 0.94, 1.08, 1.25, 1.42];
+    const revGroup = new THREE.Group();
+    const cmpGroup = new THREE.Group();
+    const curvePts: THREE.Vector3[] = [];
+
+    primaryVals.forEach((v, i) => {
+      const x = (i - (primaryVals.length - 1) / 2) * 0.44;
+      const bar = new THREE.Mesh(
+        new THREE.BoxGeometry(0.24, v, 0.24),
+        makeHoloMat(COLORS.crimson, 0.86),
+      );
+      bar.position.set(x, -1.0 + v / 2, 0.24);
+      revGroup.add(bar);
+      curvePts.push(new THREE.Vector3(x, -1.0 + v + 0.14, 0.24));
+    });
+    compareVals.forEach((v, i) => {
+      const x = (i - (compareVals.length - 1) / 2) * 0.44;
+      const bar = new THREE.Mesh(
+        new THREE.BoxGeometry(0.24, v, 0.24),
+        makeHoloMat(COLORS.silver, 0.56),
+      );
+      bar.position.set(x, -1.0 + v / 2, -0.26);
+      cmpGroup.add(bar);
+    });
+    group.add(revGroup, cmpGroup);
+    registerPart('revenue_bars', revGroup, new THREE.Vector3(0, 0.1, 0.65), partMap, basePositions, explodeDirs);
+    registerPart('growth_bars', cmpGroup, new THREE.Vector3(0, 0.1, -0.65), partMap, basePositions, explodeDirs);
+
+    const trendCurve = new THREE.CatmullRomCurve3(curvePts);
+    const trendMesh = new THREE.Mesh(
+      new THREE.TubeGeometry(trendCurve, 44, 0.036, 10, false),
+      makeHoloMat(COLORS.white, 0.95),
+    );
+    group.add(trendMesh);
+    registerPart('trend_curve', trendMesh, new THREE.Vector3(0, 0.72, 0.2), partMap, basePositions, explodeDirs);
+
+    const axes = new THREE.Group();
+    const baseGrid = new THREE.GridHelper(4.2, 10, COLORS.crimson, COLORS.ember);
+    baseGrid.position.y = -1.0;
+    axes.add(baseGrid);
+    const yAxis = new THREE.Line(
+      new THREE.BufferGeometry().setFromPoints([
+        new THREE.Vector3(-2.0, -1.0, -0.7),
+        new THREE.Vector3(-2.0, 1.6, -0.7),
+      ]),
+      makeWireMat(COLORS.white, 0.8),
+    );
+    axes.add(yAxis);
+    group.add(axes);
+    registerPart('axes', axes, new THREE.Vector3(0, -0.5, 0), partMap, basePositions, explodeDirs);
+    updaters.push((t) => {
+      revGroup.children.forEach((child, idx) => {
+        child.scale.y = 0.94 + Math.sin(t * 2.2 + idx * 0.6) * 0.06;
+      });
+    });
+  } else if (preset === 'psychology_model') {
+    const conscious = new THREE.Mesh(
+      new THREE.IcosahedronGeometry(1.42, 2),
+      makeHoloMat(COLORS.white, 0.22, true),
+    );
+    group.add(conscious);
+    registerPart('conscious_shell', conscious, new THREE.Vector3(0, 0.85, 0), partMap, basePositions, explodeDirs);
+
+    const subCore = new THREE.Group();
+    const innerSphere = new THREE.Mesh(
+      new THREE.SphereGeometry(0.46, 24, 20),
+      makeHoloMat(COLORS.crimson, 0.92),
+    );
+    const innerShell = new THREE.Mesh(
+      new THREE.OctahedronGeometry(0.68, 0),
+      makeHoloMat(COLORS.rose, 0.48, true),
+    );
+    subCore.add(innerSphere, innerShell);
+    group.add(subCore);
+    registerPart('subconscious_core', subCore, new THREE.Vector3(0, -0.72, 0), partMap, basePositions, explodeDirs);
+
+    const emotionRing = new THREE.Group();
+    const ring1 = new THREE.Mesh(new THREE.TorusGeometry(1.05, 0.025, 12, 64), makeHoloMat(COLORS.red, 0.88));
+    ring1.rotation.x = Math.PI / 2.2;
+    const ring2 = new THREE.Mesh(new THREE.TorusGeometry(0.95, 0.018, 12, 64), makeHoloMat(COLORS.amber, 0.72));
+    ring2.rotation.y = Math.PI / 3;
+    ring2.rotation.x = 0.4;
+    emotionRing.add(ring1, ring2);
+    group.add(emotionRing);
+    registerPart('emotion_circuit', emotionRing, new THREE.Vector3(0.7, 0.15, 0.3), partMap, basePositions, explodeDirs);
+
+    const memGroup = new THREE.Group();
+    const linkVerts: number[] = [];
+    for (let i = 0; i < 8; i++) {
+      const a = (i / 8) * Math.PI * 2;
+      const y = ((i % 3) - 1) * 0.42;
+      const p = new THREE.Vector3(Math.cos(a) * 1.18, y, Math.sin(a) * 1.18);
+      const node = new THREE.Mesh(new THREE.SphereGeometry(0.1, 14, 14), makeHoloMat(COLORS.silver, 0.9));
+      node.position.copy(p);
+      memGroup.add(node);
+      linkVerts.push(0, 0, 0, p.x, p.y, p.z);
+    }
+    group.add(memGroup);
+    registerPart('memory_nodes', memGroup, new THREE.Vector3(-0.7, 0.15, -0.3), partMap, basePositions, explodeDirs);
+
+    const linkGeo = new THREE.BufferGeometry();
+    linkGeo.setAttribute('position', new THREE.Float32BufferAttribute(linkVerts, 3));
+    const links = new THREE.LineSegments(linkGeo, makeWireMat(COLORS.rose, 0.52));
+    group.add(links);
+    registerPart('attention_links', links, new THREE.Vector3(0, 0, 0.65), partMap, basePositions, explodeDirs);
+
+    updaters.push((t) => {
+      conscious.rotation.y = t * 0.14;
+      innerShell.rotation.y = -t * 0.4;
+      innerShell.rotation.x = t * 0.25;
+      emotionRing.rotation.z = t * 0.22;
+      memGroup.rotation.y = -t * 0.18;
+      links.rotation.y = -t * 0.18;
+    });
   }
 
-  // Save original emissive colors for clean highlighting
-  const originalEmissive = new Map<THREE.Material, { color: number; intensity: number }>();
+  // Save original material attributes for clean highlighting & live style changes
+  interface OrigMatState {
+    color: number;
+    emissive: number;
+    emissiveIntensity: number;
+    opacity: number;
+    wireframe: boolean;
+    metalness: number;
+    roughness: number;
+  }
+  const origMatMap = new Map<THREE.MeshStandardMaterial, OrigMatState>();
   group.traverse((obj) => {
     if (obj instanceof THREE.Mesh && obj.material instanceof THREE.MeshStandardMaterial) {
-      if (!originalEmissive.has(obj.material)) {
-        originalEmissive.set(obj.material, {
-          color: obj.material.emissive.getHex(),
-          intensity: obj.material.emissiveIntensity,
+      if (!origMatMap.has(obj.material)) {
+        origMatMap.set(obj.material, {
+          color: obj.material.color.getHex(),
+          emissive: obj.material.emissive.getHex(),
+          emissiveIntensity: obj.material.emissiveIntensity,
+          opacity: obj.material.opacity,
+          wireframe: obj.material.wireframe,
+          metalness: obj.material.metalness,
+          roughness: obj.material.roughness,
         });
       }
     }
   });
+
+  let activeHighlight: string | null = null;
+  let activeStyle: HologramStyleOptions = {
+    materialMode: 'hologram',
+    crimsonIntensity: 1.0,
+    brightness: 1.0,
+  };
+
+  const refreshMaterials = (): void => {
+    const mode = activeStyle.materialMode;
+    const crimsonGain = Math.max(0.2, activeStyle.crimsonIntensity);
+    const brightGain = Math.max(0.3, activeStyle.brightness);
+
+    for (const [id, obj] of partMap.entries()) {
+      const selected = activeHighlight !== null && id === activeHighlight;
+      obj.traverse((child) => {
+        if (!(child instanceof THREE.Mesh) || !(child.material instanceof THREE.MeshStandardMaterial)) return;
+        const orig = origMatMap.get(child.material);
+        if (!orig) return;
+
+        const mat = child.material;
+        if (mode === 'wireframe') {
+          mat.wireframe = true;
+          mat.transparent = true;
+          mat.opacity = selected ? 1 : Math.max(0.45, orig.opacity * 0.9);
+          mat.emissive.setHex(selected ? COLORS.white : orig.emissive);
+          mat.emissiveIntensity = (selected ? 1.0 : 0.65 * crimsonGain) * brightGain;
+          mat.metalness = 0.2;
+          mat.roughness = 0.4;
+          mat.depthWrite = true;
+        } else if (mode === 'pbr') {
+          mat.wireframe = orig.wireframe;
+          mat.transparent = orig.opacity < 0.35;
+          mat.opacity = orig.opacity < 0.35 ? orig.opacity : 0.98;
+          mat.color.setHex(orig.color);
+          mat.emissive.setHex(selected ? COLORS.white : orig.emissive);
+          mat.emissiveIntensity = (selected ? 0.55 : 0.14 * crimsonGain) * brightGain;
+          mat.metalness = 0.72;
+          mat.roughness = 0.24;
+          mat.depthWrite = true;
+        } else if (mode === 'xray') {
+          mat.wireframe = false;
+          mat.transparent = true;
+          mat.opacity = selected ? 0.85 : Math.min(0.28, orig.opacity * 0.34);
+          mat.color.setHex(selected ? COLORS.white : COLORS.rose);
+          mat.emissive.setHex(selected ? COLORS.white : COLORS.crimson);
+          mat.emissiveIntensity = (selected ? 0.95 : 0.52 * crimsonGain) * brightGain;
+          mat.metalness = 0.1;
+          mat.roughness = 0.2;
+          mat.depthWrite = false;
+        } else {
+          // hologram default
+          mat.wireframe = orig.wireframe;
+          mat.transparent = orig.opacity < 1;
+          mat.opacity = orig.opacity;
+          mat.color.setHex(orig.color);
+          mat.emissive.setHex(selected ? COLORS.white : orig.emissive);
+          const dimFactor = activeHighlight && !selected ? 0.42 : 1.0;
+          mat.emissiveIntensity = (selected ? 0.9 : orig.emissiveIntensity * dimFactor * crimsonGain) * brightGain;
+          mat.metalness = orig.metalness;
+          mat.roughness = orig.roughness;
+          mat.depthWrite = orig.opacity > 0.3;
+        }
+        mat.needsUpdate = false;
+      });
+    }
+  };
 
   const scratchTarget = new THREE.Vector3();
 
@@ -698,22 +1121,8 @@ export function buildHologramModel(preset: HologramPresetId): BuiltHologram {
       }
     },
     highlightPart(partId: string | null) {
-      for (const [id, obj] of partMap.entries()) {
-        const selected = partId !== null && id === partId;
-        obj.traverse((child) => {
-          if (child instanceof THREE.Mesh && child.material instanceof THREE.MeshStandardMaterial) {
-            const orig = originalEmissive.get(child.material);
-            if (!orig) return;
-            if (selected) {
-              child.material.emissive.setHex(COLORS.white);
-              child.material.emissiveIntensity = 0.85;
-            } else {
-              child.material.emissive.setHex(orig.color);
-              child.material.emissiveIntensity = partId ? orig.intensity * 0.45 : orig.intensity;
-            }
-          }
-        });
-      }
+      activeHighlight = partId;
+      refreshMaterials();
     },
     setHiddenParts(hiddenIds: string[]) {
       const hiddenSet = new Set(hiddenIds);
@@ -721,11 +1130,20 @@ export function buildHologramModel(preset: HologramPresetId): BuiltHologram {
         obj.visible = !hiddenSet.has(id);
       }
     },
+    applyStyle(style: HologramStyleOptions) {
+      activeStyle = style;
+      refreshMaterials();
+    },
     dispose() {
       const disposedGeo = new Set<THREE.BufferGeometry>();
       const disposedMat = new Set<THREE.Material>();
       group.traverse((obj) => {
-        if (obj instanceof THREE.Mesh || obj instanceof THREE.Line || obj instanceof THREE.LineSegments) {
+        if (
+          obj instanceof THREE.Mesh ||
+          obj instanceof THREE.Line ||
+          obj instanceof THREE.LineSegments ||
+          obj instanceof THREE.Points
+        ) {
           if (obj.geometry && !disposedGeo.has(obj.geometry)) {
             disposedGeo.add(obj.geometry);
             obj.geometry.dispose();

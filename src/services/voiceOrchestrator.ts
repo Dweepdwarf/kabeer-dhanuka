@@ -83,147 +83,335 @@ function getSpeechRecognitionCtor(): SpeechRecognitionCtor | null {
   return w.SpeechRecognition ?? w.webkitSpeechRecognition ?? null;
 }
 
+const FATAL_SPEECH_ERRORS = new Set([
+  'not-allowed',
+  'service-not-allowed',
+  'audio-capture',
+  'network',
+  'language-not-supported',
+]);
+
+function mapSpeechError(code: string): { message: string; code: string; fatal: boolean; canFallbackStt: boolean } {
+  switch (code) {
+    case 'not-allowed':
+      return {
+        code: 'MIC_PERMISSION_DENIED',
+        message: 'Browser speech recognition was blocked. Allow microphone permission in site settings.',
+        fatal: true,
+        canFallbackStt: true,
+      };
+    case 'service-not-allowed':
+      return {
+        code: 'STT_SERVICE_BLOCKED',
+        message: 'Browser speech recognition service is disabled or blocked in this environment.',
+        fatal: true,
+        canFallbackStt: true,
+      };
+    case 'audio-capture':
+      return {
+        code: 'MIC_NOT_FOUND',
+        message: 'No working microphone input could be captured. Check your selected microphone.',
+        fatal: true,
+        canFallbackStt: false,
+      };
+    case 'network':
+      return {
+        code: 'STT_NETWORK',
+        message: 'Browser speech recognition could not reach its cloud service.',
+        fatal: true,
+        canFallbackStt: true,
+      };
+    case 'language-not-supported':
+      return {
+        code: 'STT_LANG_UNSUPPORTED',
+        message: 'Selected recognition language is not supported by this browser.',
+        fatal: true,
+        canFallbackStt: true,
+      };
+    default:
+      return {
+        code: 'STT_ERROR',
+        message: code || 'Speech recognition encountered an error.',
+        fatal: false,
+        canFallbackStt: false,
+      };
+  }
+}
+
 export class BrowserSpeechRecognitionService implements ISpeechRecognitionService {
   private recognition: SpeechRecognitionInstanceLike | null = null;
+  private restartTimer: number | null = null;
   private mode: 'none' | 'wake' | 'command' = 'none';
   private active = false;
+  private generation = 0;
 
   isSupported(): boolean {
     return Boolean(getSpeechRecognitionCtor());
   }
 
+  private clearRestartTimer(): void {
+    if (this.restartTimer !== null) {
+      window.clearTimeout(this.restartTimer);
+      this.restartTimer = null;
+    }
+  }
+
   startWakeWordListener(
     keyword: string,
     onDetected: (trailingCommand: string) => void,
-    options?: { lang?: string; onInterim?: (text: string) => void; onError?: (err: string) => void },
+    options?: {
+      lang?: string;
+      onInterim?: (text: string) => void;
+      onError?: (err: string, code?: string) => void;
+    },
   ): void {
     this.stop();
     const Ctor = getSpeechRecognitionCtor();
     if (!Ctor) {
-      options?.onError?.('Speech recognition is not supported in this browser.');
+      options?.onError?.('Speech recognition is not supported in this browser.', 'STT_UNSUPPORTED');
       return;
     }
 
-    const rec = new Ctor();
-    rec.continuous = true;
-    rec.interimResults = true;
-    rec.maxAlternatives = 1;
-    rec.lang = options?.lang || 'en-IN';
-    this.recognition = rec;
+    const myGen = ++this.generation;
     this.mode = 'wake';
     this.active = true;
+    let triedFallbackLang = false;
+    let activeLang = options?.lang || 'en-IN';
+    let lastErrorFatal = false;
+    let wakeConsecutiveErrors = 0;
 
-    rec.onresult = (event) => {
-      let latest = '';
-      for (let i = event.resultIndex; i < event.results.length; i++) {
-        const res = event.results[i];
-        latest += res[0]?.transcript ?? '';
-      }
-      const trimmed = latest.trim();
-      if (!trimmed) return;
-      options?.onInterim?.(trimmed);
-      const match = detectWakeWord(trimmed, keyword);
-      if (match.detected) {
+    const spawn = () => {
+      if (!this.active || this.mode !== 'wake' || myGen !== this.generation) return;
+
+      const rec = new Ctor();
+      rec.continuous = true;
+      rec.interimResults = true;
+      rec.maxAlternatives = 1;
+      rec.lang = activeLang;
+      this.recognition = rec;
+
+      rec.onresult = (event) => {
+        if (!this.active || myGen !== this.generation) return;
+        wakeConsecutiveErrors = 0;
+        const chunks: string[] = [];
+        const startIdx = Math.max(0, event.resultIndex - 1);
+        for (let i = startIdx; i < event.results.length; i++) {
+          const text = (event.results[i]?.[0]?.transcript ?? '').trim();
+          if (text) chunks.push(text);
+        }
+        const trimmed = chunks.join(' ').trim();
+        if (!trimmed) return;
+        options?.onInterim?.(trimmed);
+        const match = detectWakeWord(trimmed, keyword);
+        if (match.detected) {
+          this.active = false;
+          this.mode = 'none';
+          this.clearRestartTimer();
+          this.recognition = null;
+          rec.onresult = null;
+          rec.onerror = null;
+          rec.onend = null;
+          try {
+            rec.stop();
+          } catch {
+            // Ignore
+          }
+          onDetected(match.trailingCommand);
+        }
+      };
+
+      rec.onerror = (ev) => {
+        if (!this.active || myGen !== this.generation) return;
+        const rawErr = ev.error ?? 'Speech recognition error';
+        if (rawErr === 'no-speech' || rawErr === 'aborted') return;
+
+        if (rawErr === 'language-not-supported' && !triedFallbackLang) {
+          triedFallbackLang = true;
+          activeLang = (typeof navigator !== 'undefined' && navigator.language) || 'en-US';
+          return;
+        }
+
+        const mapped = mapSpeechError(rawErr);
+        if (FATAL_SPEECH_ERRORS.has(rawErr)) {
+          lastErrorFatal = true;
+          this.active = false;
+          this.mode = 'none';
+          this.clearRestartTimer();
+          options?.onError?.(mapped.message, mapped.code);
+          return;
+        }
+
+        wakeConsecutiveErrors += 1;
+        if (wakeConsecutiveErrors >= 3) {
+          lastErrorFatal = true;
+          this.active = false;
+          this.mode = 'none';
+          this.clearRestartTimer();
+          options?.onError?.(mapped.message, mapped.code);
+        }
+      };
+
+      rec.onend = () => {
+        if (this.recognition === rec) {
+          this.recognition = null;
+        }
+        if (lastErrorFatal || !this.active || this.mode !== 'wake' || myGen !== this.generation) {
+          return;
+        }
+        // Always spawn a FRESH recognizer instance after a brief settle delay
+        // (avoids Chromium's silent InvalidStateError when restarting the same instance inside onend).
+        this.clearRestartTimer();
+        this.restartTimer = window.setTimeout(() => {
+          this.restartTimer = null;
+          spawn();
+        }, 280);
+      };
+
+      try {
+        rec.start();
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Unable to start wake-word listener.';
         this.active = false;
         this.mode = 'none';
-        try {
-          rec.stop();
-        } catch {
-          // Ignore
-        }
-        onDetected(match.trailingCommand);
+        options?.onError?.(msg, 'STT_START_FAILED');
       }
     };
 
-    rec.onerror = (ev) => {
-      if (ev.error === 'no-speech' || ev.error === 'aborted') return;
-      options?.onError?.(ev.error ?? 'Speech recognition error');
-    };
-
-    rec.onend = () => {
-      if (this.active && this.mode === 'wake') {
-        // Keep wake listener alive cleanly while user has Wake Word mode active
-        try {
-          rec.start();
-        } catch {
-          // Ignore restart race
-        }
-      }
-    };
-
-    try {
-      rec.start();
-    } catch (err) {
-      options?.onError?.(err instanceof Error ? err.message : 'Unable to start wake-word listener.');
-    }
+    // Short settle delay prevents collisions right after a previous recognizer aborted
+    this.restartTimer = window.setTimeout(() => {
+      this.restartTimer = null;
+      spawn();
+    }, 180);
   }
 
   startCommandCapture(callbacks: SpeechRecognitionCallbacks, options?: { lang?: string }): void {
     this.stop();
     const Ctor = getSpeechRecognitionCtor();
     if (!Ctor) {
-      callbacks.onError?.('Speech recognition is not supported in this browser.');
+      callbacks.onError?.('Speech recognition is not supported in this browser.', 'STT_UNSUPPORTED');
       return;
     }
 
-    const rec = new Ctor();
-    rec.continuous = false;
-    rec.interimResults = true;
-    rec.maxAlternatives = 1;
-    rec.lang = options?.lang || 'en-IN';
-    this.recognition = rec;
+    const myGen = ++this.generation;
+    let activeLang = options?.lang || 'en-IN';
+    let triedFallbackLang = false;
+    let finalBuffer = '';
+    let deliveredFinal = false;
+    let hadFatalError = false;
+
     this.mode = 'command';
     this.active = true;
 
-    let finalBuffer = '';
-    let deliveredFinal = false;
+    const launch = () => {
+      if (!this.active || this.mode !== 'command' || myGen !== this.generation) return;
 
-    rec.onresult = (event) => {
-      let interim = '';
-      for (let i = event.resultIndex; i < event.results.length; i++) {
-        const res = event.results[i];
-        const text = res[0]?.transcript ?? '';
-        if (res.isFinal) {
-          finalBuffer += `${text} `;
-        } else {
-          interim += text;
+      const rec = new Ctor();
+      rec.continuous = false;
+      rec.interimResults = true;
+      rec.maxAlternatives = 1;
+      rec.lang = activeLang;
+      this.recognition = rec;
+
+      rec.onresult = (event) => {
+        if (!this.active || myGen !== this.generation) return;
+        let interim = '';
+        for (let i = event.resultIndex; i < event.results.length; i++) {
+          const res = event.results[i];
+          const text = res[0]?.transcript ?? '';
+          if (res.isFinal) {
+            finalBuffer += `${text} `;
+          } else {
+            interim += text;
+          }
         }
-      }
-      const cleanInterim = (finalBuffer + interim).trim();
-      if (cleanInterim) {
-        callbacks.onInterim?.(cleanInterim);
-      }
-      if (finalBuffer.trim() && !deliveredFinal) {
-        deliveredFinal = true;
-        callbacks.onFinal(finalBuffer.trim());
+        const cleanInterim = (finalBuffer + interim).trim();
+        if (cleanInterim) {
+          callbacks.onInterim?.(cleanInterim);
+        }
+        if (finalBuffer.trim() && !deliveredFinal) {
+          deliveredFinal = true;
+          this.active = false;
+          this.mode = 'none';
+          this.recognition = null;
+          rec.onresult = null;
+          rec.onerror = null;
+          rec.onend = null;
+          try {
+            rec.stop();
+          } catch {
+            // Ignore
+          }
+          callbacks.onFinal(finalBuffer.trim());
+        }
+      };
+
+      rec.onerror = (ev) => {
+        if (!this.active || myGen !== this.generation) return;
+        const rawErr = ev.error ?? 'Speech recognition error';
+        if (rawErr === 'no-speech' || rawErr === 'aborted') return;
+
+        if (rawErr === 'language-not-supported' && !triedFallbackLang) {
+          triedFallbackLang = true;
+          activeLang = (typeof navigator !== 'undefined' && navigator.language) || 'en-US';
+          this.clearRestartTimer();
+          this.restartTimer = window.setTimeout(() => {
+            this.restartTimer = null;
+            launch();
+          }, 220);
+          return;
+        }
+
+        const mapped = mapSpeechError(rawErr);
+        if (FATAL_SPEECH_ERRORS.has(rawErr)) {
+          hadFatalError = true;
+          this.active = false;
+          this.mode = 'none';
+          callbacks.onError?.(mapped.message, mapped.code);
+          return;
+        }
+        callbacks.onError?.(mapped.message, mapped.code);
+      };
+
+      rec.onend = () => {
+        if (this.recognition === rec) {
+          this.recognition = null;
+        }
+        if (myGen !== this.generation) return;
+        this.active = false;
+        this.mode = 'none';
+        if (hadFatalError) return;
+        if (!deliveredFinal && finalBuffer.trim()) {
+          deliveredFinal = true;
+          callbacks.onFinal(finalBuffer.trim());
+          return;
+        }
+        callbacks.onEnd?.();
+      };
+
+      try {
+        rec.start();
+      } catch (err) {
+        this.active = false;
+        this.mode = 'none';
+        callbacks.onError?.(
+          err instanceof Error ? err.message : 'Unable to start speech capture.',
+          'STT_START_FAILED',
+        );
       }
     };
 
-    rec.onerror = (ev) => {
-      if (ev.error === 'no-speech' || ev.error === 'aborted') return;
-      callbacks.onError?.(ev.error ?? 'Speech recognition error');
-    };
-
-    rec.onend = () => {
-      this.active = false;
-      this.mode = 'none';
-      if (!deliveredFinal && finalBuffer.trim()) {
-        deliveredFinal = true;
-        callbacks.onFinal(finalBuffer.trim());
-      }
-      callbacks.onEnd?.();
-    };
-
-    try {
-      rec.start();
-    } catch (err) {
-      callbacks.onError?.(err instanceof Error ? err.message : 'Unable to start speech capture.');
-    }
+    // Short settle delay prevents Chromium collision with an aborting previous recognizer
+    this.restartTimer = window.setTimeout(() => {
+      this.restartTimer = null;
+      launch();
+    }, 180);
   }
 
   stop(): void {
+    this.generation++;
     this.active = false;
     this.mode = 'none';
+    this.clearRestartTimer();
     if (this.recognition) {
       const rec = this.recognition;
       this.recognition = null;
@@ -392,9 +580,12 @@ export interface VoiceOrchestratorCallbacks {
 
 export interface VoiceStatusResponse {
   ok: boolean;
+  nvidiaConfigured?: boolean;
+  nvidiaSource?: 'vault' | 'env' | 'none';
   openRouterConfigured?: boolean;
   openRouterSource?: 'vault' | 'env' | 'none';
   elevenLabsConfigured?: boolean;
+  elevenLabsSttAvailable?: boolean;
   elevenLabsSource?: 'vault' | 'env' | 'none';
   elevenLabsVoiceId?: string;
   elevenLabsFastModel?: string;
@@ -419,9 +610,9 @@ export interface VoiceStatusResponse {
     wakeEngine: string | null;
   };
   chatConfigured?: boolean;
-  chatProvider?: 'openrouter' | null;
+  chatProvider?: 'nvidia' | 'openrouter' | null;
   chatModel: string;
-  fallbackModel?: string;
+  fallbackModel?: string | null;
   languages: { supported: string[]; planned: string[] };
   notes: string;
 }
@@ -911,6 +1102,14 @@ export class HybridTtsStreamPlayer {
     return this.ctx;
   }
 
+  /** Resumes the Web Audio output context during a user gesture so autoplay never silences replies. */
+  unlockAudio(): void {
+    const ctx = this.ensureContext();
+    if (ctx && ctx.state === 'suspended') {
+      void ctx.resume().catch(() => {});
+    }
+  }
+
   private stopMeter(onAmplitude?: (level: number) => void): void {
     if (this.rafId !== null) {
       cancelAnimationFrame(this.rafId);
@@ -1110,13 +1309,26 @@ export class HybridTtsStreamPlayer {
           return { ok: false, error: 'Cancelled.' };
         }
 
-        if (lastSource) {
+        if (lastSource && this.activeSources.has(lastSource)) {
+          const remainingMs = Math.max(250, Math.round((nextStartTime - ctx.currentTime) * 1000) + 600);
           await new Promise<void>((resolve) => {
             const finalNode = lastSource!;
+            let done = false;
+            const settle = () => {
+              if (done) return;
+              done = true;
+              window.clearTimeout(safetyTimer);
+              resolve();
+            };
+            const safetyTimer = window.setTimeout(settle, Math.min(remainingMs, 15_000));
+            if (!this.activeSources.has(finalNode)) {
+              settle();
+              return;
+            }
             const prevEnd = finalNode.onended;
             finalNode.onended = (ev) => {
               if (typeof prevEnd === 'function') prevEnd.call(finalNode, ev);
-              resolve();
+              settle();
             };
           });
         }
@@ -1211,6 +1423,19 @@ export class VoiceOrchestrator {
   private localEngineConnected = false;
   private nativeTtsReady = false;
   private elevenLabsReady = false;
+  private elevenLabsSttAvailable = false;
+  private sttMode: 'browser' | 'recorder-fallback' = 'browser';
+  private mediaRecorder: MediaRecorder | null = null;
+  private recordedChunks: Blob[] = [];
+  private recorderVadTimer: number | null = null;
+  private recorderMaxTimer: number | null = null;
+  private recorderSpeechDetected = false;
+  private recorderLastSpeechMs = 0;
+  private recorderStartedMs = 0;
+  private recorderLatestRms = 0;
+  private recorderActive = false;
+  private browserSttFatalReason: string | null = null;
+  private suppressInitialError = false;
   private vad = new VadDetector();
   private config: VoiceOrchestratorConfig | null = null;
   private callbacks: VoiceOrchestratorCallbacks | null = null;
@@ -1351,23 +1576,29 @@ export class VoiceOrchestrator {
     await this.startInternal(config, callbacks, enterWakeStandby);
   }
 
-  /** Starts the microphone specifically in low-overhead wake-word standby ("Jarvis"). */
+  /** Starts the microphone specifically in low-overhead wake-word standby ("Vision"). */
   async startWakeStandby(
     config: VoiceOrchestratorConfig,
     callbacks: VoiceOrchestratorCallbacks,
+    options?: { suppressInitialError?: boolean },
   ): Promise<void> {
     if (!config.masterMicEnabled) {
       this.callbacks = callbacks;
-      callbacks.onError(
-        'Master microphone privacy switch is OFF. Turn it ON before enabling wake-word standby.',
-        'MASTER_MIC_DISABLED',
-      );
+      if (!options?.suppressInitialError) {
+        callbacks.onError(
+          'Master microphone privacy switch is OFF. Turn it ON before enabling wake-word standby.',
+          'MASTER_MIC_DISABLED',
+        );
+      }
       return;
     }
     if (!config.wakeWordEnabled) {
       return;
     }
-    await this.startInternal(config, callbacks, true);
+    if (!options?.suppressInitialError) {
+      this.streamPlayer.unlockAudio();
+    }
+    await this.startInternal(config, callbacks, true, Boolean(options?.suppressInitialError));
   }
 
   /** Starts active conversation immediately (or promotes running wake-word standby). */
@@ -1383,13 +1614,14 @@ export class VoiceOrchestrator {
       );
       return;
     }
+    this.streamPlayer.unlockAudio();
     if (this.active && this.transport === 'browser-voice') {
       this.config = { ...config };
       this.callbacks = callbacks;
       this.activateConversation();
       return;
     }
-    await this.startInternal(config, callbacks, false);
+    await this.startInternal(config, callbacks, false, false);
   }
 
   /** Promotes an already-running session into active conversation mode. */
@@ -1434,15 +1666,20 @@ export class VoiceOrchestrator {
     config: VoiceOrchestratorConfig,
     callbacks: VoiceOrchestratorCallbacks,
     enterWakeStandby: boolean,
+    suppressInitialError = false,
   ): Promise<void> {
     this.stop();
     this.callbacks = callbacks;
+    this.suppressInitialError = suppressInitialError;
+    this.browserSttFatalReason = null;
 
     if (!config.masterMicEnabled) {
-      callbacks.onError(
-        'Master microphone privacy switch is OFF. All listening is blocked.',
-        'MASTER_MIC_DISABLED',
-      );
+      if (!suppressInitialError) {
+        callbacks.onError(
+          'Master microphone privacy switch is OFF. All listening is blocked.',
+          'MASTER_MIC_DISABLED',
+        );
+      }
       callbacks.onSessionStopped();
       return;
     }
@@ -1455,7 +1692,9 @@ export class VoiceOrchestrator {
 
     if (typeof navigator !== 'undefined' && navigator.onLine === false) {
       this.setStatus('offline', 'Offline · Waiting for network connection');
-      callbacks.onError('You appear to be offline. Reconnect to use voice chat.', 'NETWORK_ERROR');
+      if (!suppressInitialError) {
+        callbacks.onError('You appear to be offline. Reconnect to use voice chat.', 'NETWORK_ERROR');
+      }
       this.active = false;
       callbacks.onSessionStopped();
       return;
@@ -1466,6 +1705,7 @@ export class VoiceOrchestrator {
     const statusInfo = await fetchVoiceStatus();
     if (!this.active) return;
     this.elevenLabsReady = Boolean(statusInfo?.elevenLabsConfigured);
+    this.elevenLabsSttAvailable = Boolean(statusInfo?.elevenLabsSttAvailable ?? statusInfo?.elevenLabsConfigured);
     this.nativeTtsReady = Boolean(
       statusInfo?.elevenLabsConfigured ||
         statusInfo?.pythonTtsReady ||
@@ -1561,11 +1801,16 @@ export class VoiceOrchestrator {
     const callbacks = this.callbacks;
     if (!config || !callbacks) return;
 
-    if (!this.stt.isSupported()) {
+    const browserSttOk = this.stt.isSupported();
+    const recorderSupported = typeof MediaRecorder !== 'undefined';
+
+    if (!browserSttOk && (!recorderSupported || !this.elevenLabsSttAvailable)) {
       const msg =
-        'Speech recognition is unavailable in this browser. Try Chrome or Edge, or use text chat.';
+        'Speech recognition is unavailable in this browser. Try Chrome or Edge, or add an ElevenLabs API key to enable voice transcription fallback.';
       this.setStatus('error', '');
-      callbacks.onError(msg, 'STT_UNSUPPORTED');
+      if (!this.suppressInitialError) {
+        callbacks.onError(msg, 'STT_UNSUPPORTED');
+      }
       this.active = false;
       callbacks.onMicStateChange(false);
       callbacks.onSessionStopped();
@@ -1579,6 +1824,7 @@ export class VoiceOrchestrator {
       callbacks: {
         onLevel: (lvl, rms) => {
           if (!this.active) return;
+          this.recorderLatestRms = rms;
           if (this.status === 'listening' || this.status === 'standby-wake') {
             callbacks.onAudioLevel(this.status === 'standby-wake' ? lvl * 0.4 : lvl);
           }
@@ -1590,7 +1836,9 @@ export class VoiceOrchestrator {
           }
         },
         onError: (msg, code) => {
-          callbacks.onError(msg, code);
+          if (!this.suppressInitialError) {
+            callbacks.onError(msg, code);
+          }
           this.stop();
         },
       },
@@ -1598,12 +1846,17 @@ export class VoiceOrchestrator {
 
     if (!micResult.ok) {
       this.setStatus('error', '');
-      callbacks.onError(micResult.error ?? 'Microphone unavailable.', micResult.code ?? 'MIC_ERROR');
+      if (!this.suppressInitialError) {
+        callbacks.onError(micResult.error ?? 'Microphone unavailable.', micResult.code ?? 'MIC_ERROR');
+      }
       this.active = false;
       callbacks.onMicStateChange(false);
       callbacks.onSessionStopped();
       return;
     }
+
+    // Use MediaRecorder + ElevenLabs Scribe v1 fallback when browser SpeechRecognition is missing
+    this.sttMode = browserSttOk ? 'browser' : 'recorder-fallback';
 
     callbacks.onMicStateChange(true);
     this.setTransport('browser-voice');
@@ -1611,6 +1864,18 @@ export class VoiceOrchestrator {
     this.startInactivityMonitor();
 
     if (enterWakeStandby) {
+      if (!browserSttOk) {
+        // Keep wake-word standby strictly local: do NOT upload idle audio to cloud STT.
+        this.setStatus(
+          'inactive',
+          'Local wake-word requires Chrome/Edge. Tap the mic button to speak (ElevenLabs STT ready).',
+        );
+        this.active = false;
+        microphoneService.stop();
+        callbacks.onMicStateChange(false);
+        callbacks.onSessionStopped();
+        return;
+      }
       this.returnToWakeStandby();
     } else {
       this.setWakeStandbyActive(false);
@@ -1624,12 +1889,26 @@ export class VoiceOrchestrator {
       this.stop();
       return;
     }
+    if (!this.stt.isSupported() || this.browserSttFatalReason) {
+      // Do not loop or upload standby audio when browser STT is unavailable/blocked.
+      this.setWakeStandbyActive(false);
+      this.setConversationActive(false);
+      this.setStatus(
+        'inactive',
+        this.elevenLabsSttAvailable
+          ? 'Tap the microphone button to talk (ElevenLabs STT ready).'
+          : 'Tap the microphone button to talk.',
+      );
+      return;
+    }
+    this.stopRecorderCapture(false);
     this.wakeAwaitingCommand = false;
     this.speakingGuard = false;
     this.setConversationActive(false);
     this.setWakeStandbyActive(true);
     this.tts.cancel();
     this.nativePlayer.cancel();
+    this.streamPlayer.cancel();
 
     const lang = this.config.preferredLanguage === 'auto' ? 'en-IN' : this.config.preferredLanguage;
     const isHidden = typeof document !== 'undefined' && document.hidden;
@@ -1651,7 +1930,7 @@ export class VoiceOrchestrator {
           return;
         }
 
-        // Exact workflow: "Jarvis" -> immediately activate conversation mic, respond "Yes?", then wait
+        // Exact workflow: "Vision" -> immediately activate conversation mic, respond "Yes?", then wait
         this.wakeAwaitingCommand = true;
         this.callbacks?.onTranscriptMessage('assistant', 'Yes?', this.config.preferredLanguage);
         if (this.config.autoResponsePlayback) {
@@ -1675,7 +1954,35 @@ export class VoiceOrchestrator {
       },
       {
         lang,
-        onError: (err) => this.callbacks?.onError(err, 'STT_ERROR'),
+        onError: (err, code) => {
+          if (!this.active) return;
+          if (code === 'STT_SERVICE_BLOCKED' || code === 'STT_NETWORK' || code === 'MIC_PERMISSION_DENIED') {
+            this.browserSttFatalReason = err;
+            if (this.elevenLabsSttAvailable) {
+              this.sttMode = 'recorder-fallback';
+            }
+            this.setWakeStandbyActive(false);
+            this.setStatus(
+              'inactive',
+              this.elevenLabsSttAvailable
+                ? 'Local wake-word unavailable here · Tap the mic button to speak.'
+                : err,
+            );
+            if (!this.suppressInitialError) {
+              this.callbacks?.onError(
+                this.elevenLabsSttAvailable
+                  ? `${err} Use the microphone button to talk with ElevenLabs STT.`
+                  : err,
+                code,
+              );
+            }
+            this.stop();
+            return;
+          }
+          if (!this.suppressInitialError) {
+            this.callbacks?.onError(err, code ?? 'STT_ERROR');
+          }
+        },
       },
     );
   }
@@ -1811,12 +2118,255 @@ export class VoiceOrchestrator {
     }
   }
 
+  private clearRecorderTimers(): void {
+    if (this.recorderVadTimer !== null) {
+      window.clearInterval(this.recorderVadTimer);
+      this.recorderVadTimer = null;
+    }
+    if (this.recorderMaxTimer !== null) {
+      window.clearTimeout(this.recorderMaxTimer);
+      this.recorderMaxTimer = null;
+    }
+  }
+
+  private stopRecorderCapture(submit: boolean): void {
+    this.clearRecorderTimers();
+    this.recorderActive = false;
+    const rec = this.mediaRecorder;
+    this.mediaRecorder = null;
+    if (!rec) {
+      this.recordedChunks = [];
+      return;
+    }
+    if (!submit) {
+      rec.ondataavailable = null;
+      rec.onstop = null;
+      this.recordedChunks = [];
+    }
+    try {
+      if (rec.state !== 'inactive') {
+        rec.stop();
+      }
+    } catch {
+      // Ignore
+    }
+  }
+
+  private pickSupportedRecorderMime(): string {
+    if (typeof MediaRecorder === 'undefined') return 'audio/webm';
+    const candidates = [
+      'audio/webm;codecs=opus',
+      'audio/webm',
+      'audio/ogg;codecs=opus',
+      'audio/mp4',
+    ];
+    for (const mime of candidates) {
+      if (typeof MediaRecorder.isTypeSupported === 'function' && MediaRecorder.isTypeSupported(mime)) {
+        return mime;
+      }
+    }
+    return '';
+  }
+
+  private async transcribeRecordedBlob(blob: Blob): Promise<void> {
+    if (!this.active || !this.conversationActive || !this.config) return;
+    if (blob.size < 1200) {
+      // Too short / silent clip — resume listening cleanly
+      if (this.active && this.conversationActive) {
+        this.captureBrowserCommand();
+      }
+      return;
+    }
+
+    this.setStatus('thinking', 'Transcribing speech…');
+    try {
+      const base64 = await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result ?? ''));
+        reader.onerror = () => reject(new Error('Failed to encode audio clip.'));
+        reader.readAsDataURL(blob);
+      });
+
+      const headers = await safeOptionalHeaders();
+      const res = await fetch('/api/voice/stt', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...headers },
+        body: JSON.stringify({
+          audioBase64: base64,
+          mimeType: (blob.type || 'audio/webm').split(';')[0].trim(),
+          language: this.config.preferredLanguage,
+        }),
+      });
+
+      if (!this.active || !this.conversationActive) return;
+
+      const payload = (await res.json().catch(() => ({}))) as {
+        ok?: boolean;
+        text?: string;
+        error?: string;
+        code?: string;
+      };
+
+      if (!res.ok || !payload.ok) {
+        this.callbacks?.onError(
+          payload.error || `Speech transcription failed (HTTP ${res.status}).`,
+          payload.code || 'STT_ERROR',
+        );
+        this.setStatus('error', payload.error || 'Speech transcription failed.');
+        return;
+      }
+
+      const transcript = (payload.text ?? '').trim();
+      if (!transcript) {
+        this.touchActivity();
+        this.captureBrowserCommand();
+        return;
+      }
+
+      this.wakeAwaitingCommand = false;
+      this.setStatus('listening', `"${transcript}"`);
+      await this.handleFallbackUtterance(transcript);
+    } catch (err) {
+      if (!this.active || !this.conversationActive) return;
+      const msg = err instanceof Error ? err.message : 'Unable to transcribe audio.';
+      this.callbacks?.onError(msg, 'STT_ERROR');
+      this.setStatus('error', msg);
+    }
+  }
+
+  private startRecorderUtteranceCapture(): void {
+    if (!this.active || !this.config || !this.config.masterMicEnabled) return;
+    const stream = microphoneService.getActiveStream();
+    if (!stream || typeof MediaRecorder === 'undefined') {
+      this.callbacks?.onError(
+        'Microphone recorder is unavailable in this browser.',
+        'STT_UNSUPPORTED',
+      );
+      this.stop();
+      return;
+    }
+
+    this.stopRecorderCapture(false);
+    this.recordedChunks = [];
+    this.recorderSpeechDetected = false;
+    this.recorderStartedMs = Date.now();
+    this.recorderLastSpeechMs = Date.now();
+
+    const mimeType = this.pickSupportedRecorderMime();
+    let rec: MediaRecorder;
+    try {
+      rec = mimeType ? new MediaRecorder(stream, { mimeType }) : new MediaRecorder(stream);
+    } catch {
+      try {
+        rec = new MediaRecorder(stream);
+      } catch (err) {
+        this.callbacks?.onError(
+          err instanceof Error ? err.message : 'Unable to start audio recorder.',
+          'STT_START_FAILED',
+        );
+        return;
+      }
+    }
+
+    this.mediaRecorder = rec;
+    this.recorderActive = true;
+    const effectiveMime = rec.mimeType || mimeType || 'audio/webm';
+
+    this.setStatus(
+      'listening',
+      this.wakeAwaitingCommand
+        ? 'Listening (ElevenLabs STT)…'
+        : 'Listening · Speak now (auto-sends on pause)…',
+    );
+
+    rec.ondataavailable = (ev) => {
+      if (ev.data && ev.data.size > 0) {
+        this.recordedChunks.push(ev.data);
+      }
+    };
+
+    rec.onstop = () => {
+      const chunks = this.recordedChunks;
+      this.recordedChunks = [];
+      this.clearRecorderTimers();
+      this.recorderActive = false;
+      if (!this.active || !this.conversationActive) return;
+      if (!this.recorderSpeechDetected) {
+        if (!isTimeoutExpired(this.lastActivityMs, Date.now(), this.config?.inactivityTimeoutSec ?? 45)) {
+          this.startRecorderUtteranceCapture();
+        } else {
+          this.endConversation('Inactivity timeout · Returning to standby.');
+        }
+        return;
+      }
+      const blob = new Blob(chunks, { type: effectiveMime });
+      void this.transcribeRecordedBlob(blob);
+    };
+
+    try {
+      rec.start(250);
+    } catch (err) {
+      this.recorderActive = false;
+      this.mediaRecorder = null;
+      this.callbacks?.onError(
+        err instanceof Error ? err.message : 'Unable to record microphone audio.',
+        'STT_START_FAILED',
+      );
+      return;
+    }
+
+    const threshold = Math.max(0.016, this.vad.getThreshold());
+    this.recorderVadTimer = window.setInterval(() => {
+      if (!this.recorderActive || !this.active || !this.conversationActive) {
+        this.clearRecorderTimers();
+        return;
+      }
+      const now = Date.now();
+      if (this.recorderLatestRms >= threshold) {
+        this.recorderSpeechDetected = true;
+        this.recorderLastSpeechMs = now;
+        this.touchActivity();
+        this.setStatus('listening', 'Hearing you…');
+      } else if (this.recorderSpeechDetected) {
+        const silenceMs = now - this.recorderLastSpeechMs;
+        const speechMs = now - this.recorderStartedMs;
+        if (speechMs >= 500 && silenceMs >= 950) {
+          this.stopRecorderCapture(true);
+        }
+      } else if (now - this.recorderStartedMs >= 10_000) {
+        // Restart cleanly on long silence without uploading empty audio
+        this.stopRecorderCapture(true);
+      }
+    }, 100);
+
+    // Hard 25-second cap per spoken turn so uploads stay small and responsive
+    this.recorderMaxTimer = window.setTimeout(() => {
+      if (this.recorderActive) {
+        this.recorderSpeechDetected = true;
+        this.stopRecorderCapture(true);
+      }
+    }, 25_000);
+  }
+
   private captureBrowserCommand() {
     if (!this.active || !this.config || !this.config.masterMicEnabled) return;
     const lang = this.config.preferredLanguage === 'auto' ? 'en-IN' : this.config.preferredLanguage;
     this.touchActivity();
     this.setWakeStandbyActive(false);
     this.setConversationActive(true);
+
+    if (this.sttMode === 'recorder-fallback' || !this.stt.isSupported() || this.browserSttFatalReason) {
+      if (this.elevenLabsSttAvailable && typeof MediaRecorder !== 'undefined') {
+        this.sttMode = 'recorder-fallback';
+        this.startRecorderUtteranceCapture();
+        return;
+      }
+      const msg = this.browserSttFatalReason || 'Speech recognition is unavailable in this browser.';
+      this.callbacks?.onError(msg, 'STT_UNSUPPORTED');
+      this.setStatus('error', msg);
+      return;
+    }
+
     this.setStatus(
       'listening',
       this.wakeAwaitingCommand
@@ -1836,9 +2386,28 @@ export class VoiceOrchestrator {
           this.wakeAwaitingCommand = false;
           void this.handleFallbackUtterance(finalText);
         },
-        onError: (err) => {
+        onError: (err, code) => {
           if (!this.active) return;
-          this.callbacks?.onError(err, 'STT_ERROR');
+          const canFallback =
+            (code === 'STT_SERVICE_BLOCKED' ||
+              code === 'STT_NETWORK' ||
+              code === 'STT_LANG_UNSUPPORTED' ||
+              code === 'STT_UNSUPPORTED' ||
+              code === 'MIC_PERMISSION_DENIED') &&
+            microphoneService.isActive &&
+            this.elevenLabsSttAvailable &&
+            typeof MediaRecorder !== 'undefined';
+
+          if (canFallback) {
+            this.browserSttFatalReason = err;
+            this.sttMode = 'recorder-fallback';
+            this.setStatus('listening', 'Switched to ElevenLabs voice recognition · Speak now…');
+            this.startRecorderUtteranceCapture();
+            return;
+          }
+
+          this.callbacks?.onError(err, code ?? 'STT_ERROR');
+          this.setStatus('error', err);
           if (this.config?.listeningMode === 'push-to-talk') {
             this.endConversation();
           }
@@ -1848,7 +2417,8 @@ export class VoiceOrchestrator {
             !this.active ||
             !this.conversationActive ||
             this.status === 'thinking' ||
-            this.status === 'speaking'
+            this.status === 'speaking' ||
+            this.status === 'error'
           ) {
             return;
           }
@@ -2029,6 +2599,7 @@ export class VoiceOrchestrator {
     this.unbindVisibilityListener();
     this.stopInactivityMonitor();
     this.disconnectLocalAudioEvents();
+    this.stopRecorderCapture(false);
     this.stt.stop();
     this.tts.cancel();
     this.nativePlayer.cancel();

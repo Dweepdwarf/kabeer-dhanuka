@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { MessageSquare } from 'lucide-react';
+import { Camera, MessageSquare, Orbit } from 'lucide-react';
 import { getSphereStateProfile } from '../controllers/SphereStateController';
 import type { MicPrivacyInfo } from '../services/voiceEngine';
 import type {
@@ -25,6 +25,8 @@ interface DashboardProps {
   replyVisible?: boolean;
   isGenerating: boolean;
   chatError: string | null;
+  chatErrorRetryable?: boolean;
+  chatErrorCode?: string | null;
   voiceActive: boolean;
   micActive: boolean;
   wakeStandbyActive: boolean;
@@ -37,6 +39,12 @@ interface DashboardProps {
   visionSignal?: VisionSphereSignal;
   brainCue?: 'reasoning' | 'research' | 'creative' | 'vision' | 'collaboration' | null;
   liveTaskStatus?: { stage: string; brainName?: string; model?: string } | null;
+  activeProviderInfo?: {
+    provider: 'openrouter' | 'nvidia';
+    model: string;
+    fallbackUsed?: boolean;
+    failoverReason?: string | null;
+  } | null;
   threads: ConversationThread[];
   activeThreadId: string;
   drawerOpen: boolean;
@@ -49,6 +57,7 @@ interface DashboardProps {
   onDeleteThread: (id: string) => void;
   onImportThread: (thread: ConversationThread) => void;
   onRegenerateLast?: () => void;
+  onRetryLastError?: () => void;
   onApprovePending?: (index: number) => Promise<void>;
   onDismissPending?: (index: number) => void;
   onCancelTask?: () => void;
@@ -58,6 +67,8 @@ interface DashboardProps {
   onToggleMasterMic: () => void;
   onInterruptSpeech: () => void;
   onEnterFloatingMode: () => void;
+  onOpenHologram?: () => void;
+  onOpenAr?: () => void;
 }
 
 const PRIVACY_TONE_CLASS: Record<MicPrivacyInfo['tone'], string> = {
@@ -77,6 +88,8 @@ export const Dashboard: React.FC<DashboardProps> = ({
   replyVisible = true,
   isGenerating,
   chatError,
+  chatErrorRetryable = true,
+  chatErrorCode = null,
   voiceActive,
   micActive,
   wakeStandbyActive,
@@ -89,6 +102,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
   visionSignal,
   brainCue = null,
   liveTaskStatus = null,
+  activeProviderInfo = null,
   threads,
   activeThreadId,
   drawerOpen,
@@ -101,6 +115,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
   onDeleteThread,
   onImportThread,
   onRegenerateLast,
+  onRetryLastError,
   onApprovePending,
   onDismissPending,
   onCancelTask,
@@ -110,6 +125,8 @@ export const Dashboard: React.FC<DashboardProps> = ({
   onToggleMasterMic,
   onInterruptSpeech,
   onEnterFloatingMode,
+  onOpenHologram,
+  onOpenAr,
 }) => {
   const [disintegration, setDisintegration] = useState(0);
   const stateProfile = getSphereStateProfile(sphereState);
@@ -180,6 +197,30 @@ export const Dashboard: React.FC<DashboardProps> = ({
           <span className={PRIVACY_TONE_CLASS[micPrivacyInfo.tone]}>
             {micPrivacyInfo.label}
           </span>
+          {activeProviderInfo && (
+            <>
+              <span aria-hidden="true" className="text-[#3C3C46]">
+                ·
+              </span>
+              <span
+                title={
+                  activeProviderInfo.fallbackUsed && activeProviderInfo.failoverReason
+                    ? activeProviderInfo.failoverReason
+                    : `Active AI model: ${activeProviderInfo.model}`
+                }
+                className={
+                  activeProviderInfo.fallbackUsed
+                    ? 'text-amber-300/90 font-mono text-[11px]'
+                    : 'text-[#8B8B96] font-mono text-[11px]'
+                }
+              >
+                {activeProviderInfo.provider === 'nvidia' ? 'NVIDIA Direct' : 'OpenRouter'}
+                {' · '}
+                {activeProviderInfo.model.replace(/^nvidia\//, '')}
+                {activeProviderInfo.fallbackUsed ? ' (backup)' : ''}
+              </span>
+            </>
+          )}
           {appearance?.locked && (
             <>
               <span aria-hidden="true" className="text-[#3C3C46]">
@@ -190,10 +231,32 @@ export const Dashboard: React.FC<DashboardProps> = ({
           )}
         </div>
 
-        <div className="pointer-events-auto flex items-center gap-3">
-          <span className="hidden sm:inline text-[11px] tracking-[0.02em] text-[#5C5C68]">
+        <div className="pointer-events-auto flex items-center gap-2">
+          <span className="hidden md:inline text-[11px] tracking-[0.02em] text-[#5C5C68] mr-1">
             {appearance?.activePaletteName ?? 'Obsidian Violet'}
           </span>
+          {onOpenHologram && (
+            <button
+              type="button"
+              onClick={onOpenHologram}
+              title="Enter Crimson Hologram Mode"
+              className="inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 rounded-lg border border-red-500/28 bg-[#0e0708]/88 px-2.5 py-1.5 text-[12px] font-medium text-red-100 transition hover:border-red-500/55 hover:bg-red-950/55"
+            >
+              <Orbit className="h-3.5 w-3.5 text-red-400" />
+              <span className="hidden sm:inline">Hologram</span>
+            </button>
+          )}
+          {onOpenAr && (
+            <button
+              type="button"
+              onClick={onOpenAr}
+              title="Open AR Mode (WebXR or Camera Overlay)"
+              className="inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 rounded-lg border border-white/[0.08] bg-[#0B0B10]/85 px-2.5 py-1.5 text-[12px] font-medium text-[#D4D4DC] transition hover:border-red-500/40 hover:text-[#F2F2F5]"
+            >
+              <Camera className="h-3.5 w-3.5 text-red-400/80" />
+              <span className="hidden sm:inline">AR</span>
+            </button>
+          )}
           <button
             type="button"
             onClick={onToggleDrawer}
@@ -258,12 +321,25 @@ export const Dashboard: React.FC<DashboardProps> = ({
         {hasCenterNotice && (
           <div className="text-center max-w-xl px-4">
             {chatError ? (
-              <p
+              <div
                 role="alert"
-                className="pointer-events-auto mb-2.5 max-w-[54ch] mx-auto rounded-xl border border-red-500/30 bg-[#1A090B]/90 px-4 py-2.5 text-[13px] leading-relaxed text-red-200 animate-fade-in"
+                className={`pointer-events-auto mb-2.5 max-w-[56ch] mx-auto rounded-xl border px-4 py-2.5 text-[13px] leading-relaxed animate-fade-in flex flex-wrap items-center justify-center gap-2.5 ${
+                  chatErrorCode === 'RATE_LIMITED'
+                    ? 'border-amber-500/35 bg-[#1B1206]/90 text-amber-100'
+                    : 'border-red-500/30 bg-[#1A090B]/90 text-red-200'
+                }`}
               >
-                {chatError}
-              </p>
+                <span>{chatError}</span>
+                {chatErrorRetryable && onRetryLastError && !isGenerating && (
+                  <button
+                    type="button"
+                    onClick={onRetryLastError}
+                    className="rounded-md border border-white/[0.18] bg-white/[0.08] px-2.5 py-1 text-[11.5px] font-medium text-[#F2F2F5] transition hover:bg-white/[0.15]"
+                  >
+                    Retry
+                  </button>
+                )}
+              </div>
             ) : (
               lastAssistantReply && (
                 <p

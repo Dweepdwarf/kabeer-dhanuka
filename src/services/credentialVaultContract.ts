@@ -1,10 +1,11 @@
 /**
  * Central credential storage contract for VISION.
  *
- * Strictly limited to the 3 external credentials required by the architecture:
- *   1. OpenRouter API Key   — NVIDIA Nemotron 3.5 Super VL intelligence
- *   2. ElevenLabs API Key   — Exclusive text-to-speech voice generation
- *   3. ElevenLabs Voice ID  — Identifies the single shared VISION voice
+ * Strictly limited to the 4 external credentials required by the architecture:
+ *   1. OpenRouter API Key   — Primary NVIDIA Nemotron 3.5 Super VL intelligence
+ *   2. NVIDIA Direct API Key — Backup NVIDIA-hosted Nemotron 3.5 Super VL endpoint
+ *   3. ElevenLabs API Key   — Exclusive text-to-speech voice generation
+ *   4. ElevenLabs Voice ID  — Identifies the single shared VISION voice
  *
  * Security invariants:
  * 1. Never return complete stored secrets across any IPC/HTTP boundary.
@@ -15,11 +16,13 @@
 
 export type CredentialProviderId =
   | 'openrouter'
+  | 'nvidia'
   | 'elevenlabs'
   | 'elevenlabs_voice_id';
 
 export const ALL_CREDENTIAL_PROVIDERS: readonly CredentialProviderId[] = [
   'openrouter',
+  'nvidia',
   'elevenlabs',
   'elevenlabs_voice_id',
 ] as const;
@@ -42,8 +45,19 @@ export const CREDENTIAL_PROVIDER_CATALOG: readonly CredentialProviderMeta[] = [
     label: 'OpenRouter API Key',
     group: 'ai-voice',
     envVar: 'OPENROUTER_API_KEY',
-    description: 'Powers all 22 VISION specialist brains through the single NVIDIA Nemotron 3.5 Super VL model.',
+    description: 'Primary provider powering all 23 VISION specialist brains via nvidia/nemotron-3.5-super-vl:free.',
     placeholder: 'sk-or-v1-...',
+    isSecret: true,
+    supportsTest: true,
+    minLength: 8,
+  },
+  {
+    id: 'nvidia',
+    label: 'NVIDIA Direct API Key',
+    group: 'ai-voice',
+    envVar: 'NVIDIA_API_KEY',
+    description: 'Backup NVIDIA Build endpoint (integrate.api.nvidia.com/v1) hosting nvidia/nemotron-3.5-super-vl-120b-a12b.',
+    placeholder: 'nvapi-...',
     isSecret: true,
     supportsTest: true,
     minLength: 8,

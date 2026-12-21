@@ -17,6 +17,27 @@ export const VISION_OPENROUTER_CHAT_ENDPOINT = 'https://openrouter.ai/api/v1/cha
 export const VISION_OPENROUTER_MODELS_ENDPOINT = 'https://openrouter.ai/api/v1/models' as const;
 export const VISION_OPENROUTER_KEY_ENDPOINT = 'https://openrouter.ai/api/v1/auth/key' as const;
 
+// NVIDIA Direct (NVIDIA Build / NIM OpenAI-compatible endpoint)
+// Verified model ID from build.nvidia.com catalogue:
+export const NVIDIA_DIRECT_PROVIDER_ID = 'nvidia' as const;
+export const NVIDIA_DIRECT_BASE_URL = 'https://integrate.api.nvidia.com/v1' as const;
+export const NVIDIA_DIRECT_CHAT_ENDPOINT = 'https://integrate.api.nvidia.com/v1/chat/completions' as const;
+export const NVIDIA_DIRECT_MODELS_ENDPOINT = 'https://integrate.api.nvidia.com/v1/models' as const;
+export const NVIDIA_DIRECT_DEFAULT_MODEL_ID = 'nvidia/nemotron-3.5-super-vl-120b-a12b' as const;
+
+export type AiProviderId = 'openrouter' | 'nvidia';
+
+export interface ProviderRoutingPolicy {
+  primaryProvider: AiProviderId;
+  backupProvider: AiProviderId | null;
+  autoFailoverEnabled: boolean;
+  openrouterEnabled: boolean;
+  nvidiaEnabled: boolean;
+  nvidiaModelId: string;
+  openrouterModelId: string;
+  updatedAt: string;
+}
+
 export const DISALLOWED_ROUTER_MODELS = new Set<string>([
   'openrouter/auto',
   'openrouter/free',
@@ -139,15 +160,8 @@ function resolveConfiguredModelId(): string {
     ''
   ).trim();
 
-  if (envOverride) {
-    const lower = envOverride.toLowerCase();
-    if (
-      !DISALLOWED_ROUTER_MODELS.has(lower) &&
-      MODEL_ID_REGEX.test(envOverride) &&
-      envOverride === VISION_CENTRAL_MODEL_ID
-    ) {
-      return envOverride;
-    }
+  if (envOverride && MODEL_ID_REGEX.test(envOverride)) {
+    return envOverride;
   }
   return VISION_CENTRAL_MODEL_ID;
 }
@@ -163,10 +177,10 @@ let centralConfig: VisionCentralModelConfig = {
   allowPaidEscalation: false,
   requestTimeoutMs: 45_000,
   ttftTimeoutMs: 15_000,
-  maxRetries: 2,
-  retryBaseDelayMs: 400,
-  maxRetryDelayMs: 4_000,
-  maxConcurrentRequests: 3,
+  maxRetries: 3,
+  retryBaseDelayMs: 1_000,
+  maxRetryDelayMs: 20_000,
+  maxConcurrentRequests: 2,
   maxQueueSize: 20,
   maxToolRounds: 3,
   cacheTtlMs: 1000 * 60 * 60 * 6, // 6 hours
@@ -189,27 +203,19 @@ export function isAutoRouterModel(modelId: string): boolean {
   return DISALLOWED_ROUTER_MODELS.has(lower) || lower === 'openrouter/free' || lower.endsWith('/auto');
 }
 
-export function validateSingleModelId(modelId: string): { ok: true; modelId: string } | { ok: false; error: string } {
+export function validateOpenRouterModelId(modelId: string): { ok: true; modelId: string } | { ok: false; error: string } {
   const trimmed = modelId.trim();
   if (!trimmed) {
-    return { ok: false, error: 'Model ID cannot be empty.' };
-  }
-  if (isAutoRouterModel(trimmed)) {
-    return {
-      ok: false,
-      error: `Auto-router model "${trimmed}" is forbidden. VISION requires a single explicit model (${VISION_CENTRAL_MODEL_ID}).`,
-    };
+    return { ok: false, error: 'OpenRouter model ID cannot be empty.' };
   }
   if (!MODEL_ID_REGEX.test(trimmed)) {
-    return { ok: false, error: 'Invalid model ID format.' };
-  }
-  if (trimmed !== VISION_CENTRAL_MODEL_ID) {
-    return {
-      ok: false,
-      error: `Only the designated single central model "${VISION_CENTRAL_MODEL_ID}" is permitted in this architecture. Other LLM providers and model switching are disabled.`,
-    };
+    return { ok: false, error: 'Invalid OpenRouter model ID format.' };
   }
   return { ok: true, modelId: trimmed };
+}
+
+export function validateSingleModelId(modelId: string): { ok: true; modelId: string } | { ok: false; error: string } {
+  return validateOpenRouterModelId(modelId);
 }
 
 export function getCentralModelConfig(): VisionCentralModelConfig {
@@ -258,9 +264,9 @@ export function updateCentralModelConfig(
     allowPaidEscalation: false,
     requestTimeoutMs: clampInt(patch.requestTimeoutMs, centralConfig.requestTimeoutMs, 2000, 120_000),
     ttftTimeoutMs: clampInt(patch.ttftTimeoutMs, centralConfig.ttftTimeoutMs, 1000, 60_000),
-    maxRetries: clampInt(patch.maxRetries, centralConfig.maxRetries, 0, 4),
-    retryBaseDelayMs: clampInt(patch.retryBaseDelayMs, centralConfig.retryBaseDelayMs, 100, 5000),
-    maxRetryDelayMs: clampInt(patch.maxRetryDelayMs, centralConfig.maxRetryDelayMs, 500, 15_000),
+    maxRetries: clampInt(patch.maxRetries, centralConfig.maxRetries, 0, 5),
+    retryBaseDelayMs: clampInt(patch.retryBaseDelayMs, centralConfig.retryBaseDelayMs, 100, 10_000),
+    maxRetryDelayMs: clampInt(patch.maxRetryDelayMs, centralConfig.maxRetryDelayMs, 500, 30_000),
     maxConcurrentRequests: clampInt(patch.maxConcurrentRequests, centralConfig.maxConcurrentRequests, 1, 10),
     maxQueueSize: clampInt(patch.maxQueueSize, centralConfig.maxQueueSize, 1, 100),
     maxToolRounds: clampInt(patch.maxToolRounds, centralConfig.maxToolRounds, 0, 5),
@@ -286,13 +292,122 @@ export function resetCentralModelConfig(): void {
     allowPaidEscalation: false,
     requestTimeoutMs: 45_000,
     ttftTimeoutMs: 15_000,
-    maxRetries: 2,
-    retryBaseDelayMs: 400,
-    maxRetryDelayMs: 4_000,
-    maxConcurrentRequests: 3,
+    maxRetries: 3,
+    retryBaseDelayMs: 1_000,
+    maxRetryDelayMs: 20_000,
+    maxConcurrentRequests: 2,
     maxQueueSize: 20,
     maxToolRounds: 3,
     cacheTtlMs: 1000 * 60 * 60 * 6,
+    updatedAt: new Date().toISOString(),
+  };
+}
+
+function resolveConfiguredNvidiaModelId(): string {
+  const envVal = (process.env.NVIDIA_MODEL_ID ?? '').trim();
+  if (envVal && MODEL_ID_REGEX.test(envVal) && !isAutoRouterModel(envVal)) {
+    return envVal;
+  }
+  return NVIDIA_DIRECT_DEFAULT_MODEL_ID;
+}
+
+let providerPolicy: ProviderRoutingPolicy = {
+  primaryProvider: 'nvidia',
+  backupProvider: 'openrouter',
+  autoFailoverEnabled: true,
+  openrouterEnabled: true,
+  nvidiaEnabled: true,
+  nvidiaModelId: resolveConfiguredNvidiaModelId(),
+  openrouterModelId: resolveConfiguredModelId(),
+  updatedAt: new Date().toISOString(),
+};
+
+export function getProviderRoutingPolicy(): ProviderRoutingPolicy {
+  return { ...providerPolicy };
+}
+
+export function validateNvidiaModelId(modelId: string): { ok: true; modelId: string } | { ok: false; error: string } {
+  const trimmed = modelId.trim();
+  if (!trimmed) return { ok: false, error: 'NVIDIA model ID cannot be empty.' };
+  if (isAutoRouterModel(trimmed)) {
+    return { ok: false, error: `Auto-router model "${trimmed}" is not permitted on NVIDIA Direct.` };
+  }
+  if (!MODEL_ID_REGEX.test(trimmed)) {
+    return { ok: false, error: 'Invalid NVIDIA model ID format.' };
+  }
+  return { ok: true, modelId: trimmed };
+}
+
+export function updateProviderRoutingPolicy(
+  patch: Partial<Omit<ProviderRoutingPolicy, 'updatedAt'>>,
+): { ok: true; policy: ProviderRoutingPolicy } | { ok: false; error: string } {
+  let nextPrimary: AiProviderId = providerPolicy.primaryProvider;
+  if (patch.primaryProvider === 'openrouter' || patch.primaryProvider === 'nvidia') {
+    nextPrimary = patch.primaryProvider;
+  }
+  let nextBackup: AiProviderId | null = providerPolicy.backupProvider;
+  if (patch.backupProvider === null) {
+    nextBackup = null;
+  } else if (patch.backupProvider === 'openrouter' || patch.backupProvider === 'nvidia') {
+    nextBackup = patch.backupProvider;
+  } else if (patch.primaryProvider && nextBackup === nextPrimary) {
+    nextBackup = nextPrimary === 'nvidia' ? 'openrouter' : 'nvidia';
+  }
+  if (nextBackup === nextPrimary) {
+    nextBackup = null;
+  }
+
+  let nextNvidiaModelId = providerPolicy.nvidiaModelId;
+  if (typeof patch.nvidiaModelId === 'string') {
+    const validated = validateNvidiaModelId(patch.nvidiaModelId);
+    if (!validated.ok) return validated;
+    nextNvidiaModelId = validated.modelId;
+  }
+
+  let nextOpenRouterModelId = providerPolicy.openrouterModelId;
+  if (typeof patch.openrouterModelId === 'string') {
+    const validated = validateOpenRouterModelId(patch.openrouterModelId);
+    if (!validated.ok) return validated;
+    nextOpenRouterModelId = validated.modelId;
+    centralConfig = {
+      ...centralConfig,
+      modelId: validated.modelId,
+      updatedAt: new Date().toISOString(),
+    };
+  }
+
+  providerPolicy = {
+    primaryProvider: nextPrimary,
+    backupProvider: nextBackup,
+    autoFailoverEnabled:
+      typeof patch.autoFailoverEnabled === 'boolean'
+        ? patch.autoFailoverEnabled
+        : providerPolicy.autoFailoverEnabled,
+    openrouterEnabled:
+      typeof patch.openrouterEnabled === 'boolean'
+        ? patch.openrouterEnabled
+        : providerPolicy.openrouterEnabled,
+    nvidiaEnabled:
+      typeof patch.nvidiaEnabled === 'boolean'
+        ? patch.nvidiaEnabled
+        : providerPolicy.nvidiaEnabled,
+    nvidiaModelId: nextNvidiaModelId,
+    openrouterModelId: nextOpenRouterModelId,
+    updatedAt: new Date().toISOString(),
+  };
+
+  return { ok: true, policy: getProviderRoutingPolicy() };
+}
+
+export function resetProviderRoutingPolicy(): void {
+  providerPolicy = {
+    primaryProvider: 'nvidia',
+    backupProvider: 'openrouter',
+    autoFailoverEnabled: true,
+    openrouterEnabled: true,
+    nvidiaEnabled: true,
+    nvidiaModelId: resolveConfiguredNvidiaModelId(),
+    openrouterModelId: resolveConfiguredModelId(),
     updatedAt: new Date().toISOString(),
   };
 }

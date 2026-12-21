@@ -99,11 +99,13 @@ export interface StreamMetaEvent {
   routeMs: number;
   method?: string;
   model?: string;
+  provider?: 'openrouter' | 'nvidia';
   firstTokenMs?: number;
   totalMs?: number;
   cacheHit?: boolean;
   cacheSource?: string;
   fallbackUsed?: boolean;
+  failoverFrom?: { provider: string; model: string; reason: string } | null;
   action?: {
     type: string;
     colors?: string[];
@@ -122,6 +124,150 @@ export interface StreamMetaEvent {
     confidence?: number;
     reason?: string;
   };
+}
+
+export interface StreamRetryEvent {
+  attempt: number;
+  maxRetries: number;
+  delayMs: number;
+  httpStatus: number;
+  code: string;
+  message: string;
+  retryAfterMs: number | null;
+  model?: string;
+  provider?: 'openrouter' | 'nvidia';
+}
+
+export interface StreamFailoverEvent {
+  fromProvider: 'openrouter' | 'nvidia';
+  fromModel: string;
+  toProvider: 'openrouter' | 'nvidia';
+  toModel: string;
+  reason: string;
+  httpStatus: number;
+  code: string;
+}
+
+export interface ProviderHealthDto {
+  status: 'healthy' | 'degraded' | 'rate_limited' | 'unavailable' | 'unconfigured';
+  modelId: string;
+  endpoint: string;
+  consecutiveFailures: number;
+  ewmaLatencyMs: number;
+  lastSuccessAt: string | null;
+  lastFailureAt: string | null;
+  lastError: string | null;
+  rateLimitedUntil: string | null;
+  queueDepth: number;
+  activeRequests: number;
+  totalRequests: number;
+  successfulRequests: number;
+  failedRequests: number;
+  rateLimitHits: number;
+  timeoutHits: number;
+  cancelledRequests: number;
+  retryCount: number;
+  cacheHits: number;
+  toolCallsExecuted: number;
+  usage: { promptTokens: number; completionTokens: number; totalTokens: number };
+  modelVerifiedAvailable: boolean | null;
+  lastModelCheckAt: string | null;
+}
+
+export interface ProviderInfoDto {
+  id: 'openrouter' | 'nvidia';
+  name: string;
+  baseUrl: string;
+  configured: boolean;
+  source: 'vault' | 'env' | 'none';
+  maskedKey: string | null;
+  verified: boolean;
+  lastVerifiedAt: string | null;
+  role: 'primary' | 'backup' | 'standby';
+  enabled: boolean;
+  modelId: string;
+  availableModels: string[];
+  catalogCount?: number;
+  health: ProviderHealthDto;
+}
+
+export interface ProviderRoutingPolicyDto {
+  primaryProvider: 'openrouter' | 'nvidia';
+  backupProvider: 'openrouter' | 'nvidia' | null;
+  autoFailoverEnabled: boolean;
+  openrouterEnabled: boolean;
+  nvidiaEnabled: boolean;
+  nvidiaModelId: string;
+  openrouterModelId: string;
+  updatedAt: string;
+}
+
+export interface ProvidersOverviewResponse {
+  ok: boolean;
+  policy: ProviderRoutingPolicyDto;
+  providers: ProviderInfoDto[];
+  error?: string;
+}
+
+export interface OpenRouterCatalogModelDto {
+  id: string;
+  name: string;
+  provider: string;
+  contextLength: number | null;
+  promptPricePerMillion: number | null;
+  completionPricePerMillion: number | null;
+  isFree: boolean;
+  supportsVision: boolean;
+  modality: string;
+  description: string;
+}
+
+export interface OpenRouterCatalogResponse {
+  ok: boolean;
+  models: OpenRouterCatalogModelDto[];
+  total: number;
+  fetchedAt: string | null;
+  cached?: boolean;
+  selectedModelId?: string;
+  error?: string;
+}
+
+export class StreamChatError extends Error {
+  readonly code: string;
+  readonly httpStatus: number;
+  readonly retryAfterMs: number | null;
+  readonly retryable: boolean;
+
+  constructor(
+    message: string,
+    opts?: {
+      code?: string;
+      httpStatus?: number;
+      retryAfterMs?: number | null;
+      retryable?: boolean;
+    },
+  ) {
+    super(message);
+    this.name = 'StreamChatError';
+    this.code = opts?.code ?? 'UPSTREAM_ERROR';
+    this.httpStatus = opts?.httpStatus ?? 502;
+    this.retryAfterMs = opts?.retryAfterMs ?? null;
+    this.retryable = opts?.retryable ?? false;
+  }
+}
+
+export async function cancelQueuedRequestsV2(priority: 'background' | 'normal' | 'high' = 'background'): Promise<number> {
+  try {
+    const res = await authFetch('/api/v2/queue/cancel', {
+      method: 'POST',
+      body: JSON.stringify({ priority }),
+    });
+    if (!res.ok) return 0;
+    const data = (await res.json()) as { cancelled?: number };
+    return typeof data.cancelled === 'number' ? data.cancelled : 0;
+  } catch {
+    return 0;
+  }
 }
 
 export async function fetchBrainsV2(): Promise<BrainsV2Response> {
@@ -181,6 +327,102 @@ export async function testOpenRouterKeyV2(apiKey?: string): Promise<{ ok: boolea
     body: JSON.stringify({ apiKey: apiKey ?? '' }),
   });
   return (await res.json()) as { ok: boolean; message: string; latencyMs: number };
+}
+
+export async function fetchProvidersV2(): Promise<ProvidersOverviewResponse> {
+  const res = await authFetch('/api/v2/providers');
+  const data = (await res.json()) as ProvidersOverviewResponse;
+  if (!res.ok || !data.ok) {
+    throw new Error(data.error || `HTTP ${res.status}`);
+  }
+  return data;
+}
+
+export async function fetchOpenRouterCatalogV2(refresh = false): Promise<OpenRouterCatalogResponse> {
+  const q = refresh ? '?refresh=1' : '';
+  const res = await authFetch(`/api/v2/providers/openrouter/models${q}`);
+  const data = (await res.json()) as OpenRouterCatalogResponse;
+  if (!res.ok && (!data.models || data.models.length === 0)) {
+    throw new Error(data.error || `HTTP ${res.status}`);
+  }
+  return data;
+}
+
+export async function updateProviderPolicyV2(
+  patch: Partial<Omit<ProviderRoutingPolicyDto, 'updatedAt'>>,
+): Promise<ProvidersOverviewResponse> {
+  const res = await authFetch('/api/v2/providers/policy', {
+    method: 'PUT',
+    body: JSON.stringify(patch),
+  });
+  const data = (await res.json()) as ProvidersOverviewResponse;
+  if (!res.ok || !data.ok) {
+    throw new Error(data.error || `HTTP ${res.status}`);
+  }
+  return data;
+}
+
+export async function testNvidiaProviderV2(apiKey?: string, modelId?: string): Promise<{
+  ok: boolean;
+  provider: 'nvidia';
+  modelId: string;
+  modelAvailable: boolean;
+  latencyMs: number;
+  models: string[];
+  error?: string;
+  policy?: ProviderRoutingPolicyDto;
+  providers?: ProviderInfoDto[];
+}> {
+  const res = await authFetch('/api/v2/providers/nvidia/test', {
+    method: 'POST',
+    body: JSON.stringify({ apiKey: apiKey ?? '', modelId }),
+  });
+  return (await res.json()) as {
+    ok: boolean;
+    provider: 'nvidia';
+    modelId: string;
+    modelAvailable: boolean;
+    latencyMs: number;
+    models: string[];
+    error?: string;
+    policy?: ProviderRoutingPolicyDto;
+    providers?: ProviderInfoDto[];
+  };
+}
+
+export async function disconnectNvidiaProviderV2(): Promise<ProvidersOverviewResponse> {
+  const res = await authFetch('/api/v2/providers/nvidia/disconnect', {
+    method: 'POST',
+  });
+  const data = (await res.json()) as ProvidersOverviewResponse;
+  if (!res.ok || !data.ok) {
+    throw new Error(data.error || `HTTP ${res.status}`);
+  }
+  return data;
+}
+
+export async function saveProviderCredentialV2(
+  provider: 'openrouter' | 'nvidia',
+  apiKey: string,
+  skipTest = false,
+): Promise<{ ok: boolean; error?: string; verification?: Record<string, unknown> }> {
+  const res = await authFetch(`/api/credentials/${provider}`, {
+    method: 'PUT',
+    body: JSON.stringify({ apiKey, skipTest }),
+  });
+  const data = (await res.json()) as { ok?: boolean; error?: string; verification?: Record<string, unknown> };
+  if (!res.ok || !data.ok) {
+    return { ok: false, error: data.error || `HTTP ${res.status}` };
+  }
+  return { ok: true, verification: data.verification };
+}
+
+export async function deleteProviderCredentialV2(provider: 'openrouter' | 'nvidia'): Promise<void> {
+  const res = await authFetch(`/api/credentials/${provider}`, { method: 'DELETE' });
+  if (!res.ok) {
+    const data = (await res.json().catch(() => ({}))) as { error?: string };
+    throw new Error(data.error || `HTTP ${res.status}`);
+  }
 }
 
 export async function fetchVaultStatusV2(): Promise<VaultStatusSummary> {
@@ -285,6 +527,8 @@ export async function streamChatV2(
   callbacks: {
     onRoute?: (meta: StreamMetaEvent) => void;
     onToken: (delta: string) => void;
+    onRetry?: (meta: StreamRetryEvent) => void;
+    onFailover?: (meta: StreamFailoverEvent) => void;
     onDone?: (meta: StreamMetaEvent) => void;
   },
 ): Promise<{ text: string; doneMeta: StreamMetaEvent | null }> {
@@ -312,10 +556,32 @@ export async function streamChatV2(
   });
 
   if (!res.ok) {
-    throw new Error(`Streaming endpoint failed (HTTP ${res.status}).`);
+    const retryAfterHeader = res.headers.get('retry-after');
+    const retryAfterSec = retryAfterHeader ? Number(retryAfterHeader) : NaN;
+    const retryAfterMs = Number.isFinite(retryAfterSec) && retryAfterSec >= 0
+      ? Math.min(30_000, Math.round(retryAfterSec * 1000))
+      : null;
+    if (res.status === 429) {
+      throw new StreamChatError('Nemotron is temporarily busy. Retrying shortly.', {
+        code: 'RATE_LIMITED',
+        httpStatus: 429,
+        retryAfterMs,
+        retryable: true,
+      });
+    }
+    throw new StreamChatError(`Streaming endpoint failed (HTTP ${res.status}).`, {
+      code: res.status === 402 ? 'PAYMENT_REQUIRED' : res.status === 403 ? 'FORBIDDEN' : res.status === 408 ? 'REQUEST_TIMEOUT' : res.status === 503 ? 'SERVICE_UNAVAILABLE' : 'UPSTREAM_ERROR',
+      httpStatus: res.status,
+      retryAfterMs,
+      retryable: res.status === 408 || res.status >= 500,
+    });
   }
   if (!res.body) {
-    throw new Error('Streaming response body was empty.');
+    throw new StreamChatError('Streaming response body was empty.', {
+      code: 'UPSTREAM_ERROR',
+      httpStatus: 502,
+      retryable: true,
+    });
   }
 
   const reader = res.body.getReader();
@@ -368,8 +634,43 @@ export async function streamChatV2(
         }
         doneMeta = parsed as unknown as StreamMetaEvent;
         callbacks.onDone?.(doneMeta);
+      } else if (currentEvent === 'failover') {
+        const fromP = parsed.fromProvider === 'nvidia' ? 'nvidia' : 'openrouter';
+        const toP = parsed.toProvider === 'nvidia' ? 'nvidia' : 'openrouter';
+        callbacks.onFailover?.({
+          fromProvider: fromP,
+          fromModel: typeof parsed.fromModel === 'string' ? parsed.fromModel : '',
+          toProvider: toP,
+          toModel: typeof parsed.toModel === 'string' ? parsed.toModel : '',
+          reason: typeof parsed.reason === 'string' ? parsed.reason : 'Primary provider unavailable.',
+          httpStatus: typeof parsed.httpStatus === 'number' ? parsed.httpStatus : 0,
+          code: typeof parsed.code === 'string' ? parsed.code : 'UPSTREAM_ERROR',
+        });
+      } else if (currentEvent === 'retry') {
+        callbacks.onRetry?.({
+          attempt: typeof parsed.attempt === 'number' ? parsed.attempt : 1,
+          maxRetries: typeof parsed.maxRetries === 'number' ? parsed.maxRetries : 3,
+          delayMs: typeof parsed.delayMs === 'number' ? parsed.delayMs : 1000,
+          httpStatus: typeof parsed.httpStatus === 'number' ? parsed.httpStatus : 429,
+          code: typeof parsed.code === 'string' ? parsed.code : 'RATE_LIMITED',
+          message:
+            typeof parsed.message === 'string' && parsed.message.trim()
+              ? parsed.message.trim()
+              : 'Nemotron is temporarily busy. Retrying shortly.',
+          retryAfterMs: typeof parsed.retryAfterMs === 'number' ? parsed.retryAfterMs : null,
+          model: typeof parsed.model === 'string' ? parsed.model : undefined,
+          provider: parsed.provider === 'nvidia' ? 'nvidia' : parsed.provider === 'openrouter' ? 'openrouter' : undefined,
+        });
       } else if (currentEvent === 'error') {
-        throw new Error(typeof parsed.error === 'string' ? parsed.error : 'Streaming error.');
+        throw new StreamChatError(
+          typeof parsed.error === 'string' ? parsed.error : 'Streaming error.',
+          {
+            code: typeof parsed.code === 'string' ? parsed.code : 'UPSTREAM_ERROR',
+            httpStatus: typeof parsed.httpStatus === 'number' ? parsed.httpStatus : 502,
+            retryAfterMs: typeof parsed.retryAfterMs === 'number' ? parsed.retryAfterMs : null,
+            retryable: typeof parsed.retryable === 'boolean' ? parsed.retryable : false,
+          },
+        );
       }
     }
   }

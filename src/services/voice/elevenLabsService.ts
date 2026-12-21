@@ -621,3 +621,155 @@ export async function streamElevenLabsTts(
 
   throw lastErr ?? new Error('ElevenLabs stream failed.');
 }
+
+export const DEFAULT_ELEVENLABS_STT_MODEL = 'scribe_v1';
+export const MAX_ELEVENLABS_STT_BYTES = 10 * 1024 * 1024; // 10 MB
+
+const ALLOWED_STT_MIME_TYPES: Record<string, string> = {
+  'audio/webm': 'webm',
+  'audio/ogg': 'ogg',
+  'audio/wav': 'wav',
+  'audio/x-wav': 'wav',
+  'audio/wave': 'wav',
+  'audio/mp4': 'mp4',
+  'audio/m4a': 'm4a',
+  'audio/mpeg': 'mp3',
+  'audio/mp3': 'mp3',
+};
+
+const ALLOWED_STT_LANG_CODES = new Set(['eng', 'hin', 'urd', 'asm']);
+
+function mapPrefToElevenLabsSttLang(raw?: string): string | null {
+  const clean = (raw ?? '').trim().toLowerCase();
+  if (!clean || clean === 'auto') return null;
+  if (clean.startsWith('hi')) return 'hin';
+  if (clean.startsWith('ur')) return 'urd';
+  if (clean.startsWith('as')) return 'asm';
+  if (clean.startsWith('en')) return 'eng';
+  if (ALLOWED_STT_LANG_CODES.has(clean)) return clean;
+  return null;
+}
+
+export async function transcribeAudioWithElevenLabs(params: {
+  apiKey: string;
+  audioBuffer: Buffer;
+  mimeType?: string;
+  language?: string;
+  modelId?: string;
+  baseUrl?: string;
+  timeoutMs?: number;
+}): Promise<
+  | {
+      ok: true;
+      text: string;
+      languageCode: string | null;
+      modelId: string;
+      latencyMs: number;
+    }
+  | {
+      ok: false;
+      status: number;
+      code: string;
+      message: string;
+    }
+> {
+  const cleanKey = params.apiKey.trim();
+  if (!cleanKey) {
+    return {
+      ok: false,
+      status: 503,
+      code: 'ELEVENLABS_KEY_MISSING',
+      message: 'ElevenLabs API key is not configured. Add it in Settings → Connections & Security → API Keys.',
+    };
+  }
+  if (!params.audioBuffer || params.audioBuffer.length === 0) {
+    return { ok: false, status: 400, code: 'EMPTY_AUDIO', message: 'Audio recording is empty.' };
+  }
+  if (params.audioBuffer.length > MAX_ELEVENLABS_STT_BYTES) {
+    return {
+      ok: false,
+      status: 413,
+      code: 'AUDIO_TOO_LARGE',
+      message: 'Audio recording exceeds the 10 MB limit.',
+    };
+  }
+
+  const normalizedMime = (params.mimeType || 'audio/webm').split(';')[0].trim().toLowerCase();
+  const ext = ALLOWED_STT_MIME_TYPES[normalizedMime];
+  if (!ext) {
+    return {
+      ok: false,
+      status: 400,
+      code: 'UNSUPPORTED_AUDIO_TYPE',
+      message: `Unsupported audio format (${normalizedMime}).`,
+    };
+  }
+
+  const modelId = sanitizeElevenLabsModelId(params.modelId, DEFAULT_ELEVENLABS_STT_MODEL);
+  const langCode = mapPrefToElevenLabsSttLang(params.language);
+  const base = getSafeBaseUrl(params.baseUrl);
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), params.timeoutMs ?? 20_000);
+  const t0 = performance.now();
+
+  try {
+    const form = new FormData();
+    const blob = new Blob([new Uint8Array(params.audioBuffer)], { type: normalizedMime });
+    form.append('file', blob, `utterance.${ext}`);
+    form.append('model_id', modelId);
+    if (langCode) {
+      form.append('language_code', langCode);
+    }
+
+    const res = await fetch(`${base}/speech-to-text`, {
+      method: 'POST',
+      headers: {
+        'xi-api-key': cleanKey,
+        Accept: 'application/json',
+      },
+      body: form,
+      signal: controller.signal,
+    });
+
+    if (!res.ok) {
+      const errText = await res.text().catch(() => '');
+      return {
+        ok: false,
+        status: res.status,
+        code:
+          res.status === 401
+            ? 'INVALID_API_KEY'
+            : res.status === 429
+              ? 'RATE_LIMITED'
+              : 'ELEVENLABS_STT_FAILED',
+        message: sanitizeElevenLabsError(errText || `ElevenLabs Speech-to-Text returned HTTP ${res.status}.`),
+      };
+    }
+
+    const payload = (await res.json().catch(() => ({}))) as {
+      text?: string;
+      language_code?: string;
+    };
+    const text = typeof payload.text === 'string' ? payload.text.trim() : '';
+    return {
+      ok: true,
+      text,
+      languageCode: typeof payload.language_code === 'string' ? payload.language_code : langCode,
+      modelId,
+      latencyMs: Math.round(performance.now() - t0),
+    };
+  } catch (err) {
+    const isAbort = err instanceof Error && err.name === 'AbortError';
+    return {
+      ok: false,
+      status: isAbort ? 504 : 502,
+      code: isAbort ? 'TIMEOUT' : 'NETWORK_ERROR',
+      message: isAbort
+        ? 'Speech transcription timed out.'
+        : sanitizeElevenLabsError(err instanceof Error ? err.message : 'Unable to reach ElevenLabs Speech-to-Text.'),
+    };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+

@@ -96,7 +96,7 @@ export function evaluatePrivacyGate(input: {
   const message = blocked
     ? `Blocked hosted call: payload tagged PRIVATE (${reasons.join(', ') || 'sensitive'}). Routing locally or awaiting approval.`
     : input.targetIsHosted
-      ? `Leaving device (${level}) → OpenRouter`
+      ? `Leaving device (${level}) → hosted AI`
       : `Kept on device (${level})`;
 
   lastEgressStatus = {

@@ -182,6 +182,9 @@ export function maskSecretKey(raw: string): string {
   if (trimmed.startsWith('sk-or-') && trimmed.length >= 12) {
     return `sk-or-••••••••${tail}`;
   }
+  if (trimmed.startsWith('nvapi-') && trimmed.length >= 12) {
+    return `nvapi-••••••••${tail}`;
+  }
   if (trimmed.startsWith('sk_') && trimmed.length >= 10) {
     return `sk_••••••••${tail}`;
   }
@@ -203,6 +206,8 @@ export function getEnvFallbackSecret(provider: CredentialProviderId): string | n
   switch (provider) {
     case 'openrouter':
       return clean(process.env.OPENROUTER_API_KEY);
+    case 'nvidia':
+      return clean(process.env.NVIDIA_API_KEY);
     case 'elevenlabs':
       return clean(process.env.ELEVENLABS_API_KEY);
     case 'elevenlabs_voice_id':
@@ -266,6 +271,9 @@ export class EncryptedFileCredentialVault implements ICredentialVault {
     }
     if (provider === 'openrouter' && /^postgres(?:ql)?:\/\//i.test(clean)) {
       throw new Error('Cannot save a PostgreSQL URL as an OpenRouter API key (expected sk-or-...).');
+    }
+    if (provider === 'nvidia' && (/^postgres(?:ql)?:\/\//i.test(clean) || /^sk-or-/i.test(clean))) {
+      throw new Error('Invalid NVIDIA Direct API key format (expected nvapi-...).');
     }
     if (provider === 'elevenlabs_voice_id' && !/^[a-zA-Z0-9_-]{4,64}$/.test(clean)) {
       throw new Error('Invalid ElevenLabs Voice ID format.');

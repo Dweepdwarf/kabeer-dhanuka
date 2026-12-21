@@ -3,9 +3,12 @@ import {
   type CameraDeviceInfo,
   type CameraHardwareCapabilities,
   type CameraStatus,
+  type ContinuousCameraState,
+  type DetectedAnimal,
   type DetectedObject,
   type GestureEvent,
   type OcrResult,
+  type RecognizedFaceMatch,
   type VisionAnalysisResponse,
   type VisionFrameSnapshot,
   type VisionModuleKey,
@@ -15,8 +18,10 @@ import {
   type VisualChangeEvent,
   type VisualMemoryEntry,
 } from '../../types/vision';
+import { AnimalRecognitionService } from './AnimalRecognitionService';
 import { CameraManager } from './CameraManager';
 import { FaceTrackingService, PoseTrackingService } from './FaceAndPoseService';
+import { faceRecognitionService } from './FaceRecognitionService';
 import { FrameCaptureService } from './FrameCaptureService';
 import { HandGestureService } from './HandGestureService';
 import {
@@ -34,9 +39,11 @@ const STORAGE_KEY = 'jarvis.visionSettings.v1';
 const ALL_MODULES: VisionModuleKey[] = [
   'objectDetection',
   'objectTracking',
+  'animalRecognition',
   'handTracking',
   'gestureRecognition',
   'faceDetection',
+  'faceRecognition',
   'facialExpression',
   'poseTracking',
   'sceneUnderstanding',
@@ -94,9 +101,11 @@ function createEmptySnapshot(): VisionFrameSnapshot {
     timestampMs: 0,
     objects: [],
     disappearedObjects: [],
+    animals: [],
     hands: [],
     latestGesture: null,
     faces: [],
+    recognizedFaces: [],
     poses: [],
     codes: [],
     colorShape: null,
@@ -109,6 +118,7 @@ function createEmptySnapshot(): VisionFrameSnapshot {
 
 export interface VisionState {
   status: CameraStatus;
+  continuousState: ContinuousCameraState;
   error: string | null;
   devices: CameraDeviceInfo[];
   capabilities: CameraHardwareCapabilities;
@@ -134,6 +144,7 @@ class VisionOrchestratorImpl {
   private cameraManager = new CameraManager();
   private frameCapture = new FrameCaptureService();
   private objectTracker = new ObjectTrackingService();
+  private animalService = new AnimalRecognitionService();
   private handService = new HandGestureService();
   private faceService = new FaceTrackingService();
   private poseService = new PoseTrackingService();
@@ -151,6 +162,8 @@ class VisionOrchestratorImpl {
   };
 
   private attachedVideo: HTMLVideoElement | null = null;
+  private headlessVideo: HTMLVideoElement | null = null;
+  private lastFaceLandmarks: Array<{ x: number; y: number; z?: number }> | null = null;
   private rafId: number | null = null;
   private loopRunning = false;
   private lastProcessTimeMs = 0;
@@ -188,17 +201,90 @@ class VisionOrchestratorImpl {
     this.cameraManager.subscribe({
       onStatus: (status) => {
         if (status === 'active') {
+          this.ensureHeadlessVideo();
           this.startLoop();
         } else {
           this.stopLoop();
+          if (status !== 'paused') {
+            this.disposeHeadlessVideo();
+          }
           this.syncPeriodicCloudTimer();
         }
         this.emit();
       },
       onDevicesChanged: () => this.emit(),
-      onStreamChanged: () => this.emit(),
+      onStreamChanged: (stream) => {
+        this.syncHeadlessVideoStream(stream);
+        this.emit();
+      },
       onCapabilitiesChanged: () => this.emit(),
     });
+  }
+
+  private ensureHeadlessVideo(): HTMLVideoElement | null {
+    if (typeof document === 'undefined') return null;
+    if (!this.headlessVideo) {
+      const video = document.createElement('video');
+      video.muted = true;
+      video.playsInline = true;
+      video.autoplay = true;
+      video.setAttribute('aria-hidden', 'true');
+      video.style.position = 'fixed';
+      video.style.width = '1px';
+      video.style.height = '1px';
+      video.style.opacity = '0';
+      video.style.pointerEvents = 'none';
+      video.style.left = '-9999px';
+      video.style.top = '-9999px';
+      document.body?.appendChild(video);
+      this.headlessVideo = video;
+    }
+    this.syncHeadlessVideoStream(this.cameraManager.getPrimaryStream());
+    return this.headlessVideo;
+  }
+
+  private syncHeadlessVideoStream(stream: MediaStream | null): void {
+    if (!this.headlessVideo) return;
+    if (this.headlessVideo.srcObject !== stream) {
+      this.headlessVideo.srcObject = stream;
+      if (stream) {
+        void this.headlessVideo.play().catch(() => {});
+      }
+    }
+  }
+
+  private disposeHeadlessVideo(): void {
+    if (!this.headlessVideo) return;
+    try {
+      this.headlessVideo.pause();
+      this.headlessVideo.srcObject = null;
+      this.headlessVideo.remove();
+    } catch {
+      // ignore cleanup errors
+    }
+    this.headlessVideo = null;
+  }
+
+  private getActiveVideoElement(): HTMLVideoElement | null {
+    if (this.attachedVideo && this.attachedVideo.isConnected && this.attachedVideo.readyState >= 2) {
+      return this.attachedVideo;
+    }
+    if (this.headlessVideo && this.headlessVideo.isConnected && this.headlessVideo.readyState >= 2) {
+      return this.headlessVideo;
+    }
+    return this.attachedVideo || this.headlessVideo;
+  }
+
+  getContinuousState(): ContinuousCameraState {
+    const status = this.cameraManager.getStatus();
+    if (status === 'error') return 'ERROR';
+    if (status === 'requesting') return 'STARTING';
+    if (status === 'paused') return 'PAUSED';
+    if (status === 'active') {
+      if (this.cloudAnalyzing || this.ocrRunning) return 'ANALYSING';
+      return 'ACTIVE';
+    }
+    return 'OFF';
   }
 
   subscribe(listener: StateListener): () => void {
@@ -218,12 +304,14 @@ class VisionOrchestratorImpl {
 
   getState(): VisionState {
     const status = this.cameraManager.getStatus();
+    const continuousState = this.getContinuousState();
     const activeModules =
       status === 'active'
         ? ALL_MODULES.filter((k) => this.settings.modules[k])
         : [];
     return {
       status,
+      continuousState,
       error: this.cameraManager.getError(),
       devices: this.cameraManager.getDevices(),
       capabilities: this.cameraManager.getCapabilities(),
@@ -337,6 +425,15 @@ class VisionOrchestratorImpl {
     return false;
   }
 
+  setPreviewVisible(visible: boolean): void {
+    this.settings = {
+      ...this.settings,
+      camera: { ...this.settings.camera, previewVisible: visible },
+    };
+    saveSettings(this.settings);
+    this.emit();
+  }
+
   pauseCamera(): void {
     this.cameraManager.pause();
     this.syncPeriodicCloudTimer();
@@ -345,6 +442,7 @@ class VisionOrchestratorImpl {
 
   resumeCamera(): void {
     this.cameraManager.resume();
+    this.ensureHeadlessVideo();
     this.syncPeriodicCloudTimer();
     this.emit();
   }
@@ -374,13 +472,16 @@ class VisionOrchestratorImpl {
 
   stopAll(): void {
     this.stopLoop();
+    this.disposeHeadlessVideo();
     this.clearPeriodicCloudTimer();
     this.settings = { ...this.settings, periodicCloudAnalysis: false };
     this.cameraManager.stopAll();
     this.frameCapture.dispose();
     this.objectTracker.reset();
+    this.animalService.reset();
     this.handService.reset();
     this.faceService.reset();
+    this.lastFaceLandmarks = null;
     this.poseService.reset();
     mediaPipeLoader.disposeAll();
     void ocrService.terminate();
@@ -428,7 +529,12 @@ class VisionOrchestratorImpl {
       delete this.moduleErrors[key];
       if (key === 'objectDetection' || key === 'objectTracking') {
         this.objectTracker.reset();
-        this.snapshot = { ...this.snapshot, objects: [], disappearedObjects: [] };
+        this.animalService.reset();
+        this.snapshot = { ...this.snapshot, objects: [], disappearedObjects: [], animals: [] };
+      }
+      if (key === 'animalRecognition') {
+        this.animalService.reset();
+        this.snapshot = { ...this.snapshot, animals: [] };
       }
       if (key === 'handTracking' || key === 'gestureRecognition') {
         this.handService.reset();
@@ -437,7 +543,11 @@ class VisionOrchestratorImpl {
       }
       if (key === 'faceDetection' || key === 'facialExpression') {
         this.faceService.reset();
-        this.snapshot = { ...this.snapshot, faces: [] };
+        this.lastFaceLandmarks = null;
+        this.snapshot = { ...this.snapshot, faces: [], recognizedFaces: [] };
+      }
+      if (key === 'faceRecognition') {
+        this.snapshot = { ...this.snapshot, recognizedFaces: [] };
       }
       if (key === 'poseTracking') {
         this.poseService.reset();
@@ -476,7 +586,8 @@ class VisionOrchestratorImpl {
   }
 
   async runOcrSnapshot(): Promise<OcrResult | null> {
-    if (!this.attachedVideo || this.cameraManager.getStatus() !== 'active') {
+    const activeVideo = this.getActiveVideoElement();
+    if (!activeVideo || this.cameraManager.getStatus() !== 'active') {
       this.ocrError = 'Start the camera first to scan text.';
       this.emit();
       return null;
@@ -486,7 +597,7 @@ class VisionOrchestratorImpl {
     this.emit();
 
     try {
-      const snap = this.frameCapture.exportSnapshotDataUrl(this.attachedVideo, {
+      const snap = this.frameCapture.exportSnapshotDataUrl(activeVideo, {
         maxWidth: 1280,
         quality: 0.9,
         mirror: false,
@@ -568,6 +679,20 @@ class VisionOrchestratorImpl {
         })
         .join('; ');
       parts.push(`Hands: ${h}`);
+    }
+    if (this.snapshot.animals.length > 0) {
+      const a = this.snapshot.animals
+        .slice(0, 6)
+        .map((an) => `${an.species} at ${an.positionLabel} (${Math.round(an.confidence * 100)}%, ${an.uncertainty}, ${an.movementState})`)
+        .join('; ');
+      parts.push(`Detected animals: ${a}`);
+    }
+    if (this.snapshot.recognizedFaces.length > 0) {
+      const rf = this.snapshot.recognizedFaces
+        .slice(0, 4)
+        .map((m) => (m.isKnown ? `${m.label} (local match ${Math.round(m.similarity * 100)}%)` : 'Unknown person'))
+        .join('; ');
+      parts.push(`Local face recognition (never uploaded): ${rf}`);
     }
     if (this.snapshot.faces.length > 0) {
       const f = this.snapshot.faces
@@ -652,12 +777,13 @@ class VisionOrchestratorImpl {
     const skipFreshMs = options?.skipIfFreshMs ?? 1500;
     const now = Date.now();
 
-    if (hasActiveStream && this.attachedVideo && this.isVideoFrameReady(this.attachedVideo)) {
+    const activeVideo = this.getActiveVideoElement();
+    if (hasActiveStream && activeVideo && this.isVideoFrameReady(activeVideo)) {
       if (this.lastCapturedFrame && now - this.lastCapturedFrame.capturedAtMs <= skipFreshMs) {
         imageDataUrl = this.lastCapturedFrame.dataUrl;
         reusedFrame = true;
       } else {
-        const snap = this.frameCapture.exportSnapshotDataUrl(this.attachedVideo, {
+        const snap = this.frameCapture.exportSnapshotDataUrl(activeVideo, {
           maxWidth: options?.maxWidth ?? 640,
           quality: options?.quality ?? 0.72,
           mirror: false,
@@ -690,11 +816,28 @@ class VisionOrchestratorImpl {
   }
 
   answerLocalQuestion(question: string): string | null {
+    const animalReply = this.animalService.answerQuestion(question);
+    if (animalReply) return animalReply;
     return answerLocalObjectQuestion(question, this.snapshot.objects);
   }
 
+  async enrollActiveFace(label: string, consentConfirmed: boolean): Promise<{ ok: boolean; error?: string; label?: string }> {
+    if (!this.lastFaceLandmarks || this.lastFaceLandmarks.length === 0) {
+      return { ok: false, error: 'No live face detected. Enable Face Detection and look at the camera first.' };
+    }
+    const res = await faceRecognitionService.enrollFace({
+      label,
+      landmarks: this.lastFaceLandmarks,
+      consentConfirmed,
+    });
+    if (!res.ok) return { ok: false, error: res.error };
+    this.emit();
+    return { ok: true, label: res.profile.label };
+  }
+
   async analyzeCurrentFrameWithCloud(prompt: string): Promise<VisionAnalysisResponse | null> {
-    if (!this.attachedVideo || this.cameraManager.getStatus() !== 'active') {
+    const activeVideo = this.getActiveVideoElement();
+    if (!activeVideo || this.cameraManager.getStatus() !== 'active') {
       this.cloudError = 'Start the camera first to capture a snapshot for vision analysis.';
       this.emit();
       return null;
@@ -712,7 +855,7 @@ class VisionOrchestratorImpl {
           : this.settings.processingQuality === 'high'
             ? 1280
             : 960;
-      const snap = this.frameCapture.exportSnapshotDataUrl(this.attachedVideo, {
+      const snap = this.frameCapture.exportSnapshotDataUrl(activeVideo, {
         maxWidth,
         quality: 0.8,
         mirror: false,
@@ -785,12 +928,13 @@ class VisionOrchestratorImpl {
         this.gesturePulse = Math.max(0, this.gesturePulse - 0.045);
       }
 
+      const videoEl = this.getActiveVideoElement();
       if (
-        this.isVideoFrameReady(this.attachedVideo) &&
+        this.isVideoFrameReady(videoEl) &&
         now - this.lastProcessTimeMs >= targetIntervalMs
       ) {
         this.lastProcessTimeMs = now;
-        await this.processFrame(this.attachedVideo, now);
+        await this.processFrame(videoEl, now);
       }
 
       if (this.loopRunning) {
@@ -823,7 +967,7 @@ class VisionOrchestratorImpl {
       this.loopRunning &&
         this.cameraManager.getStatus() === 'active' &&
         video &&
-        this.attachedVideo === video &&
+        (this.attachedVideo === video || this.headlessVideo === video) &&
         video.isConnected &&
         video.readyState >= 2 &&
         !video.paused &&
@@ -866,9 +1010,11 @@ class VisionOrchestratorImpl {
 
     let objects = this.snapshot.objects;
     let disappearedObjects = this.snapshot.disappearedObjects;
+    let animals: DetectedAnimal[] = this.snapshot.animals;
     let hands = this.snapshot.hands;
     let latestGesture = this.snapshot.latestGesture;
     let faces = this.snapshot.faces;
+    let recognizedFaces: RecognizedFaceMatch[] = this.snapshot.recognizedFaces;
     let poses = this.snapshot.poses;
     let codes = this.snapshot.codes;
     let colorShape = this.snapshot.colorShape;
@@ -930,6 +1076,12 @@ class VisionOrchestratorImpl {
         } else {
           objects = raw;
           disappearedObjects = [];
+        }
+
+        if (modules.animalRecognition) {
+          animals = this.animalService.process(objects, Math.max(0.32, this.settings.confidenceThreshold - 0.05)).animals;
+        } else {
+          animals = [];
         }
       } catch (err) {
         this.loadingModules.delete('objectDetection');
@@ -1016,6 +1168,19 @@ class VisionOrchestratorImpl {
         if (!this.isVideoFrameReady(video)) return;
         const result = faceModel.detectForVideo(mpFrame.canvas, ts);
         faces = this.faceService.process(result, modules.facialExpression);
+        const firstLm = result.faceLandmarks?.[0];
+        this.lastFaceLandmarks = firstLm ? firstLm.map((p) => ({ x: p.x, y: p.y, z: p.z })) : null;
+        if (modules.faceRecognition && result.faceLandmarks && result.faceLandmarks.length > 0) {
+          await faceRecognitionService.ensureLoaded();
+          recognizedFaces = result.faceLandmarks.map((lm, idx) =>
+            faceRecognitionService.matchFace(
+              faces[idx]?.id ?? `face-${idx + 1}`,
+              lm.map((p) => ({ x: p.x, y: p.y, z: p.z })),
+            ),
+          );
+        } else {
+          recognizedFaces = [];
+        }
         if (mirror) {
           faces = faces.map((f) => ({
             ...f,
@@ -1099,9 +1264,11 @@ class VisionOrchestratorImpl {
       timestampMs: nowMs,
       objects,
       disappearedObjects,
+      animals,
       hands,
       latestGesture,
       faces,
+      recognizedFaces,
       poses,
       codes,
       colorShape,

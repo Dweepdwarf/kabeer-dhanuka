@@ -6,14 +6,24 @@ export type CameraStatus =
   | 'error'
   | 'disconnected';
 
+export type ContinuousCameraState =
+  | 'OFF'
+  | 'STARTING'
+  | 'ACTIVE'
+  | 'ANALYSING'
+  | 'PAUSED'
+  | 'ERROR';
+
 export type ResolutionPreset = 'auto' | '360p' | '480p' | '720p' | '1080p' | 'max';
 
 export type VisionModuleKey =
   | 'objectDetection'
   | 'objectTracking'
+  | 'animalRecognition'
   | 'handTracking'
   | 'gestureRecognition'
   | 'faceDetection'
+  | 'faceRecognition'
   | 'facialExpression'
   | 'poseTracking'
   | 'sceneUnderstanding'
@@ -94,6 +104,29 @@ export interface DetectedObject {
   framesSeen?: number;
 }
 
+export interface DetectedAnimal {
+  id: string;
+  species: string;
+  rawLabel: string;
+  animalGroup: 'domestic' | 'bird' | 'livestock' | 'wildlife';
+  confidence: number;
+  uncertainty: 'high-confidence' | 'moderate' | 'uncertain';
+  bbox: BoundingBox;
+  positionLabel: string;
+  movementState: ObjectMovementState;
+  movementDirection: string;
+  lastSeenMs: number;
+}
+
+export interface RecognizedFaceMatch {
+  faceId: string;
+  isKnown: boolean;
+  profileId: string | null;
+  label: string;
+  similarity: number;
+  note: string;
+}
+
 export type HandGestureName =
   | 'None'
   | 'Open palm'
@@ -110,8 +143,16 @@ export type HandGestureName =
   | 'OK sign'
   | 'Stop gesture'
   | 'Hand waving'
+  | 'Two-finger scroll'
+  | 'Palm cursor'
+  | 'Finger tap'
+  | 'Thumb shortcut'
+  | 'Swipe left'
+  | 'Swipe right'
   | 'Two-hand open palms'
-  | 'Two-hand spread';
+  | 'Two-hand spread'
+  | 'Two-hand pinch'
+  | 'Two-hand close fists';
 
 export interface TrackedHand {
   index: number;
@@ -256,9 +297,11 @@ export interface VisualMemoryEntry {
 export interface VisionModuleSettings {
   objectDetection: boolean;
   objectTracking: boolean;
+  animalRecognition: boolean;
   handTracking: boolean;
   gestureRecognition: boolean;
   faceDetection: boolean;
+  faceRecognition: boolean;
   facialExpression: boolean;
   poseTracking: boolean;
   sceneUnderstanding: boolean;
@@ -280,6 +323,8 @@ export interface VisionSettings {
   periodicCloudIntervalSec: number; // 5..60
   sphereReactionsEnabled: boolean;
   gestureActionsEnabled: boolean;
+  globalGestureControlEnabled?: boolean;
+  youtubeGesturesEnabled?: boolean;
 }
 
 export interface VisionRuntimeTelemetry {
@@ -299,9 +344,11 @@ export interface VisionFrameSnapshot {
   timestampMs: number;
   objects: DetectedObject[];
   disappearedObjects: DetectedObject[];
+  animals: DetectedAnimal[];
   hands: TrackedHand[];
   latestGesture: GestureEvent | null;
   faces: TrackedFace[];
+  recognizedFaces: RecognizedFaceMatch[];
   poses: TrackedPose[];
   codes: DecodedCode[];
   colorShape: ColorShapeResult | null;
@@ -320,6 +367,36 @@ export interface VisionAnalysisResponse {
   timestampIso: string;
 }
 
+export interface SpatialManipulationState {
+  handCount: number;
+  activeHandedness: 'Left' | 'Right' | 'Both' | 'Unknown';
+  confidence: number;
+  isOpenPalm: boolean;
+  isPinching: boolean;
+  isClosedFist: boolean;
+  isPointing: boolean;
+  isTwoFingerScroll: boolean;
+  isPalmCursor: boolean;
+  isThumbShortcut: boolean;
+  fingerTapTriggered: boolean;
+  twoHandPinchActive: boolean;
+  twoHandOpenPalmsActive: boolean;
+  twoHandClosedFistsActive: boolean;
+  scrollDeltaY: number;
+  depthScaleDelta: number;
+  palmCursor: { x: number; y: number } | null;
+  swipeDirection: 'left' | 'right' | null;
+  dragDeltaX: number;
+  dragDeltaY: number;
+  rotationDeltaDeg: number;
+  twoHandScaleDelta: number;
+  twoHandRotationDeltaDeg: number;
+  pointer: { x: number; y: number } | null;
+  activeGesture: string;
+  locked: boolean;
+  timestampMs: number;
+}
+
 export interface VisionSphereSignal {
   cameraActive: boolean;
   handCount: number;
@@ -327,6 +404,7 @@ export interface VisionSphereSignal {
   gesturePulse: number; // 0..1 decaying pulse on gesture detection
   lastGesture: HandGestureName;
   analyzing: boolean;
+  exclusiveControlActive?: boolean;
 }
 
 export const DEFAULT_VISION_SETTINGS: VisionSettings = {
@@ -336,7 +414,7 @@ export const DEFAULT_VISION_SETTINGS: VisionSettings = {
     resolution: '720p',
     frameRate: 24,
     mirror: true,
-    previewVisible: true,
+    previewVisible: false,
     brightness: null,
     contrast: null,
     saturation: null,
@@ -346,9 +424,11 @@ export const DEFAULT_VISION_SETTINGS: VisionSettings = {
   modules: {
     objectDetection: true,
     objectTracking: true,
+    animalRecognition: true,
     handTracking: true,
     gestureRecognition: true,
     faceDetection: false,
+    faceRecognition: false,
     facialExpression: false,
     poseTracking: false,
     sceneUnderstanding: true,
@@ -366,4 +446,6 @@ export const DEFAULT_VISION_SETTINGS: VisionSettings = {
   periodicCloudIntervalSec: 15,
   sphereReactionsEnabled: true,
   gestureActionsEnabled: false,
+  globalGestureControlEnabled: false,
+  youtubeGesturesEnabled: false,
 };

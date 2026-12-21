@@ -23,7 +23,7 @@ export const PREFERRED_PRIMARY_MODEL = 'nvidia/nemotron-3.5-super-vl:free';
 export const FAILOVER_SWITCH_NOTICE =
   'Automatic model switching is disabled. VISION uses only nvidia/nemotron-3.5-super-vl:free.';
 export const ALL_FREE_UNAVAILABLE_NOTICE =
-  'The central model (nvidia/nemotron-3.5-super-vl:free) is currently rate-limited or temporarily unavailable on OpenRouter. VISION will not silently switch to another LLM — please wait a moment and retry.';
+  'Nemotron is temporarily busy. Retrying shortly. VISION will not silently switch to another LLM.';
 
 const DEFAULT_MAX_CONCURRENCY = 3;
 const DEFAULT_CACHE_TTL_MS = 60_000;
@@ -75,6 +75,8 @@ export interface NeuralRequestBase {
   budget?: NeuralBudget;
   /** Internal tag for telemetry / deduplication scoping. */
   purpose?: string;
+  /** Scheduling priority so user-facing chat always runs ahead of background jobs. */
+  priority?: 'high' | 'normal' | 'background';
 }
 
 export interface NeuralCompletionRequest extends NeuralRequestBase {
@@ -299,20 +301,35 @@ interface InternalModelStat extends ModelRuntimeMetrics {
 }
 
 interface QueueWaiter {
+  priority: 'high' | 'normal' | 'background';
   resolve: () => void;
   reject: (err: Error) => void;
   signal?: AbortSignal;
 }
+
+const NEURAL_PRIORITY_RANK: Record<'high' | 'normal' | 'background', number> = {
+  high: 0,
+  normal: 1,
+  background: 2,
+};
 
 interface CacheEntry {
   value: NeuralCompletionResponse;
   expiresAtMs: number;
 }
 
-function backoffWithJitterMs(attempt: number, baseMs = 250, maxMs = 2_000): number {
-  const exp = Math.min(maxMs, baseMs * Math.pow(2, attempt));
-  const jitter = Math.floor(Math.random() * Math.min(250, exp * 0.4));
-  return exp + jitter;
+function backoffWithJitterMs(
+  attempt: number,
+  baseMs = 250,
+  maxMs = 2_000,
+  retryAfterMs?: number | null,
+): number {
+  const exp =
+    typeof retryAfterMs === 'number' && Number.isFinite(retryAfterMs) && retryAfterMs > 0
+      ? Math.min(maxMs, retryAfterMs)
+      : Math.min(maxMs, baseMs * Math.pow(2, attempt));
+  const jitter = Math.floor(Math.random() * Math.min(250, Math.max(1, exp * 0.4)));
+  return Math.min(maxMs, exp + jitter);
 }
 
 function sleepAbortable(ms: number, signal?: AbortSignal): Promise<void> {
@@ -605,25 +622,37 @@ export class NeuralRequestManager {
     };
   }
 
-  private async acquireSlot(signal?: AbortSignal): Promise<void> {
+  public cancelQueuedRequests(priority?: 'high' | 'normal' | 'background'): number {
+    let cancelled = 0;
+    for (let i = this.queue.length - 1; i >= 0; i -= 1) {
+      const waiter = this.queue[i];
+      if (priority && waiter.priority !== priority) continue;
+      this.queue.splice(i, 1);
+      waiter.reject(new Error('Request cancelled while queued.'));
+      cancelled += 1;
+    }
+    return cancelled;
+  }
+
+  private async acquireSlot(
+    signal?: AbortSignal,
+    priority: 'high' | 'normal' | 'background' = 'normal',
+  ): Promise<void> {
     if (signal?.aborted) {
       throw new Error('Request cancelled.');
     }
-    if (this.inFlightCount < this.maxConcurrency) {
+    if (this.inFlightCount < this.maxConcurrency && this.queue.length === 0) {
       this.inFlightCount += 1;
       return;
     }
     await new Promise<void>((resolve, reject) => {
-      const waiter: QueueWaiter = { resolve, reject, signal };
       const onAbort = () => {
         const idx = this.queue.indexOf(waiter);
         if (idx >= 0) this.queue.splice(idx, 1);
         reject(new Error('Request cancelled while queued.'));
       };
-      if (signal) {
-        signal.addEventListener('abort', onAbort, { once: true });
-      }
-      this.queue.push({
+      const waiter: QueueWaiter = {
+        priority,
         signal,
         resolve: () => {
           signal?.removeEventListener('abort', onAbort);
@@ -634,7 +663,19 @@ export class NeuralRequestManager {
           signal?.removeEventListener('abort', onAbort);
           reject(err);
         },
-      });
+      };
+      if (signal) {
+        signal.addEventListener('abort', onAbort, { once: true });
+      }
+      const rank = NEURAL_PRIORITY_RANK[priority];
+      let insertAt = this.queue.length;
+      for (let i = 0; i < this.queue.length; i += 1) {
+        if (NEURAL_PRIORITY_RANK[this.queue[i].priority] > rank) {
+          insertAt = i;
+          break;
+        }
+      }
+      this.queue.splice(insertAt, 0, waiter);
     });
   }
 
@@ -847,7 +888,7 @@ export class NeuralRequestManager {
     }
 
     try {
-      await this.acquireSlot(req.signal);
+      await this.acquireSlot(req.signal, req.priority ?? (req.purpose?.includes('memory') ? 'background' : 'high'));
     } catch {
       return {
         ok: false,
@@ -1050,9 +1091,9 @@ export class NeuralRequestManager {
           };
         }
 
-        // Brief exponential backoff with jitter before failing over to next distinct free model
+        // Respect Retry-After or exponential backoff with jitter before retrying
         if (i < maxCandidates - 1 && (kind === 'rate_limit' || kind === 'provider_outage' || kind === 'timeout' || kind === 'stream_error')) {
-          await sleepAbortable(backoffWithJitterMs(i, 120, 800), req.signal);
+          await sleepAbortable(backoffWithJitterMs(i, 250, 5_000, retryAfterMs), req.signal);
         }
       }
 

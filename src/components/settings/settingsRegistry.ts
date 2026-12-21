@@ -6,6 +6,7 @@ import {
   Database,
   Info,
   LayoutGrid,
+  Orbit,
   Palette,
   ShieldCheck,
   Terminal,
@@ -18,6 +19,7 @@ export type SettingsSectionId =
   | 'intelligence'
   | 'voice'
   | 'vision'
+  | 'spatial'
   | 'memory'
   | 'pc'
   | 'security'
@@ -47,7 +49,7 @@ export const SETTINGS_SECTIONS: SettingsSectionMeta[] = [
     id: 'intelligence',
     label: 'Intelligence',
     shortLabel: 'Intelligence',
-    description: 'NVIDIA Nemotron 3.5 Super VL and 22 specialist brain roles',
+    description: 'NVIDIA Direct primary model, OpenRouter full catalog, and 22 specialist brain roles',
     icon: Brain,
     group: 'core',
   },
@@ -61,10 +63,18 @@ export const SETTINGS_SECTIONS: SettingsSectionMeta[] = [
   },
   {
     id: 'vision',
-    label: 'Vision & Spatial Interface',
+    label: 'Vision & Camera',
     shortLabel: 'Vision',
     description: 'Camera pipeline, tracking, custom gestures, and emergency kill switch',
     icon: Camera,
+    group: 'capabilities',
+  },
+  {
+    id: 'spatial',
+    label: 'Spatial Interface',
+    shortLabel: 'Spatial / AR',
+    description: 'Crimson hologram mode, 3D models, GLB/GLTF import, hand calibration, and WebXR AR',
+    icon: Orbit,
     group: 'capabilities',
   },
   {
@@ -87,7 +97,7 @@ export const SETTINGS_SECTIONS: SettingsSectionMeta[] = [
     id: 'security',
     label: 'Connections & Security',
     shortLabel: 'Connections',
-    description: 'Encrypted vault for OpenRouter and ElevenLabs credentials',
+    description: 'NVIDIA Direct (primary), OpenRouter (secondary, 600+ models), and ElevenLabs vault',
     icon: ShieldCheck,
     group: 'system',
   },
@@ -137,12 +147,13 @@ export const SETTINGS_SEARCH_INDEX: SettingsSearchItem[] = [
   { id: 'voice-convo', label: 'Conversation Modes & Microphone', description: 'Push-to-talk, wake word, continuous mode, and live mic test', section: 'voice', subTab: 'conversation', keywords: ['mic', 'microphone', 'wake word', 'push to talk', 'continuous', 'vad', 'hotkey', 'dsp'] },
   { id: 'voice-personality', label: 'Personality & Response Style', description: 'Warmth, formality, humour, conciseness, emotional expression', section: 'voice', subTab: 'personality', keywords: ['personality', 'warmth', 'formality', 'humor', 'humour', 'conciseness', 'tone', 'style'] },
   { id: 'vision-camera', label: 'Camera Selection & Preview', description: 'Live camera preview, resolution, permissions, and kill switch', section: 'vision', keywords: ['camera', 'webcam', 'preview', 'kill switch', 'mediapipe', 'resolution'] },
-  { id: 'vision-gestures', label: 'Hand, Face, Object & Pose Tracking', description: 'Gesture sensitivity, custom gestures, and spatial settings', section: 'vision', keywords: ['hand', 'face', 'pose', 'object', 'gesture', 'spatial', 'ar', 'webxr', 'hologram'] },
+  { id: 'vision-gestures', label: 'Hand, Face, Object & Pose Tracking', description: 'Gesture sensitivity, custom gestures, and spatial settings', section: 'vision', keywords: ['hand', 'face', 'pose', 'object', 'gesture'] },
+  { id: 'spatial-holo', label: 'Hologram Mode & AR Settings', description: 'Crimson rendering quality, brightness, particles, grid, GLB/GLTF library, and WebXR AR', section: 'spatial', keywords: ['spatial', 'hologram', 'ar', 'augmented reality', 'webxr', 'gltf', 'glb', '3d', 'calibration', 'particles'] },
   { id: 'mem-records', label: 'Memory Records & Search', description: 'Inspect, edit, delete, import, and export saved memories', section: 'memory', keywords: ['memory', 'history', 'recall', 'search', 'delete', 'export', 'import', 'long-term'] },
   { id: 'mem-privacy', label: 'Private Mode & Sync', description: 'Pause persistence, manage connected devices, offline mode', section: 'memory', keywords: ['private', 'incognito', 'sync', 'devices', 'offline', 'retention', 'wipe'] },
   { id: 'pc-perms', label: 'PC Operator Permissions', description: 'Allowed, ask before action, blocked policies and kill switch', section: 'pc', keywords: ['pc', 'automation', 'operator', 'permissions', 'files', 'scripts', 'browser', 'downloads'] },
   { id: 'pc-audit', label: 'Automation Audit Chain', description: 'Hash-chained action history and undo controls', section: 'pc', keywords: ['audit', 'undo', 'history', 'macros', 'kill switch'] },
-  { id: 'sec-keys', label: 'API Keys & Encrypted Vault', description: 'Manage OpenRouter API key, ElevenLabs API key, and Voice ID', section: 'security', keywords: ['api', 'key', 'secret', 'vault', 'openrouter', 'elevenlabs', 'voice id', 'encryption', 'security'] },
+  { id: 'sec-keys', label: 'AI Providers, All OpenRouter Models & Vault', description: 'NVIDIA Direct primary, choose any of 600+ OpenRouter models, ElevenLabs API key, and Voice ID', section: 'security', keywords: ['api', 'key', 'secret', 'vault', 'openrouter', 'nvidia', 'direct', 'failover', 'provider', 'models', 'catalog', 'claude', 'gpt', 'gemini', 'deepseek', 'elevenlabs', 'voice id', 'encryption', 'security'] },
   { id: 'app-sphere', label: 'Atomic Particle Sphere Studio', description: 'Customize sphere density, orbits, layers, palettes, and speed', section: 'appearance', keywords: ['sphere', 'particle', 'orbital', 'color', 'palette', 'threejs', 'glow', 'layers'] },
   { id: 'app-ui', label: 'Theme, Density, Motion & Sound', description: 'Crimson accent, compact density, reduced motion, chimes', section: 'appearance', keywords: ['theme', 'crimson', 'accent', 'density', 'motion', 'reduced motion', 'sound', 'chime', 'clock', 'notifications'] },
   { id: 'diag-sys', label: 'System Resources & Hardware', description: 'Real CPU, RAM, WebGL renderer, and target hardware profile', section: 'diagnostics', keywords: ['cpu', 'ram', 'memory', 'gpu', 'webgl', 'hardware', 'ryzen', 'rtx', 'network', 'performance'] },
@@ -165,6 +176,10 @@ export function mapLegacyTabToSection(tab?: SettingsTab): SettingsSectionId {
     case 'vision':
     case 'camera-vision':
       return 'vision';
+    case 'spatial':
+    case 'hologram':
+    case 'ar':
+      return 'spatial';
     case 'database':
     case 'privacy':
       return 'memory';

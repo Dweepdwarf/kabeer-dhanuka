@@ -284,6 +284,7 @@ export async function extractStructuredIntelligenceWithOpenRouter(params: {
       siteUrl: params.siteUrl,
       cacheable: true,
       purpose: 'memory_extraction',
+      priority: 'background',
     });
     if (!result.ok) return EMPTY_EXTRACTION;
     return parseStructuredIntelligence(result.text, params.emotionalMemoryEnabled);
@@ -339,6 +340,7 @@ export async function extractMemoryCandidatesWithOpenRouter(
       timeoutMs: 15_000,
       cacheable: true,
       purpose: 'legacy_memory_extraction',
+      priority: 'background',
     });
     if (!result.ok) return [];
     const raw = stripFences(result.text ?? '');

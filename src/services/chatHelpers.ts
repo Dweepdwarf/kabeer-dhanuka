@@ -269,8 +269,7 @@ export function classifyOpenRouterError(
     return {
       status: 429,
       code: 'RATE_LIMITED',
-      message:
-        'OpenRouter rate limit reached. Wait a moment or let JARVIS fail over to another free model.',
+      message: 'Nemotron is temporarily busy. Retrying shortly.',
       retryable: true,
     };
   }

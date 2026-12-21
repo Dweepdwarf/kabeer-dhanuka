@@ -154,7 +154,7 @@ export const ApiSecretsPanel: React.FC<ApiSecretsPanelProps> = ({ onCredentialsC
         <div>
           <h2 className="text-[16px] font-medium text-[#F2F2F5]">Security &amp; Connections</h2>
           <p className="mt-1 max-w-[65ch] text-[12px] text-[#8B8B96]">
-            Central API Keys manager for VISION. Only three external credentials are used: OpenRouter (NVIDIA Nemotron 3.5 Super VL), ElevenLabs API Key, and ElevenLabs Voice ID.
+            Central API Keys manager for VISION. Authorized external credentials: NVIDIA Direct (primary), OpenRouter (secondary, full catalog), ElevenLabs API Key, and ElevenLabs Voice ID.
           </p>
         </div>
         <div className="flex items-center gap-1.5 text-[11px] text-emerald-400">

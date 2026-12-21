@@ -157,7 +157,7 @@ export async function executeMultiBrainTask(params: {
       const modelB = eligible.find((c) => c.id !== modelA)?.id ?? route.fallbackModel;
 
       entry.stage = 'analyzing';
-      const targets = modelB ? [modelA, modelB] : [modelA];
+      const targets = Array.from(new Set(modelB ? [modelA, modelB] : [modelA]));
       const results = await Promise.all(
         targets.map(async (modelId, idx) => {
           const stepStart = Date.now();

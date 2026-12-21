@@ -70,7 +70,7 @@ export interface IAssistantModelService {
 export interface SpeechRecognitionCallbacks {
   onInterim?: (text: string) => void;
   onFinal: (text: string) => void;
-  onError?: (error: string) => void;
+  onError?: (error: string, code?: string) => void;
   onEnd?: () => void;
 }
 
@@ -79,7 +79,11 @@ export interface ISpeechRecognitionService {
   startWakeWordListener(
     keyword: string,
     onDetected: (trailingCommand: string) => void,
-    options?: { lang?: string; onInterim?: (text: string) => void; onError?: (err: string) => void },
+    options?: {
+      lang?: string;
+      onInterim?: (text: string) => void;
+      onError?: (err: string, code?: string) => void;
+    },
   ): void;
   startCommandCapture(callbacks: SpeechRecognitionCallbacks, options?: { lang?: string }): void;
   stop(): void;

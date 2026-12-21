@@ -16,15 +16,29 @@ import {
 import {
   buildUnifiedVisionSystemPrompt,
   getCentralModelConfig,
+  getProviderRoutingPolicy,
+  NVIDIA_DIRECT_BASE_URL,
+  NVIDIA_DIRECT_DEFAULT_MODEL_ID,
   updateCentralModelConfig,
+  updateProviderRoutingPolicy,
   VISION_CENTRAL_MODEL_ID,
   VISION_EMOTIONS_22,
   VISION_IDENTITY_PROFILE,
 } from './src/config/visionModelConfig.ts';
 import {
   callVisionUnifiedModel,
+  cancelQueuedRequests,
   checkCentralModelAvailability,
   getApiHealthSnapshot,
+  getCachedNvidiaModels,
+  getCachedOpenRouterCatalogCount,
+  getProviderHealthSnapshot,
+  getQueueSnapshot,
+  listOpenRouterCatalogModels,
+  NEMOTRON_BUSY_MESSAGE,
+  redactPotentialSecrets,
+  resetProviderHealth,
+  testNvidiaDirectConnection,
   type VisionMediaAttachment,
   VisionApiError,
 } from './src/services/visionUnifiedClient.ts';
@@ -142,6 +156,7 @@ import {
   runMemorySync,
 } from './src/services/memory/syncEngineV2.ts';
 import {
+  classifyPayloadPrivacy,
   evaluatePrivacyGate,
   getLastEgressStatus,
 } from './src/services/memory/privacyRouter.ts';
@@ -171,6 +186,7 @@ import {
   listElevenLabsVoices,
   sanitizeElevenLabsVoiceId,
   streamElevenLabsTts,
+  transcribeAudioWithElevenLabs,
   verifyElevenLabsKey,
 } from './src/services/voice/elevenLabsService.ts';
 import {
@@ -450,7 +466,8 @@ async function startServer() {
   app.use((req, res, next) => {
     if (
       req.path === '/api/vision/analyze' ||
-      req.path === '/api/voice/custom-voice/recordings'
+      req.path === '/api/voice/custom-voice/recordings' ||
+      req.path === '/api/voice/stt'
     ) {
       next();
       return;
@@ -466,6 +483,7 @@ async function startServer() {
   app.get('/api/voice/status', optionalAuth, async (req: AuthRequest, res) => {
     const scopeKey = getScopeFromReq(req);
     const openRouterStatus = credentialVault.getStatus(scopeKey, 'openrouter');
+    const nvidiaStatus = credentialVault.getStatus(scopeKey, 'nvidia');
     const elevenLabsStatus = credentialVault.getStatus(scopeKey, 'elevenlabs');
     const voiceIdStatus = credentialVault.getStatus(scopeKey, 'elevenlabs_voice_id');
     const voiceSettings = loadVoiceSettings(scopeKey);
@@ -476,16 +494,42 @@ async function startServer() {
     );
     const prefs = getUserAiPreferences(scopeKey);
     const localAudioEngine = getLocalAudioEngineStatus();
+    const policy = getProviderRoutingPolicy();
+    const nvidiaReady = nvidiaStatus.configured && policy.nvidiaEnabled;
+    const openRouterReady = openRouterStatus.configured && policy.openrouterEnabled;
+    const activeProvider: 'nvidia' | 'openrouter' | null =
+      policy.primaryProvider === 'nvidia'
+        ? nvidiaReady
+          ? 'nvidia'
+          : openRouterReady
+            ? 'openrouter'
+            : null
+        : openRouterReady
+          ? 'openrouter'
+          : nvidiaReady
+            ? 'nvidia'
+            : null;
+    const activeModel =
+      activeProvider === 'nvidia'
+        ? policy.nvidiaModelId
+        : activeProvider === 'openrouter'
+          ? policy.openrouterModelId
+          : policy.primaryProvider === 'nvidia'
+            ? policy.nvidiaModelId
+            : policy.openrouterModelId;
 
     const notes = elevenLabsStatus.configured
-      ? 'ElevenLabs is the exclusive TTS provider (Flash v2.5 for EN/HI, v3 for UR/AS). No fallback voice providers are active.'
+      ? 'ElevenLabs is the exclusive TTS provider (Flash v2.5 for EN/HI, v3 for UR/AS) and backs server-side STT fallback.'
       : 'ElevenLabs API key is not configured. Add it in Settings → Security & Connections → API Keys to enable voice generation.';
 
     res.json({
       ok: true,
+      nvidiaConfigured: nvidiaStatus.configured,
+      nvidiaSource: nvidiaStatus.source,
       openRouterConfigured: openRouterStatus.configured,
       openRouterSource: openRouterStatus.source,
       elevenLabsConfigured: elevenLabsStatus.configured,
+      elevenLabsSttAvailable: elevenLabsStatus.configured,
       elevenLabsSource: elevenLabsStatus.source,
       elevenLabsVoiceId: effectiveVoiceId,
       elevenLabsVoiceIdSource: voiceIdStatus.source,
@@ -504,10 +548,15 @@ async function startServer() {
       nativeVoiceProfileId: prefs.nativeVoiceProfileId,
       defaultSpeakingStyle: prefs.defaultSpeakingStyle,
       localAudioEngine,
-      chatConfigured: openRouterStatus.configured,
-      chatProvider: openRouterStatus.configured ? 'openrouter' : null,
-      chatModel: VISION_CENTRAL_MODEL_ID,
-      fallbackModel: null,
+      chatConfigured: Boolean(activeProvider),
+      chatProvider: activeProvider,
+      chatModel: activeModel,
+      fallbackModel:
+        activeProvider === 'nvidia' && openRouterReady
+          ? policy.openrouterModelId
+          : activeProvider === 'openrouter' && nvidiaReady
+            ? policy.nvidiaModelId
+            : null,
       languages: {
         supported: ['en-GB', 'en-IN', 'hi-IN', 'ur-PK', 'as-IN'],
         planned: [],
@@ -579,6 +628,13 @@ async function startServer() {
       });
       return;
     }
+    if (provider === 'nvidia' && (/^sk-or-/i.test(apiKey) || /^postgres(ql)?:\/\//i.test(apiKey))) {
+      res.status(400).json({
+        code: 'INVALID_API_KEY',
+        error: 'Invalid NVIDIA Direct API key format. Expected an NVIDIA Build key (usually starting with "nvapi-").',
+      });
+      return;
+    }
     if (provider === 'elevenlabs_voice_id' && !/^[a-zA-Z0-9_-]{4,64}$/.test(apiKey)) {
       res.status(400).json({
         code: 'INVALID_VOICE_ID',
@@ -625,6 +681,26 @@ async function startServer() {
           return;
         }
         verification = { ok: true, info: testRes.info };
+      } else if (provider === 'nvidia') {
+        const nvRes = await testNvidiaDirectConnection(apiKey);
+        if (!nvRes.ok) {
+          res.status(nvRes.httpStatus === 401 ? 401 : nvRes.httpStatus === 403 ? 403 : 502).json({
+            code: nvRes.httpStatus === 401 ? 'AUTH_FAILED' : 'PROVIDER_ERROR',
+            error: nvRes.error || 'Unable to verify NVIDIA Direct API key.',
+            verified: false,
+          });
+          return;
+        }
+        verification = {
+          ok: true,
+          info: {
+            provider: 'nvidia',
+            modelId: nvRes.modelId,
+            modelAvailable: nvRes.modelAvailable,
+            latencyMs: nvRes.latencyMs,
+            modelsCount: nvRes.models.length,
+          },
+        };
       } else {
         verification = { ok: true };
       }
@@ -635,6 +711,8 @@ async function startServer() {
       if (provider === 'openrouter') {
         neuralRequestManager.resetState();
         clearProviderCooldowns(scopeKey, 'openrouter');
+      } else if (provider === 'nvidia') {
+        resetProviderHealth('nvidia');
       } else if (provider === 'elevenlabs_voice_id') {
         saveVoiceSettings(scopeKey, { elevenLabsVoiceId: apiKey });
       }
@@ -664,6 +742,11 @@ async function startServer() {
     }
     const scopeKey = getScopeFromReq(req);
     const removed = credentialVault.removeSecret(scopeKey, provider);
+    if (provider === 'nvidia') {
+      resetProviderHealth('nvidia');
+    } else if (provider === 'openrouter') {
+      resetProviderHealth('openrouter');
+    }
     res.json({
       ok: true,
       removed,
@@ -762,6 +845,39 @@ async function startServer() {
         message,
         voice: match,
         status: credentialVault.getStatus(scopeKey, 'elevenlabs_voice_id'),
+      });
+      return;
+    }
+
+    if (provider === 'nvidia') {
+      const nvRes = await testNvidiaDirectConnection(keyToTest);
+      if (!suppliedKey) {
+        credentialVault.recordVerification(
+          scopeKey,
+          'nvidia',
+          nvRes.ok,
+          nvRes.ok ? null : (nvRes.error ?? 'Connection test failed.'),
+        );
+      }
+      if (!nvRes.ok) {
+        res.status(nvRes.httpStatus === 401 ? 401 : nvRes.httpStatus === 403 ? 403 : 502).json({
+          ok: false,
+          provider: 'nvidia',
+          error: nvRes.error || 'NVIDIA Direct connection test failed.',
+          latencyMs: nvRes.latencyMs,
+        });
+        return;
+      }
+      res.json({
+        ok: true,
+        provider: 'nvidia',
+        info: {
+          modelId: nvRes.modelId,
+          modelAvailable: nvRes.modelAvailable,
+          latencyMs: nvRes.latencyMs,
+          models: nvRes.models,
+        },
+        status: credentialVault.getStatus(scopeKey, 'nvidia'),
       });
       return;
     }
@@ -1552,6 +1668,65 @@ async function startServer() {
     const sent = broadcastBargeInToAudioEngine();
     res.json({ ok: true, sentToLocalEngine: sent });
   });
+
+  // --- ElevenLabs Speech-to-Text fallback (used when browser Web Speech API is unavailable/blocked) ---
+  app.post(
+    '/api/voice/stt',
+    express.json({ limit: '15mb' }),
+    optionalAuth,
+    async (req: AuthRequest, res) => {
+      const scopeKey = getScopeFromReq(req);
+      const apiKey = credentialVault.getSecret(scopeKey, 'elevenlabs');
+      if (!apiKey) {
+        res.status(503).json({
+          ok: false,
+          code: 'ELEVENLABS_KEY_MISSING',
+          error: 'ElevenLabs API key is not configured for speech-to-text fallback.',
+        });
+        return;
+      }
+
+      const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+      const rawB64 = typeof body.audioBase64 === 'string' ? body.audioBase64.trim() : '';
+      if (!rawB64) {
+        res.status(400).json({ ok: false, code: 'EMPTY_AUDIO', error: 'audioBase64 is required.' });
+        return;
+      }
+
+      const stripped = rawB64.includes(',') ? rawB64.slice(rawB64.indexOf(',') + 1) : rawB64;
+      let audioBuffer: Buffer;
+      try {
+        audioBuffer = Buffer.from(stripped, 'base64');
+      } catch {
+        res.status(400).json({ ok: false, code: 'INVALID_AUDIO', error: 'Invalid base64 audio payload.' });
+        return;
+      }
+
+      const result = await transcribeAudioWithElevenLabs({
+        apiKey,
+        audioBuffer,
+        mimeType: typeof body.mimeType === 'string' ? body.mimeType : 'audio/webm',
+        language: typeof body.language === 'string' ? body.language : undefined,
+      });
+
+      if (!result.ok) {
+        res.status(result.status).json({
+          ok: false,
+          code: result.code,
+          error: result.message,
+        });
+        return;
+      }
+
+      res.json({
+        ok: true,
+        text: result.text,
+        languageCode: result.languageCode,
+        modelId: result.modelId,
+        latencyMs: result.latencyMs,
+      });
+    },
+  );
 
   app.get('/api/v2/voice/events', (req, res) => {
     res.setHeader('Content-Type', 'text/event-stream');
@@ -2942,11 +3117,15 @@ async function startServer() {
         credentialVault.getSecret(scopeKey, 'openrouter') ||
         process.env.OPENROUTER_API_KEY?.trim() ||
         '';
-      if (!apiKey) {
+      const nvidiaApiKey =
+        credentialVault.getSecret(scopeKey, 'nvidia') ||
+        process.env.NVIDIA_API_KEY?.trim() ||
+        '';
+      if (!apiKey && !nvidiaApiKey) {
         res.status(503).json({
           code: 'MISSING_API_KEY',
           error:
-            'No OpenRouter API key is configured on the server. Set OPENROUTER_API_KEY or save it in Settings → AI Connections.',
+            'No AI provider API key is configured on the server. Set OPENROUTER_API_KEY or NVIDIA_API_KEY in Settings → Connections & Security → AI Providers.',
         });
         return;
       }
@@ -2973,6 +3152,7 @@ async function startServer() {
           message: prompt,
           attachments: [{ kind: 'image', dataUrlOrUrl: imageDataUrl }],
           apiKey,
+          nvidiaApiKey,
           temperature: visionBrain.temperature,
           isPrivate: !privateApproved && body.isPrivate === true,
           privateApproved,
@@ -2983,11 +3163,11 @@ async function startServer() {
         recordModelOutcome({
           brainId: 'vision',
           model: result.model,
-          previousModel: null,
-          reason: 'vision_analyze',
+          previousModel: result.failoverFrom?.model ?? null,
+          reason: result.failoverFrom ? 'provider_failover' : 'vision_analyze',
           ok: !result.privacyBlocked,
           elapsedMs,
-          usedFallback: false,
+          usedFallback: result.fallbackUsed,
           promptTokens: result.usage.promptTokens,
           completionTokens: result.usage.completionTokens,
           complexityLevel: 2,
@@ -3536,17 +3716,192 @@ async function startServer() {
     );
   };
 
+  const resolveNvidiaDirectKey = (req: express.Request): string => {
+    const scopeKey = getScopeFromReq(req);
+    return (
+      credentialVault.getSecret(scopeKey, 'nvidia') ||
+      process.env.NVIDIA_API_KEY?.trim() ||
+      ''
+    );
+  };
+
+  const buildProvidersOverview = (req: express.Request) => {
+    const scopeKey = getScopeFromReq(req);
+    const policy = getProviderRoutingPolicy();
+    const orStatus = credentialVault.getStatus(scopeKey, 'openrouter');
+    const nvStatus = credentialVault.getStatus(scopeKey, 'nvidia');
+    const orConfigured = Boolean(resolvePhase1OpenRouterKey(req));
+    const nvConfigured = Boolean(resolveNvidiaDirectKey(req));
+    const cachedNvModels = getCachedNvidiaModels();
+    const nvModels = cachedNvModels.length > 0
+      ? cachedNvModels
+      : Array.from(new Set([policy.nvidiaModelId, NVIDIA_DIRECT_DEFAULT_MODEL_ID]));
+
+    return {
+      policy,
+      providers: [
+        {
+          id: 'nvidia' as const,
+          name: 'NVIDIA Direct',
+          baseUrl: NVIDIA_DIRECT_BASE_URL,
+          configured: nvConfigured,
+          source: nvStatus.source,
+          maskedKey: nvStatus.maskedKey,
+          verified: nvStatus.verified,
+          lastVerifiedAt: nvStatus.lastVerifiedAt,
+          role: policy.primaryProvider === 'nvidia' ? 'primary' : policy.backupProvider === 'nvidia' ? 'backup' : 'standby',
+          enabled: policy.nvidiaEnabled,
+          modelId: policy.nvidiaModelId,
+          availableModels: nvModels,
+          catalogCount: nvModels.length,
+          health: getProviderHealthSnapshot('nvidia', nvConfigured),
+        },
+        {
+          id: 'openrouter' as const,
+          name: 'OpenRouter',
+          baseUrl: OPENROUTER_BASE_URL,
+          configured: orConfigured,
+          source: orStatus.source,
+          maskedKey: orStatus.maskedKey,
+          verified: orStatus.verified,
+          lastVerifiedAt: orStatus.lastVerifiedAt,
+          role: policy.primaryProvider === 'openrouter' ? 'primary' : policy.backupProvider === 'openrouter' ? 'backup' : 'standby',
+          enabled: policy.openrouterEnabled,
+          modelId: policy.openrouterModelId,
+          availableModels: [policy.openrouterModelId],
+          catalogCount: getCachedOpenRouterCatalogCount(),
+          health: getProviderHealthSnapshot('openrouter', orConfigured),
+        },
+      ],
+    };
+  };
+
+  // --- Independent AI Providers Management (NVIDIA Direct primary + OpenRouter secondary with 600+ catalog) ---
+  app.get('/api/v2/providers', optionalAuth, (req, res) => {
+    res.json({
+      ok: true,
+      ...buildProvidersOverview(req),
+    });
+  });
+
+  app.get('/api/v2/providers/openrouter/models', optionalAuth, async (req, res) => {
+    const forceRefresh = req.query.refresh === '1' || req.query.refresh === 'true';
+    const catalog = await listOpenRouterCatalogModels(undefined, forceRefresh);
+    if (!catalog.ok) {
+      res.status(catalog.models.length > 0 ? 200 : 502).json({
+        ok: catalog.models.length > 0,
+        models: catalog.models,
+        total: catalog.total,
+        fetchedAt: catalog.fetchedAt,
+        error: catalog.error,
+        selectedModelId: getProviderRoutingPolicy().openrouterModelId,
+      });
+      return;
+    }
+    res.json({
+      ok: true,
+      models: catalog.models,
+      total: catalog.total,
+      fetchedAt: catalog.fetchedAt,
+      cached: catalog.cached,
+      selectedModelId: getProviderRoutingPolicy().openrouterModelId,
+    });
+  });
+
+  app.put('/api/v2/providers/policy', optionalAuth, (req, res) => {
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+    const primaryProvider =
+      body.primaryProvider === 'openrouter' || body.primaryProvider === 'nvidia'
+        ? body.primaryProvider
+        : undefined;
+    const backupProvider =
+      body.backupProvider === null
+        ? null
+        : body.backupProvider === 'openrouter' || body.backupProvider === 'nvidia'
+          ? body.backupProvider
+          : undefined;
+
+    const updated = updateProviderRoutingPolicy({
+      primaryProvider,
+      backupProvider,
+      autoFailoverEnabled: typeof body.autoFailoverEnabled === 'boolean' ? body.autoFailoverEnabled : undefined,
+      openrouterEnabled: typeof body.openrouterEnabled === 'boolean' ? body.openrouterEnabled : undefined,
+      nvidiaEnabled: typeof body.nvidiaEnabled === 'boolean' ? body.nvidiaEnabled : undefined,
+      nvidiaModelId: typeof body.nvidiaModelId === 'string' ? body.nvidiaModelId : undefined,
+      openrouterModelId: typeof body.openrouterModelId === 'string' ? body.openrouterModelId : undefined,
+    });
+    if (!updated.ok) {
+      res.status(400).json({ ok: false, error: updated.error });
+      return;
+    }
+    res.json({
+      ok: true,
+      ...buildProvidersOverview(req),
+    });
+  });
+
+  app.post('/api/v2/providers/nvidia/test', optionalAuth, async (req, res) => {
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+    const scopeKey = getScopeFromReq(req);
+    const suppliedKey = typeof body.apiKey === 'string' ? body.apiKey.trim() : '';
+    const modelId = typeof body.modelId === 'string' && body.modelId.trim() ? body.modelId.trim() : undefined;
+    const keyToTest = suppliedKey || resolveNvidiaDirectKey(req);
+
+    if (!keyToTest) {
+      res.status(503).json({
+        ok: false,
+        code: 'MISSING_API_KEY',
+        provider: 'nvidia',
+        error: 'NVIDIA API key is not configured. Add NVIDIA_API_KEY securely below or in server environment secrets.',
+      });
+      return;
+    }
+
+    const testRes = await testNvidiaDirectConnection(keyToTest, modelId);
+    if (!suppliedKey) {
+      credentialVault.recordVerification(
+        scopeKey,
+        'nvidia',
+        testRes.ok,
+        testRes.ok ? null : (testRes.error ?? 'Connection test failed.'),
+      );
+    }
+    res.status(testRes.ok ? 200 : (testRes.httpStatus === 401 ? 401 : testRes.httpStatus === 403 ? 403 : 502)).json({
+      ...testRes,
+      ...buildProvidersOverview(req),
+    });
+  });
+
+  app.post('/api/v2/providers/nvidia/disconnect', optionalAuth, (req, res) => {
+    const scopeKey = getScopeFromReq(req);
+    const removed = credentialVault.removeSecret(scopeKey, 'nvidia');
+    resetProviderHealth('nvidia');
+    const policy = getProviderRoutingPolicy();
+    if (policy.primaryProvider === 'nvidia') {
+      updateProviderRoutingPolicy({ primaryProvider: 'openrouter', backupProvider: 'nvidia' });
+    }
+    res.json({
+      ok: true,
+      removed,
+      ...buildProvidersOverview(req),
+    });
+  });
+
   // --- Single Model Central Configuration & Health Endpoints ---
   app.get('/api/v2/model/config', (req, res) => {
     const apiKeyConfigured = Boolean(resolvePhase1OpenRouterKey(req));
+    const nvidiaConfigured = Boolean(resolveNvidiaDirectKey(req));
     const registry = loadBrainRegistry();
     res.json({
       ok: true,
       config: getCentralModelConfig(),
+      providerPolicy: getProviderRoutingPolicy(),
       identity: VISION_IDENTITY_PROFILE,
       emotions22: VISION_EMOTIONS_22,
       apiKeyConfigured,
+      nvidiaConfigured,
       health: getApiHealthSnapshot(apiKeyConfigured),
+      nvidiaHealth: getProviderHealthSnapshot('nvidia', nvidiaConfigured),
       brainsCount: registry.brains.filter((b) => !b.isExtra).length,
       toolsCount: listVisionTools().length,
     });
@@ -3709,6 +4064,7 @@ async function startServer() {
     const useLlmRouter = body.useLlmRouter === true;
     const useCache = body.useCache !== false;
     const apiKey = resolvePhase1OpenRouterKey(req);
+    const nvidiaApiKey = resolveNvidiaDirectKey(req);
 
     res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
     res.setHeader('Cache-Control', 'no-cache, no-transform');
@@ -3910,8 +4266,21 @@ async function startServer() {
     }
 
     const brainSpec = getBrainById(route.brain);
+    const offlineState = getOfflineState();
+    const hasMedia = Array.isArray(body.attachments) && body.attachments.length > 0;
+    const targetIsHosted = !offlineState.effectiveOffline && (Boolean(apiKey) || Boolean(nvidiaApiKey));
+
+    // Classify the CURRENT turn independently so old/unrelated private memories never poison future chats.
+    const turnPrivacy = classifyPayloadPrivacy({
+      prompt: message,
+      explicitLevel: isPrivate ? 'private' : route.privacy,
+      hasCameraOrScreen: hasMedia,
+    });
+    const excludePrivateForHosted =
+      targetIsHosted && !privateApproved && turnPrivacy.level !== 'private';
 
     // Phase 3: Context Builder (< 50 ms local semantic retrieval + token budget)
+    // Withholds private memories & private past turns on-device for normal hosted calls instead of blocking the turn.
     const context = await buildContextPrompt({
       brainId: brainSpec.id,
       persona: brainSpec.systemPrompt,
@@ -3920,16 +4289,18 @@ async function startServer() {
       conversationId,
       topKMemories: 4,
       maxRecentTurns: 6,
+      excludePrivateForHosted,
     });
     sendEvent('memory', {
       retrievalMs: context.retrievalMs,
       memoriesUsed: context.memoriesUsed.length,
+      privateMemoriesWithheld: context.privateMemoriesWithheld ?? 0,
       estimatedTokens: context.estimatedTokens,
       tokenBudget: context.tokenBudget,
       embeddingModel: context.embeddingModel,
     });
 
-    // Record user turn unless Private Mode is enabled
+    // Record user turn using the turn's OWN privacy level (never inherit poisoned private tag from old context)
     const privateMode = getP3PrivateMode(userId);
     if (!privateMode) {
       appendP3Message({
@@ -3937,14 +4308,12 @@ async function startServer() {
         userId,
         role: 'user',
         content: message.slice(0, 6000),
-        privacyLevel: context.highestPrivacyLevel,
+        privacyLevel: turnPrivacy.level,
         deviceId,
       });
     }
 
-    // Phase 3: Privacy Router + Offline Mode check (Single Model Architecture: no multi-provider hijacking)
-    const offlineState = getOfflineState();
-    const hasMedia = Array.isArray(body.attachments) && body.attachments.length > 0;
+    // Phase 3: Privacy Router + Offline Mode check
     const rawAttachments: VisionMediaAttachment[] = Array.isArray(body.attachments)
       ? body.attachments
           .filter((a): a is VisionMediaAttachment => Boolean(a) && typeof a === 'object' && typeof (a as { dataUrlOrUrl?: unknown }).dataUrlOrUrl === 'string')
@@ -4012,7 +4381,6 @@ async function startServer() {
         cameraContext: cameraContextBlock || undefined,
       }) + personalityInstruction;
 
-    const targetIsHosted = !offlineState.effectiveOffline && Boolean(apiKey);
     const privacyEval = evaluatePrivacyGate({
       userId,
       deviceId,
@@ -4027,8 +4395,8 @@ async function startServer() {
 
     if (offlineState.effectiveOffline || privacyEval.blocked || !targetIsHosted) {
       const localRes = await chatOfflineLocal({ userId, query: message, brainId: brainSpec.id });
-      const honestySuffix = !apiKey && !offlineState.effectiveOffline
-        ? ' (OpenRouter API key is not configured on the server — set OPENROUTER_API_KEY to enable NVIDIA Nemotron 3.5 Super VL.)'
+      const honestySuffix = !apiKey && !nvidiaApiKey && !offlineState.effectiveOffline
+        ? ' (No AI provider API key is configured on the server — set OPENROUTER_API_KEY or NVIDIA_API_KEY in Settings → Connections & Security → AI Providers.)'
         : '';
       const replyText = privacyEval.blocked ? privacyEval.message : `${localRes.reply}${honestySuffix}`;
       sendEvent('token', { delta: replyText });
@@ -4089,6 +4457,7 @@ async function startServer() {
           history: sanitizedHistory,
           attachments: overrideAttachments,
           apiKey,
+          nvidiaApiKey,
           temperature: brainSpec.temperature,
           isPrivate: privacyEval.level === 'private',
           privateApproved,
@@ -4097,7 +4466,27 @@ async function startServer() {
           userId,
           userConfirmedTools: body.userConfirmedTools === true,
           stream: true,
+          priority: 'high',
           signal: abortController.signal,
+          onFailover: (failoverEv) => {
+            sendEvent('failover', failoverEv);
+          },
+          onRetry: (retryEv) => {
+            sendEvent('retry', {
+              attempt: retryEv.attempt,
+              maxRetries: retryEv.maxRetries,
+              delayMs: retryEv.delayMs,
+              httpStatus: retryEv.httpStatus,
+              code: retryEv.code,
+              message:
+                retryEv.httpStatus === 429
+                  ? NEMOTRON_BUSY_MESSAGE
+                  : retryEv.message,
+              retryAfterMs: retryEv.retryAfterMs,
+              model: retryEv.model,
+              provider: retryEv.provider,
+            });
+          },
           onToolEvent: (toolEv) => sendEvent('tool', toolEv),
           onToken: (delta) => {
             const cleanDelta = streamFilter.push(delta);
@@ -4179,7 +4568,7 @@ async function startServer() {
         cacheHit: result.cacheHit,
         cacheSource: result.cacheSource,
         fastPath: false,
-        fallbackUsed: false,
+        fallbackUsed: result.fallbackUsed,
         error: null,
       });
       recordBrainExecution({
@@ -4204,7 +4593,8 @@ async function startServer() {
         cacheHit: result.cacheHit,
         cacheSource: result.cacheSource,
         fastPath: false,
-        fallbackUsed: false,
+        fallbackUsed: result.fallbackUsed,
+        failoverFrom: result.failoverFrom ?? null,
         privacyBlocked: result.privacyBlocked ?? false,
         attempts: result.attempts,
         toolResults: result.toolResults,
@@ -4215,7 +4605,14 @@ async function startServer() {
       void multiProviderOrchestrator;
     } catch (err) {
       const totalMs = Number((performance.now() - totalStart).toFixed(2));
-      const errMsg = err instanceof Error ? err.message : 'Streaming failed.';
+      const isVisionErr = err instanceof VisionApiError;
+      const errCode = isVisionErr ? err.code : 'UPSTREAM_ERROR';
+      const httpStatus = isVisionErr ? err.httpStatus : 502;
+      const retryAfterMs = isVisionErr ? err.retryAfterMs : null;
+      const retryable = isVisionErr ? err.retryable : false;
+      const errMsg = redactPotentialSecrets(
+        err instanceof Error ? err.message : 'Streaming failed.',
+      );
       recordLatency({
         task: route.task,
         brain: route.brain,
@@ -4227,7 +4624,7 @@ async function startServer() {
         cacheSource: 'none',
         fastPath: false,
         fallbackUsed: false,
-        error: errMsg,
+        error: `${errCode} (HTTP ${httpStatus})`,
       });
       recordBrainExecution({
         brainId: route.brain,
@@ -4237,12 +4634,26 @@ async function startServer() {
         ok: false,
       });
       logAuditEvent({
-        level: 'error',
+        level: errCode === 'CANCELLED' ? 'info' : 'error',
         category: 'stream',
-        message: `Stream error for ${route.brain}: ${errMsg}`,
-        meta: { task: route.task, totalMs },
+        message: `Stream error for ${route.brain}: ${errCode} (HTTP ${httpStatus})`,
+        meta: {
+          task: route.task,
+          totalMs,
+          code: errCode,
+          httpStatus,
+          retryAfterMs,
+          retryable,
+        },
       });
-      sendEvent('error', { error: errMsg });
+      sendEvent('error', {
+        error: errMsg,
+        code: errCode,
+        httpStatus,
+        retryAfterMs,
+        retryable,
+        model: VISION_CENTRAL_MODEL_ID,
+      });
     } finally {
       if (!res.writableEnded) res.end();
     }
@@ -4292,6 +4703,120 @@ async function startServer() {
         : resolvePhase1OpenRouterKey(req);
     const result = await testOpenRouterKey(candidate);
     res.json(result);
+  });
+
+  // Spatial natural-language command interpreter (reuses Nemotron via OpenRouter + vision specialist brain)
+  app.post('/api/v2/spatial/interpret', async (req, res) => {
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+    const command = typeof body.command === 'string' ? body.command.trim().slice(0, 600) : '';
+    if (!command) {
+      res.status(400).json({ ok: false, error: 'Missing command text.' });
+      return;
+    }
+    const apiKey = resolvePhase1OpenRouterKey(req);
+    const nvidiaApiKey = resolveNvidiaDirectKey(req);
+    if (!apiKey && !nvidiaApiKey) {
+      res.json({
+        ok: true,
+        usedFallback: true,
+        result: null,
+        reason: 'No AI provider API key configured; use deterministic local spatial parser.',
+      });
+      return;
+    }
+    const allowedPresets = [
+      'human_brain', 'atom', 'solar_system', 'human_skeleton', 'human_anatomy',
+      'nervous_system', 'planet', 'molecule', 'neural_network', 'math_graph',
+      'economic_graph', 'psychology_model', 'mechanical', 'architecture',
+    ];
+    const spatialAbort = new AbortController();
+    res.on('close', () => {
+      if (!res.writableEnded) spatialAbort.abort();
+    });
+    try {
+      const result = await callVisionUnifiedModel({
+        brainId: 'vision',
+        brainName: 'Spatial Vision Specialist',
+        task: 'vision_analysis',
+        systemPrompt: [
+          'You are VISION\'s Spatial Intelligence command interpreter.',
+          `Available 3D presets: ${allowedPresets.join(', ')}.`,
+          'Return ONLY valid minified JSON with keys:',
+          '{"action":"show_preset|enter_hologram|enter_ar|exit_spatial|explode|rotate|zoom|move|reset_object|none","preset":"<one allowed preset or null>","explode":boolean,"conceptTitle":"short title","explanation":"concise 1-2 sentence educational explanation","spokenReply":"brief spoken confirmation"}',
+        ].join(' '),
+        message: command,
+        history: [],
+        attachments: [],
+        apiKey,
+        nvidiaApiKey,
+        temperature: 0.2,
+        isPrivate: false,
+        privateApproved: true,
+        useCache: false,
+        enableTools: false,
+        userId: getScopeFromReq(req),
+        userConfirmedTools: false,
+        stream: false,
+        priority: 'background',
+        maxRetries: 0,
+        signal: spatialAbort.signal,
+      });
+      const raw = (result.content || '').trim();
+      const jsonMatch = raw.match(/\{[\s\S]*\}/);
+      let parsed: Record<string, unknown> | null = null;
+      if (jsonMatch) {
+        try {
+          parsed = JSON.parse(jsonMatch[0]) as Record<string, unknown>;
+        } catch {
+          parsed = null;
+        }
+      }
+      if (parsed && typeof parsed.preset === 'string' && !allowedPresets.includes(parsed.preset)) {
+        parsed.preset = null;
+      }
+      res.json({
+        ok: true,
+        usedFallback: !parsed,
+        provider: result.provider,
+        model: result.model,
+        fallbackUsed: result.fallbackUsed,
+        failoverFrom: result.failoverFrom ?? null,
+        result: parsed,
+      });
+    } catch (err) {
+      const isVisionErr = err instanceof VisionApiError;
+      const rateLimited = isVisionErr && (err.code === 'RATE_LIMITED' || err.httpStatus === 429);
+      res.json({
+        ok: true,
+        usedFallback: true,
+        result: null,
+        rateLimited,
+        code: isVisionErr ? err.code : 'UPSTREAM_ERROR',
+        httpStatus: isVisionErr ? err.httpStatus : 502,
+        retryAfterMs: isVisionErr ? err.retryAfterMs : null,
+        reason: rateLimited
+          ? NEMOTRON_BUSY_MESSAGE
+          : redactPotentialSecrets(err instanceof Error ? err.message : 'Spatial interpretation failed.'),
+      });
+    }
+  });
+
+  app.get('/api/v2/queue/status', (_req, res) => {
+    res.json({ ok: true, queue: getQueueSnapshot() });
+  });
+
+  app.post('/api/v2/queue/cancel', (req, res) => {
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+    const rawPriority = typeof body.priority === 'string' ? body.priority : undefined;
+    const priority =
+      rawPriority === 'high' || rawPriority === 'normal' || rawPriority === 'background'
+        ? rawPriority
+        : 'background';
+    const cancelled = cancelQueuedRequests({
+      priority,
+      reason: 'Cancelled queued request at user request.',
+    });
+    res.json({ ok: true, cancelled, queue: getQueueSnapshot() });
   });
 
   app.get('/api/v2/vault/status', (_req, res) => {
