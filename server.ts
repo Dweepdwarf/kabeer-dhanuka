@@ -2530,12 +2530,24 @@ async function startServer() {
     try {
       const owner = getMemoryOwner(req);
       const user = await getOrCreateUser(owner.uid, owner.email);
-      const ok = await deleteConversationForUser(user.id, String(req.params.id ?? '').trim());
+      const conversationId = String(req.params.id ?? '').trim();
+      const ok = await deleteConversationForUser(user.id, conversationId);
       if (!ok) {
         res.status(404).json({ code: 'NOT_FOUND', error: 'Conversation not found.' });
         return;
       }
-      res.json({ ok: true });
+      // Keep a sync tombstone so a deleted conversation cannot reappear from Neon.
+      const scopeKey = await resolveDatabaseDataScope(req);
+      upsertLocalRecord({
+        scopeKey,
+        recordType: 'conversation',
+        recordId: conversationId,
+        payload: { id: conversationId, deletedAtMs: Date.now() },
+        updatedAtMs: Date.now(),
+        deleted: true,
+      });
+      const sync = createPool() ? await syncScopeWithActiveNeon(scopeKey) : null;
+      res.json({ ok: true, cloudSync: sync ? { ok: sync.ok, failed: sync.failed, error: sync.error } : null });
     } catch (error: unknown) {
       handleMemoryError(res, error, 'Failed to delete conversation.');
     }
