@@ -257,6 +257,8 @@ import {
   exportLocalBackup,
   getLocalSqliteStatus,
   restoreLocalBackup,
+  upsertLocalRecord,
+  listLocalRecords,
 } from './src/db/sqliteStore.ts';
 import {
   addProjectMemoryNote,
@@ -3003,6 +3005,53 @@ async function startServer() {
     const localUser = await getOrCreateUser(owner.uid, owner.email);
     return `uid_${localUser.id}`;
   }
+
+  // Conversation snapshots are stored locally first and enter the existing NEON sync queue.
+  app.get('/api/database/conversations', optionalAuth, async (req: AuthRequest, res) => {
+    try {
+      const scopeKey = await resolveDatabaseDataScope(req);
+      const records = listLocalRecords({ scopeKey, recordType: 'conversation' });
+      res.json({ ok: true, conversations: records.map((record) => record.payload) });
+    } catch (error) {
+      res.status(500).json({ ok: false, error: sanitizeDatabaseError(error) });
+    }
+  });
+
+  app.put('/api/database/conversations', optionalAuth, async (req: AuthRequest, res) => {
+    try {
+      const scopeKey = await resolveDatabaseDataScope(req);
+      const body = req.body && typeof req.body === 'object' ? req.body as Record<string, unknown> : {};
+      const conversations = Array.isArray(body.conversations) ? body.conversations.slice(0, 60) : null;
+      if (!conversations) {
+        res.status(400).json({ ok: false, error: 'conversations must be an array.' });
+        return;
+      }
+      let saved = 0;
+      for (const item of conversations) {
+        if (!item || typeof item !== 'object') continue;
+        const thread = item as Record<string, unknown>;
+        if (typeof thread.id !== 'string' || !Array.isArray(thread.messages)) continue;
+        const updatedAtMs = typeof thread.updatedAtMs === 'number' ? thread.updatedAtMs : Date.now();
+        upsertLocalRecord({
+          scopeKey,
+          recordType: 'conversation',
+          recordId: thread.id,
+          payload: thread,
+          updatedAtMs,
+          title: typeof thread.title === 'string' ? thread.title.slice(0, 180) : 'Conversation',
+          keywords: typeof thread.title === 'string' ? thread.title.slice(0, 180) : '',
+        });
+        saved += 1;
+      }
+      const sync = createPool() ? await syncScopeWithActiveNeon(scopeKey) : null;
+      res.json({ ok: true, saved, sync: sync ? {
+        ok: sync.ok, pushed: sync.pushed, pulled: sync.pulled,
+        conflicts: sync.conflicts, failed: sync.failed, error: sync.error,
+      } : null });
+    } catch (error) {
+      res.status(500).json({ ok: false, error: sanitizeDatabaseError(error) });
+    }
+  });
 
   app.get('/api/database/status', optionalAuth, async (req: AuthRequest, res) => {
     const dataScope = await resolveDatabaseDataScope(req);
