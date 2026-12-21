@@ -3022,11 +3022,43 @@ async function startServer() {
     });
   });
 
-  app.put('/api/database/neon', optionalAuth, async (_req: AuthRequest, res) => {
-    res.status(410).json({
-      code: 'NEON_CREDENTIAL_REMOVED',
-      error: 'External Neon URL storage was removed from the credential vault. VISION runs on local SQLite.',
-    });
+  app.put('/api/database/neon', optionalAuth, async (req: AuthRequest, res) => {
+    const bodyObj = req.body && typeof req.body === 'object' ? (req.body as Record<string, unknown>) : {};
+    const connectionUrl = typeof bodyObj.connectionUrl === 'string' ? bodyObj.connectionUrl.trim() : '';
+    if (!connectionUrl) {
+      res.status(400).json({ code: 'INVALID_CONNECTION_URL', error: 'A Neon PostgreSQL connection string is required.' });
+      return;
+    }
+    const validated = validateNeonConnectionUrl(connectionUrl);
+    if (!validated.ok) {
+      res.status(400).json({ code: 'INVALID_CONNECTION_URL', error: validated.error });
+      return;
+    }
+    try {
+      // Verify the database before persisting credentials or switching the active pool.
+      const health = await checkNeonHealth(validated.url, { source: 'vault' });
+      if (!health.connected) {
+        res.status(502).json({ code: 'NEON_CONNECTION_FAILED', error: health.error || 'Unable to connect to Neon.' });
+        return;
+      }
+      const scopeKey = getScopeFromReq(req);
+      const existingOr = credentialVault.getSecret(scopeKey, 'openrouter') || getUnlockedSecret('openRouterApiKey') || '';
+      // rotateVaultKey preserves the existing provider key and encrypts the Neon URL at rest.
+      const rotated = rotateVaultKey({ openRouterApiKey: existingOr, neonDatabaseUrl: validated.url });
+      reconfigureNeonPool(validated.url);
+      const pool = createPool();
+      if (!pool) throw new Error('Neon connection pool could not be initialized.');
+      const migration = await runNeonMigrations(pool);
+      const finalHealth = await checkNeonHealth();
+      res.json({
+        ok: finalHealth.connected && finalHealth.migrationUpToDate,
+        neon: finalHealth,
+        vault: { initialized: rotated.status.initialized, hasNeonUrl: rotated.status.hasNeonUrl, version: rotated.status.version },
+        migration: { applied: migration.applied, version: migration.version, tablesMissing: migration.missingTables },
+      });
+    } catch (err) {
+      res.status(500).json({ code: 'NEON_SETUP_FAILED', error: sanitizeDatabaseError(err) });
+    }
   });
 
   app.post('/api/database/neon/test', optionalAuth, async (req: AuthRequest, res) => {
