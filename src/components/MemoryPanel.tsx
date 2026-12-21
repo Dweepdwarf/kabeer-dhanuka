@@ -104,6 +104,7 @@ export const MemoryPanel: React.FC<MemoryPanelProps> = ({
   isAuthenticated,
   authLoading,
   userEmail,
+  error,
   autoExtraction,
   pendingSensitive,
   onSignIn,
@@ -558,15 +559,17 @@ export const MemoryPanel: React.FC<MemoryPanelProps> = ({
 
         <>
             {/* Status / error banners */}
-            {centreError && (
+            {(centreError || error) && (
               <div className="flex items-center justify-between gap-3 rounded-lg border border-red-400/25 bg-red-500/10 px-4 py-2.5 text-[13px] text-red-200">
                 <div className="flex items-center gap-2">
                   <AlertCircle className="h-4 w-4 shrink-0" />
-                  <span>{centreError}</span>
+                  <span>{centreError || error}</span>
                 </div>
-                <button type="button" onClick={() => setCentreError(null)}>
-                  <X className="h-4 w-4" />
-                </button>
+                {centreError && (
+                  <button type="button" onClick={() => setCentreError(null)}>
+                    <X className="h-4 w-4" />
+                  </button>
+                )}
               </div>
             )}
             {notice && (

@@ -2,6 +2,7 @@ import { initializeApp, getApps, getApp } from 'firebase/app';
 import {
   getAuth,
   GoogleAuthProvider,
+  onAuthStateChanged,
   signInWithPopup,
   signOut,
   type User,
@@ -230,10 +231,108 @@ export const getGoogleAuthSnapshot = (): GoogleAuthSnapshot => {
   };
 };
 
+let isSigningIn = false;
+
+export const formatFirebaseAuthError = (err: unknown): string => {
+  const code =
+    typeof err === 'object' && err !== null && 'code' in err
+      ? String((err as { code?: unknown }).code ?? '')
+      : '';
+  const hostname =
+    typeof window !== 'undefined' && window.location?.hostname
+      ? window.location.hostname
+      : 'this app domain';
+
+  switch (code) {
+    case 'auth/unauthorized-domain':
+      return `Google Sign-In is blocked because "${hostname}" is not in Firebase Authorized domains (project ${WORKSPACE_PROJECT_ID}). Add "${hostname}" in Firebase Console → Authentication → Settings → Authorized domains, then try again.`;
+    case 'auth/popup-blocked':
+      return 'Sign-in popup was blocked by the browser. Allow pop-ups for this site and try again.';
+    case 'auth/popup-closed-by-user':
+      return 'Sign-in popup was closed before completing sign-in.';
+    case 'auth/cancelled-popup-request':
+      return 'A sign-in popup is already open or was superseded. Please try again.';
+    case 'auth/operation-not-allowed':
+      return `Google Sign-In is not enabled in Firebase Authentication for project ${WORKSPACE_PROJECT_ID}.`;
+    case 'auth/network-request-failed':
+      return 'Network error while contacting Google Sign-In. Check your connection and try again.';
+    case 'auth/invalid-api-key':
+      return `Firebase API key in firebase-applet-config.json is invalid for project ${WORKSPACE_PROJECT_ID}.`;
+    case 'auth/internal-error':
+      return 'Google Sign-In encountered an internal browser or iframe error. Try opening the app in a new browser tab or checking pop-up permissions.';
+    default:
+      if (err instanceof Error && err.message.trim()) {
+        return err.message;
+      }
+      return 'Google sign-in failed. Please allow pop-ups and try again.';
+  }
+};
+
+export const getWorkspaceAccessToken = (): string | null => getCachedGoogleAccessToken();
+
+export const initWorkspaceAuth = (
+  onAuthSuccess?: (user: User, accessToken: string) => void,
+  onAuthFailure?: () => void,
+) => {
+  return onAuthStateChanged(auth, (user: User | null) => {
+    if (user) {
+      const token = getCachedGoogleAccessToken();
+      if (token) {
+        onAuthSuccess?.(user, token);
+      } else if (!isSigningIn) {
+        clearWorkspaceAccessToken();
+        onAuthFailure?.();
+      }
+    } else {
+      clearWorkspaceAccessToken();
+      grantedScopeSet.clear();
+      grantedServiceKeys.clear();
+      onAuthFailure?.();
+    }
+  });
+};
+
 export const signInWithGoogle = async () => {
-  const result = await signInWithPopup(auth, googleAuthProvider);
-  const credential = GoogleAuthProvider.credentialFromResult(result);
-  if (credential?.accessToken) {
+  isSigningIn = true;
+  try {
+    const result = await signInWithPopup(auth, googleAuthProvider);
+    const credential = GoogleAuthProvider.credentialFromResult(result);
+    if (credential?.accessToken) {
+      cachedGoogleAccessToken = credential.accessToken;
+      cachedTokenExpiresAt = Date.now() + 55 * 60 * 1000;
+      grantedScopeSet.add('openid');
+      grantedScopeSet.add('email');
+      grantedScopeSet.add('profile');
+      grantedScopeSet.add('https://www.googleapis.com/auth/drive.appdata');
+      grantedServiceKeys.add('vault');
+    }
+    return result;
+  } catch (err) {
+    throw new Error(formatFirebaseAuthError(err));
+  } finally {
+    isSigningIn = false;
+  }
+};
+
+export const googleWorkspaceSignIn = async (): Promise<{ user: User; accessToken: string }> => {
+  isSigningIn = true;
+  try {
+    const provider = new GoogleAuthProvider();
+    provider.addScope('openid');
+    provider.addScope('email');
+    provider.addScope('profile');
+    for (const s of grantedScopeSet) {
+      provider.addScope(s);
+    }
+    provider.addScope('https://www.googleapis.com/auth/drive.appdata');
+    provider.setCustomParameters({
+      include_granted_scopes: 'true',
+    });
+    const result = await signInWithPopup(auth, provider);
+    const credential = GoogleAuthProvider.credentialFromResult(result);
+    if (!credential?.accessToken) {
+      throw new Error('Google did not return an access token. Please try signing in again.');
+    }
     cachedGoogleAccessToken = credential.accessToken;
     cachedTokenExpiresAt = Date.now() + 55 * 60 * 1000;
     grantedScopeSet.add('openid');
@@ -241,8 +340,12 @@ export const signInWithGoogle = async () => {
     grantedScopeSet.add('profile');
     grantedScopeSet.add('https://www.googleapis.com/auth/drive.appdata');
     grantedServiceKeys.add('vault');
+    return { user: result.user, accessToken: credential.accessToken };
+  } catch (err) {
+    throw new Error(formatFirebaseAuthError(err));
+  } finally {
+    isSigningIn = false;
   }
-  return result;
 };
 
 /**
@@ -278,24 +381,31 @@ export const requestIncrementalGoogleScope = async (
     prompt: 'consent',
   });
 
-  const result = await signInWithPopup(auth, provider);
-  const credential = GoogleAuthProvider.credentialFromResult(result);
-  if (!credential?.accessToken) {
-    throw new Error('Google did not return an access token for the requested permissions.');
+  isSigningIn = true;
+  try {
+    const result = await signInWithPopup(auth, provider);
+    const credential = GoogleAuthProvider.credentialFromResult(result);
+    if (!credential?.accessToken) {
+      throw new Error('Google did not return an access token for the requested permissions.');
+    }
+
+    cachedGoogleAccessToken = credential.accessToken;
+    cachedTokenExpiresAt = Date.now() + 55 * 60 * 1000;
+    grantedScopeSet.add('openid');
+    grantedScopeSet.add('email');
+    grantedScopeSet.add('profile');
+    for (const s of addedScopes) grantedScopeSet.add(s);
+    for (const k of keys) grantedServiceKeys.add(k);
+
+    return {
+      accessToken: credential.accessToken,
+      grantedServiceKeys: Array.from(grantedServiceKeys),
+    };
+  } catch (err) {
+    throw new Error(formatFirebaseAuthError(err));
+  } finally {
+    isSigningIn = false;
   }
-
-  cachedGoogleAccessToken = credential.accessToken;
-  cachedTokenExpiresAt = Date.now() + 55 * 60 * 1000;
-  grantedScopeSet.add('openid');
-  grantedScopeSet.add('email');
-  grantedScopeSet.add('profile');
-  for (const s of addedScopes) grantedScopeSet.add(s);
-  for (const k of keys) grantedServiceKeys.add(k);
-
-  return {
-    accessToken: credential.accessToken,
-    grantedServiceKeys: Array.from(grantedServiceKeys),
-  };
 };
 
 /**

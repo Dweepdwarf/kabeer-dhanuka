@@ -287,6 +287,7 @@ export default function App() {
   const [memoryItems, setMemoryItems] = useState<MemoryItem[]>([]);
   const [memoryLoading, setMemoryLoading] = useState(false);
   const [memoryError, setMemoryError] = useState<string | null>(null);
+  const [authError, setAuthError] = useState<string | null>(null);
   const [autoMemoryExtraction, setAutoMemoryExtraction] = useState(true);
   const [pendingSensitive, setPendingSensitive] = useState<PendingSensitiveMemory[]>([]);
   const [activity, setActivity] = useState<ActivityEvent[]>(INITIAL_ACTIVITY);
@@ -2294,13 +2295,15 @@ export default function App() {
   );
 
   const handleSignIn = useCallback(async () => {
+    setAuthError(null);
+    setMemoryError(null);
     try {
       await signInWithGoogle();
       pushActivity('settings', 'Signed in with Google', 'Persistent memory connected.');
     } catch (err) {
-      setMemoryError(
-        err instanceof Error ? err.message : 'Google sign-in was cancelled or failed.',
-      );
+      const msg = err instanceof Error ? err.message : 'Google sign-in was cancelled or failed.';
+      setAuthError(msg);
+      setMemoryError(msg);
     }
   }, [pushActivity]);
 
@@ -2310,9 +2313,12 @@ export default function App() {
       setMemoryItems([]);
       setPendingSensitive([]);
       setMemoryError(null);
+      setAuthError(null);
       pushActivity('settings', 'Signed out', 'Disconnected from persistent memory session.');
     } catch (err) {
-      setMemoryError(err instanceof Error ? err.message : 'Failed to sign out.');
+      const msg = err instanceof Error ? err.message : 'Failed to sign out.';
+      setAuthError(msg);
+      setMemoryError(msg);
     }
   }, [pushActivity]);
 
@@ -3129,6 +3135,24 @@ export default function App() {
           className="fixed top-4 left-1/2 z-[70] -translate-x-1/2 rounded-lg border border-[#DC2626]/40 bg-[#14080A]/95 px-4 py-2 text-[12px] font-medium text-red-100 shadow-xl"
         >
           {educationNotice}
+        </div>
+      )}
+
+      {/* Visible dismissible Google Sign-In error banner */}
+      {authError && (
+        <div
+          role="alert"
+          className="fixed bottom-4 left-1/2 z-[80] flex max-w-xl w-[calc(100%-2rem)] -translate-x-1/2 items-start justify-between gap-3 rounded-lg border border-red-400/35 bg-[#16090B]/95 px-4 py-3 text-[12.5px] leading-relaxed text-red-100 shadow-2xl"
+        >
+          <span>{authError}</span>
+          <button
+            type="button"
+            onClick={() => setAuthError(null)}
+            aria-label="Dismiss sign-in error"
+            className="shrink-0 rounded p-0.5 text-red-200/80 hover:bg-white/[0.08] hover:text-white"
+          >
+            <X className="h-4 w-4" />
+          </button>
         </div>
       )}
     </div>
