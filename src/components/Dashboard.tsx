@@ -1,24 +1,8 @@
 import React, { useState } from 'react';
-import {
-  Camera,
-  MessageSquare,
-  Mic,
-  MicOff,
-  Moon,
-  Orbit,
-  SlidersHorizontal,
-} from 'lucide-react';
+import { Activity, BookOpen, BrainCircuit, CheckCircle2, Command, Cpu, Database, Eye, FolderOpen, Globe2, GraduationCap, Headphones, MessageSquare, Mic, Moon, Orbit, PlugZap, Search, Settings2, ShieldCheck, Sparkles, Zap } from 'lucide-react';
 import { getSphereStateProfile } from '../controllers/SphereStateController';
 import type { MicPrivacyInfo } from '../services/voiceEngine';
-import type {
-  ConversationThread,
-  EmotionKey,
-  JarvisSettings,
-  NavSection,
-  PendingSensitiveMemory,
-  SphereState,
-  VoiceTransportMode,
-} from '../types/jarvis';
+import type { ConversationThread, EmotionKey, JarvisSettings, NavSection, PendingSensitiveMemory, SphereState, VoiceTransportMode } from '../types/jarvis';
 import type { VisionSphereSignal } from '../types/vision';
 import { AtomicSphere } from './sphere/AtomicSphere';
 import { VoiceInterface } from './VoiceInterface';
@@ -27,496 +11,84 @@ import { MessageMarkdown } from './chat/MessageMarkdown';
 import type { EducationWorkspaceTab } from '../types/education';
 
 interface DashboardProps {
-  emotion: EmotionKey;
-  sphereState: SphereState;
-  audioLevel: number;
-  settings: JarvisSettings;
-  lastAssistantReply: string | null;
-  replyVisible?: boolean;
-  isGenerating: boolean;
-  chatError: string | null;
-  chatErrorRetryable?: boolean;
-  chatErrorCode?: string | null;
-  voiceActive: boolean;
-  micActive: boolean;
-  wakeStandbyActive: boolean;
-  conversationActive: boolean;
-  micPrivacyInfo: MicPrivacyInfo;
-  transportMode: VoiceTransportMode;
-  voiceCaption: string;
-  openRouterConfigured?: boolean | null;
-  isOnline?: boolean;
-  cameraActive?: boolean;
-  cameraStateLabel?: string;
-  visionSignal?: VisionSphereSignal;
-  brainCue?: 'reasoning' | 'research' | 'creative' | 'vision' | 'collaboration' | null;
+  emotion: EmotionKey; sphereState: SphereState; audioLevel: number; settings: JarvisSettings;
+  lastAssistantReply: string | null; replyVisible?: boolean; isGenerating: boolean;
+  chatError: string | null; chatErrorRetryable?: boolean; chatErrorCode?: string | null;
+  voiceActive: boolean; micActive: boolean; wakeStandbyActive: boolean; conversationActive: boolean;
+  micPrivacyInfo: MicPrivacyInfo; transportMode: VoiceTransportMode; voiceCaption: string;
+  openRouterConfigured?: boolean | null; isOnline?: boolean; cameraActive?: boolean; cameraStateLabel?: string;
+  visionSignal?: VisionSphereSignal; brainCue?: 'reasoning' | 'research' | 'creative' | 'vision' | 'collaboration' | null;
   liveTaskStatus?: { stage: string; brainName?: string; model?: string } | null;
-  activeProviderInfo?: {
-    provider: 'openrouter' | 'nvidia';
-    model: string;
-    fallbackUsed?: boolean;
-    failoverReason?: string | null;
-  } | null;
-  threads: ConversationThread[];
-  activeThreadId: string;
-  drawerOpen: boolean;
-  pendingSensitive?: PendingSensitiveMemory[];
-  onToggleDrawer: () => void;
-  onCloseDrawer: () => void;
-  onSelectThread: (id: string) => void;
-  onCreateThread: () => void;
-  onRenameThread: (id: string, title: string) => void;
-  onDeleteThread: (id: string) => void;
-  onImportThread: (thread: ConversationThread) => void;
-  onRegenerateLast?: () => void;
-  onRetryLastError?: () => void;
-  onApprovePending?: (index: number) => Promise<void>;
-  onDismissPending?: (index: number) => void;
-  onCancelTask?: () => void;
-  onSendMessage: (text: string) => void;
-  onToggleConversationMic: () => void;
-  onToggleWakeStandby: () => void;
-  onToggleMasterMic: () => void;
-  onInterruptSpeech: () => void;
-  onEnterFloatingMode: () => void;
-  onNavigate?: (section: NavSection) => void;
-  onOpenHologram?: () => void;
-  onOpenAr?: () => void;
+  activeProviderInfo?: { provider: 'openrouter' | 'nvidia'; model: string; fallbackUsed?: boolean; failoverReason?: string | null } | null;
+  threads: ConversationThread[]; activeThreadId: string; drawerOpen: boolean; pendingSensitive?: PendingSensitiveMemory[];
+  onToggleDrawer: () => void; onCloseDrawer: () => void; onSelectThread: (id: string) => void;
+  onCreateThread: () => void; onRenameThread: (id: string, title: string) => void; onDeleteThread: (id: string) => void;
+  onImportThread: (thread: ConversationThread) => void; onRegenerateLast?: () => void; onRetryLastError?: () => void;
+  onApprovePending?: (index: number) => Promise<void>; onDismissPending?: (index: number) => void;
+  onCancelTask?: () => void; onSendMessage: (text: string) => void;
+  onToggleConversationMic: () => void; onToggleWakeStandby: () => void; onToggleMasterMic: () => void;
+  onInterruptSpeech: () => void; onEnterFloatingMode: () => void; onNavigate?: (section: NavSection) => void;
+  onOpenHologram?: () => void; onOpenAr?: () => void;
   onOpenEducation?: (tab?: EducationWorkspaceTab, subjectId?: string | null) => void;
   onQuickStartTeach?: (prompt: string) => void;
 }
 
-const PRIVACY_TONE_CLASS: Record<MicPrivacyInfo['tone'], string> = {
-  emerald: 'text-emerald-300',
-  violet: 'text-[var(--jarvis-accent-soft)]',
-  muted: 'text-[#787886]',
-  danger: 'text-red-300',
-  amber: 'text-amber-300',
-};
+const nav: Array<{ key: NavSection; label: string; icon: React.ElementType }> = [
+  { key: 'home', label: 'Overview', icon: Command }, { key: 'chat', label: 'Conversations', icon: MessageSquare },
+  { key: 'memory', label: 'Memory', icon: Database }, { key: 'automation', label: 'Automation', icon: Zap },
+  { key: 'integrations', label: 'Integrations', icon: PlugZap }, { key: 'activity', label: 'Activity', icon: Activity },
+  { key: 'settings', label: 'Settings', icon: Settings2 },
+];
 
-export const Dashboard: React.FC<DashboardProps> = ({
-  emotion,
-  sphereState,
-  audioLevel,
-  settings,
-  lastAssistantReply,
-  replyVisible = true,
-  isGenerating,
-  chatError,
-  chatErrorRetryable = true,
-  chatErrorCode = null,
-  voiceActive,
-  micActive,
-  wakeStandbyActive,
-  conversationActive,
-  micPrivacyInfo,
-  transportMode,
-  voiceCaption,
-  openRouterConfigured = null,
-  isOnline = true,
-  cameraActive = false,
-  cameraStateLabel,
-  visionSignal,
-  brainCue = null,
-  liveTaskStatus = null,
-  activeProviderInfo = null,
-  threads,
-  activeThreadId,
-  drawerOpen,
-  pendingSensitive = [],
-  onToggleDrawer,
-  onCloseDrawer,
-  onSelectThread,
-  onCreateThread,
-  onRenameThread,
-  onDeleteThread,
-  onImportThread,
-  onRegenerateLast,
-  onRetryLastError,
-  onApprovePending,
-  onDismissPending,
-  onCancelTask,
-  onSendMessage,
-  onToggleConversationMic,
-  onToggleWakeStandby,
-  onToggleMasterMic,
-  onInterruptSpeech,
-  onEnterFloatingMode,
-  onNavigate,
-  onOpenHologram,
-  onOpenEducation,
-}) => {
+export const Dashboard: React.FC<DashboardProps> = (p) => {
   const [disintegration, setDisintegration] = useState(0);
-  const stateProfile = getSphereStateProfile(sphereState);
-  const appearance = settings.sphereAppearance;
+  const profile = getSphereStateProfile(p.sphereState);
+  const activeThread = p.threads.find(t => t.id === p.activeThreadId) ?? p.threads[0];
+  const online = p.isOnline !== false;
+  const status = !online ? 'Offline' : p.openRouterConfigured === false ? 'Setup required' : p.isGenerating ? 'Thinking' : 'Ready';
+  const standby = !p.settings.masterMicEnabled ? 'Microphone off' : p.wakeStandbyActive ? 'Listening for wake word' : 'Standby disabled';
+  const go = (key: NavSection) => p.onNavigate?.(key);
+  const card = 'rounded-2xl border border-white/[0.085] bg-[#0b0b10]/80 shadow-[0_12px_40px_rgba(0,0,0,.22)] backdrop-blur-xl';
+  const tiny = 'text-[10px] font-semibold uppercase tracking-[.18em] text-zinc-500';
+  const quick = (label: string, prompt: string) => <button key={label} onClick={() => p.onSendMessage(prompt)} className="flex items-center gap-2 rounded-xl border border-white/[.07] bg-white/[.025] px-3 py-2.5 text-left text-[11px] text-zinc-300 transition hover:border-red-500/40 hover:bg-red-500/[.06]"><Zap className="h-3.5 w-3.5 text-red-400"/>{label}</button>;
 
-  const handleResetView = () => {
-    setDisintegration(0);
-  };
+  return <div className="relative flex h-full min-h-0 w-full flex-col overflow-hidden bg-[#050507] text-zinc-100">
+    <div className="pointer-events-none absolute inset-0" style={{background:'radial-gradient(ellipse 58% 52% at 52% 42%,rgba(124,58,237,.13),transparent 72%),radial-gradient(ellipse 40% 35% at 0% 100%,rgba(220,38,38,.10),transparent 70%)'}}/>
+    <header className="relative z-20 flex h-[66px] shrink-0 items-center justify-between gap-3 border-b border-white/[.06] bg-black/25 px-5 md:px-7">
+      <div className="flex min-w-0 items-center gap-3"><div className="grid h-9 w-9 place-items-center rounded-xl border border-red-500/30 bg-red-500/10"><Sparkles className="h-4 w-4 text-red-400"/></div><div><p className="text-sm font-semibold tracking-wide">Good evening</p><p className="text-[11px] text-zinc-500">Your VISION workspace is {status.toLowerCase()}.</p></div></div>
+      <div className="flex items-center gap-2"><div className="hidden items-center gap-2 rounded-xl border border-white/[.07] bg-white/[.025] px-3 py-2 text-[11px] text-zinc-400 sm:flex"><span className={online?'h-1.5 w-1.5 rounded-full bg-emerald-400':'h-1.5 w-1.5 rounded-full bg-amber-400'}/>{status}</div><button onClick={()=>go('chat')} className="grid h-9 w-9 place-items-center rounded-xl border border-white/[.08] text-zinc-400 hover:text-white" aria-label="Search conversations"><Search className="h-4 w-4"/></button><button onClick={()=>go('settings')} className="grid h-9 w-9 place-items-center rounded-xl border border-white/[.08] text-zinc-400 hover:text-white" aria-label="Settings"><Settings2 className="h-4 w-4"/></button></div>
+    </header>
 
-  const connectionLabel = !isOnline
-    ? 'Offline'
-    : openRouterConfigured === true
-      ? 'Connected'
-      : openRouterConfigured === false
-        ? 'API key needed'
-        : 'Checking';
-
-  const hasVisibleReply = Boolean(lastAssistantReply && replyVisible && !chatError && !drawerOpen);
-  const hasCenterNotice = Boolean((chatError || lastAssistantReply) && !drawerOpen);
-  const activeThread = threads.find((t) => t.id === activeThreadId) ?? threads[0];
-
-  const standbyDescription = !settings.masterMicEnabled
-    ? 'Mic muted'
-    : wakeStandbyActive
-      ? 'Listening for "Vision"'
-      : settings.wakeWordEnabled
-        ? 'Armed (waiting)'
-        : 'Off';
-
-  return (
-    <div className="relative flex h-full w-full flex-col overflow-hidden bg-[#050507]">
-      {/* Subtle obsidian + crimson ambient backdrop behind the preserved AtomicSphere */}
-      <div
-        aria-hidden="true"
-        className="pointer-events-none absolute inset-0 z-0"
-        style={{
-          background:
-            'radial-gradient(ellipse 68% 58% at 50% 48%, rgba(124, 58, 237, 0.085) 0%, rgba(5, 5, 7, 0) 70%), radial-gradient(ellipse 46% 36% at 8% 12%, rgba(220, 38, 38, 0.08) 0%, rgba(5, 5, 7, 0) 68%)',
-        }}
-      />
-
-      {/* Preserved full-bleed interactive 3D AtomicSphere */}
-      <div
-        className={`absolute inset-y-0 left-0 z-0 transition-[right] duration-200 ease-[cubic-bezier(0.16,1,0.3,1)] ${
-          drawerOpen ? 'right-0 lg:right-[420px]' : 'right-0'
-        }`}
-      >
-        <AtomicSphere
-          emotion={emotion}
-          state={sphereState}
-          sizeMultiplier={settings.sphereSize}
-          animationSpeed={settings.animationSpeed}
-          brightness={settings.sphereBrightness}
-          sphereOpacity={settings.sphereOpacity}
-          energyPulse={settings.sphereEnergyPulse}
-          colorMode={settings.sphereColorMode}
-          customPalette={settings.sphereCustomPalette}
-          appearance={appearance}
-          performanceMode={appearance?.performanceMode}
-          particleQuality={settings.particleQuality}
-          reducedMotion={settings.reducedMotion}
-          mouseSensitivity={settings.mouseSensitivity}
-          cursorFollow={settings.cursorFollowEnabled}
-          audioLevel={audioLevel}
-          disintegration={disintegration}
-          interactive
-          onDisintegrationChange={setDisintegration}
-          onResetView={handleResetView}
-          visionSignal={visionSignal}
-          brainCue={brainCue}
-          variant="hero"
-        />
-      </div>
-
-      {/* Minimal Top Status Bar — clean unboxed typography */}
-      <header className="relative z-20 flex h-14 shrink-0 items-center justify-between gap-4 border-b border-white/[0.05] bg-[#050507]/45 px-5 backdrop-blur-md md:px-7">
-        <div className="flex min-w-0 flex-wrap items-center gap-x-2.5 gap-y-0.5 text-[12px] text-[#9A9AA6]">
-          <span className="inline-flex items-center gap-2 font-medium tracking-[0.14em] text-[#F2F2F5]">
-            <span className="h-1.5 w-1.5 rounded-full bg-[#DC2626]" />
-            VISION
-          </span>
-          <span aria-hidden="true" className="text-[#3C3C46]">
-            ·
-          </span>
-          <span className="text-[#E4E4EA]">{stateProfile.label}</span>
-          <span aria-hidden="true" className="text-[#3C3C46]">
-            ·
-          </span>
-          <span className={!isOnline ? 'text-amber-300' : openRouterConfigured === false ? 'text-amber-300' : ''}>
-            {connectionLabel}
-          </span>
-          {activeProviderInfo && (
-            <>
-              <span aria-hidden="true" className="hidden text-[#3C3C46] sm:inline">
-                ·
-              </span>
-              <span
-                title={`Active AI model: ${activeProviderInfo.model}`}
-                className="hidden font-mono text-[11px] text-[#8B8B96] sm:inline"
-              >
-                {activeProviderInfo.provider === 'nvidia' ? 'NVIDIA Direct' : 'OpenRouter'}
-                {' / '}
-                {activeProviderInfo.model.replace(/^nvidia\//, '')}
-              </span>
-            </>
-          )}
-          <span aria-hidden="true" className="hidden text-[#3C3C46] md:inline">
-            ·
-          </span>
-          <span className={`hidden md:inline ${PRIVACY_TONE_CLASS[micPrivacyInfo.tone]}`}>
-            {micPrivacyInfo.label}
-          </span>
-          {cameraActive && (
-            <>
-              <span aria-hidden="true" className="text-[#3C3C46]">
-                ·
-              </span>
-              <span className="inline-flex items-center gap-1 text-red-300">
-                <Camera className="h-3 w-3" />
-                {cameraStateLabel || 'Camera active'}
-              </span>
-            </>
-          )}
-          <span aria-hidden="true" className="hidden text-[#3C3C46] xl:inline">
-            ·
-          </span>
-          <span className="hidden text-[11px] text-[#6E6E7A] xl:inline">
-            {appearance?.activePaletteName ?? 'Obsidian Violet'}
-          </span>
-        </div>
-
-        {/* Quiet quick workspace links */}
-        <div className="flex shrink-0 items-center gap-1.5">
-          <button
-            type="button"
-            onClick={() => (onNavigate ? onNavigate('chat') : onToggleDrawer())}
-            className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg border border-white/[0.08] bg-[#0B0B10]/70 px-3 py-1.5 text-[12px] font-medium text-[#D4D4DC] transition hover:border-white/[0.18] hover:text-[#F2F2F5]"
-          >
-            <MessageSquare className="h-3.5 w-3.5 text-[#8B8B96]" />
-            <span className="hidden sm:inline">Chat</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => (onNavigate ? onNavigate('spatial') : onOpenHologram?.())}
-            className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg border border-white/[0.08] bg-[#0B0B10]/70 px-3 py-1.5 text-[12px] font-medium text-[#D4D4DC] transition hover:border-[#DC2626]/40 hover:text-[#F2F2F5]"
-          >
-            <Orbit className="h-3.5 w-3.5 text-[#EF4444]/85" />
-            <span className="hidden sm:inline">Spatial</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => onNavigate?.('settings')}
-            title="Open Settings"
-            aria-label="Open Settings"
-            className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-white/[0.08] bg-[#0B0B10]/70 text-[#8B8B96] transition hover:border-white/[0.18] hover:text-[#F2F2F5]"
-          >
-            <SlidersHorizontal className="h-3.5 w-3.5" />
-          </button>
-        </div>
-      </header>
-
-      {/* Left subtle identity + Standby Mode control (desktop) */}
-      <div className="pointer-events-none hidden lg:flex absolute left-7 top-1/2 z-10 -translate-y-1/2 flex-col gap-5 transition-all">
-        <div
-          className="space-y-2 transition-opacity duration-300"
-          style={{ opacity: settings.sidebarCollapsed ? 0.95 : 0.92 }}
-        >
-          <p className="text-[11px] font-medium uppercase tracking-[0.26em] text-[#EF4444]/80">
-            Think · See · Act
-          </p>
-          <h1 className="text-[36px] font-light tracking-[0.18em] text-[#F2F2F5]">
-            VISION
-          </h1>
-          <p className="max-w-[230px] text-[12.5px] leading-relaxed text-[#7E7E8B]">
-            Your spatial AI operating environment. Speak naturally or use the command dock below.
-          </p>
-        </div>
-
-        <button
-          type="button"
-          onClick={onToggleWakeStandby}
-          disabled={!settings.masterMicEnabled}
-          className={`pointer-events-auto inline-flex w-fit items-center gap-3 rounded-xl border px-3.5 py-2.5 text-left transition disabled:opacity-50 ${
-            wakeStandbyActive
-              ? 'border-[#DC2626]/55 bg-[#16080A]/85 text-[#F2F2F5]'
-              : 'border-white/[0.09] bg-[#0A0A0F]/80 text-[#C4C4CE] hover:border-[#DC2626]/35 hover:text-[#F2F2F5]'
-          }`}
-        >
-          <span
-            className={`flex h-8 w-8 items-center justify-center rounded-lg border ${
-              wakeStandbyActive
-                ? 'border-[#DC2626]/40 bg-[#DC2626]/15 text-[#EF4444]'
-                : 'border-white/[0.08] bg-white/[0.03] text-[#8B8B96]'
-            }`}
-          >
-            {settings.masterMicEnabled ? (
-              <Moon className="h-4 w-4" />
-            ) : (
-              <MicOff className="h-4 w-4" />
-            )}
-          </span>
-          <span className="flex flex-col leading-tight">
-            <span className="text-[12px] font-medium">
-              Standby Mode
-            </span>
-            <span className="mt-0.5 text-[11px] text-[#8B8B96]">
-              {standbyDescription}
-            </span>
-          </span>
-        </button>
-      </div>
-
-      {/* Contextual assistant reply beside the sphere (only shown when replying, unboxed) */}
-      {hasVisibleReply && lastAssistantReply && (
-        <aside
-          aria-live="polite"
-          className="pointer-events-auto hidden lg:flex lg:flex-col fixed right-10 top-1/2 z-20 -translate-y-1/2 max-w-[330px] max-h-[54vh] overflow-y-auto pr-1"
-        >
-          <div className="space-y-2.5 border-l border-[#DC2626]/45 pl-4">
-            <div className="flex items-center justify-between gap-4">
-              <span className="text-[11px] font-medium uppercase tracking-[0.14em] text-[#8B8B96]">
-                Response
-              </span>
-              <button
-                type="button"
-                onClick={() => (onNavigate ? onNavigate('chat') : onToggleDrawer())}
-                className="text-[11px] text-[#8B8B96] transition hover:text-[#EF4444]"
-              >
-                Continue in Chat
-              </button>
-            </div>
-            <div style={{ textShadow: '0 1px 18px rgba(5,5,7,0.95)' }}>
-              <MessageMarkdown content={lastAssistantReply} compact />
-            </div>
-          </div>
+    <div className="relative z-10 flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto p-4 md:p-6">
+      <div className="grid min-h-[390px] gap-4 xl:grid-cols-[minmax(0,1fr)_290px]">
+        <section className="relative min-h-[390px] overflow-hidden rounded-3xl border border-white/[.07] bg-[#07070b]/55">
+          <div className="pointer-events-none absolute inset-0" style={{background:'radial-gradient(ellipse at 50% 55%,rgba(124,58,237,.11),transparent 60%)'}}/>
+          <div className="absolute left-5 top-5 z-20"><p className={tiny}>VISION / SPATIAL CORE</p><h1 className="mt-2 text-2xl font-light tracking-[.22em]">THINK <span className="text-red-500">·</span> SEE <span className="text-red-500">·</span> ACT</h1><p className="mt-1 text-xs text-zinc-500">Your personal intelligence workspace</p></div>
+          <div className="absolute inset-0"><AtomicSphere emotion={p.emotion} state={p.sphereState} sizeMultiplier={p.settings.sphereSize} animationSpeed={p.settings.animationSpeed} brightness={p.settings.sphereBrightness} sphereOpacity={p.settings.sphereOpacity} energyPulse={p.settings.sphereEnergyPulse} colorMode={p.settings.sphereColorMode} customPalette={p.settings.sphereCustomPalette} appearance={p.settings.sphereAppearance} performanceMode={p.settings.sphereAppearance?.performanceMode} particleQuality={p.settings.particleQuality} reducedMotion={p.settings.reducedMotion} mouseSensitivity={p.settings.mouseSensitivity} cursorFollow={p.settings.cursorFollowEnabled} audioLevel={p.audioLevel} disintegration={disintegration} interactive onDisintegrationChange={setDisintegration} onResetView={()=>setDisintegration(0)} brainCue={p.brainCue} variant="hero"/></div>
+          <div className="absolute bottom-4 left-4 z-20 flex flex-wrap items-center gap-2"><span className="rounded-full border border-white/[.08] bg-black/45 px-3 py-1.5 text-[10px] text-zinc-400">{profile.label}</span><span className="rounded-full border border-white/[.08] bg-black/45 px-3 py-1.5 text-[10px] text-zinc-400">{standby}</span>{p.activeProviderInfo&&<span className="max-w-[220px] truncate rounded-full border border-violet-500/20 bg-black/45 px-3 py-1.5 text-[10px] text-violet-300">{p.activeProviderInfo.model}</span>}</div>
+          {p.lastAssistantReply&&p.replyVisible&&!p.chatError&&!p.drawerOpen&&<div className="absolute bottom-16 right-5 z-20 hidden max-h-32 max-w-[300px] overflow-hidden rounded-xl border border-white/10 bg-black/70 p-3 text-xs text-zinc-200 backdrop-blur-lg lg:block"><MessageMarkdown content={p.lastAssistantReply} compact/></div>}
+        </section>
+        <aside className="grid content-start gap-3 sm:grid-cols-2 xl:grid-cols-1">
+          <div className={card+' p-4'}><div className="flex items-center justify-between"><span className={tiny}>Assistant status</span><span className="flex items-center gap-1.5 text-[10px] text-emerald-400"><span className="h-1.5 w-1.5 rounded-full bg-emerald-400"/>{status}</span></div><div className="mt-4 flex items-center gap-3"><div className="grid h-10 w-10 place-items-center rounded-xl bg-violet-500/10 text-violet-300"><BrainCircuit className="h-5 w-5"/></div><div><p className="text-sm font-medium">{p.isGenerating?'Working on your request':'Ready when you are'}</p><p className="mt-1 text-[10px] text-zinc-500">{p.activeProviderInfo?.provider??'AI provider'} · {p.activeProviderInfo?.model??'Automatic routing'}</p></div></div>{p.liveTaskStatus&&<p className="mt-3 border-t border-white/[.06] pt-3 text-[11px] text-violet-300">{p.liveTaskStatus.stage}</p>}</div>
+          <div className={card+' p-4'}><div className="flex items-center justify-between"><span className={tiny}>Your workspace</span><Database className="h-4 w-4 text-violet-400"/></div><p className="mt-3 text-2xl font-semibold tabular-nums">{p.threads.length}</p><p className="mt-1 text-[11px] text-zinc-500">Saved conversations on this device</p><button onClick={()=>go('memory')} className="mt-4 flex w-full items-center justify-between border-t border-white/[.06] pt-3 text-[11px] text-zinc-300 hover:text-red-300">Open memory & history <span>→</span></button></div>
+          <div className={card+' p-4'}><div className="flex items-center justify-between"><span className={tiny}>Connected capabilities</span><Globe2 className="h-4 w-4 text-emerald-400"/></div><div className="mt-3 grid grid-cols-2 gap-2 text-[11px]"><span className="flex items-center gap-2 text-zinc-300"><MessageSquare className="h-3.5 w-3.5 text-violet-400"/>Chat</span><span className="flex items-center gap-2 text-zinc-300"><Headphones className="h-3.5 w-3.5 text-violet-400"/>Voice</span><span className="flex items-center gap-2 text-zinc-300"><BrainCircuit className="h-3.5 w-3.5 text-violet-400"/>AI brains</span><span className="flex items-center gap-2 text-zinc-300"><ShieldCheck className="h-3.5 w-3.5 text-violet-400"/>Safety</span></div><button onClick={()=>go('integrations')} className="mt-4 flex w-full items-center justify-between border-t border-white/[.06] pt-3 text-[11px] text-zinc-300 hover:text-red-300">Manage integrations <span>→</span></button></div>
         </aside>
-      )}
-
-      {/* Unobstructed central stage allowing pointer drag / orbit on the 3D sphere */}
-      <div className="pointer-events-none relative z-10 flex flex-1 flex-col items-center justify-end pb-3 min-h-0 px-4">
-        {/* Compact mobile standby trigger */}
-        <button
-          type="button"
-          onClick={onToggleWakeStandby}
-          disabled={!settings.masterMicEnabled}
-          className={`pointer-events-auto lg:hidden mb-3 inline-flex items-center gap-2 rounded-lg border px-3 py-1.5 text-[11.5px] transition disabled:opacity-50 ${
-            wakeStandbyActive
-              ? 'border-[#DC2626]/55 bg-[#16080A]/85 text-red-100'
-              : 'border-white/[0.1] bg-[#0B0B10]/80 text-[#A1A1AA]'
-          }`}
-        >
-          {settings.masterMicEnabled ? <Mic className="h-3.5 w-3.5" /> : <MicOff className="h-3.5 w-3.5" />}
-          <span>Standby: {standbyDescription}</span>
-        </button>
-
-        {hasCenterNotice && (
-          <div className="text-center max-w-xl px-4">
-            {chatError ? (
-              <div
-                role="alert"
-                className={`pointer-events-auto mb-2.5 max-w-[56ch] mx-auto rounded-xl border px-4 py-2.5 text-[13px] leading-relaxed animate-fade-in flex flex-wrap items-center justify-center gap-2.5 ${
-                  chatErrorCode === 'RATE_LIMITED'
-                    ? 'border-amber-500/35 bg-[#1B1206]/90 text-amber-100'
-                    : 'border-red-500/30 bg-[#1A090B]/90 text-red-200'
-                }`}
-              >
-                <span>{chatError}</span>
-                {chatErrorRetryable && onRetryLastError && !isGenerating && (
-                  <button
-                    type="button"
-                    onClick={onRetryLastError}
-                    className="rounded-md border border-white/[0.18] bg-white/[0.08] px-2.5 py-1 text-[11.5px] font-medium text-[#F2F2F5] transition hover:bg-white/[0.15]"
-                  >
-                    Retry
-                  </button>
-                )}
-              </div>
-            ) : (
-              lastAssistantReply && (
-                <p
-                  aria-live="polite"
-                  className={`pointer-events-auto lg:hidden mb-2.5 max-w-[52ch] mx-auto max-h-[140px] overflow-y-auto px-3 py-1 text-[13.5px] leading-[1.62] text-[#F2F2F5]/95 whitespace-pre-wrap transition-all duration-700 ${
-                    replyVisible ? 'opacity-100 translate-y-0' : 'opacity-0 translate-y-1 pointer-events-none'
-                  }`}
-                  style={{
-                    textShadow: '0 1px 18px rgba(5,5,7,0.96)',
-                  }}
-                >
-                  {lastAssistantReply}
-                </p>
-              )
-            )}
-          </div>
-        )}
-
-        {liveTaskStatus && (
-          <div className="pointer-events-auto mb-2.5 inline-flex max-w-full flex-wrap items-center justify-center gap-x-2.5 gap-y-1 rounded-lg border border-white/[0.1] bg-[#0B0B10]/90 px-3.5 py-1.5 text-[11.5px] text-[#E4E4EA] backdrop-blur-md">
-            <span className="h-1.5 w-1.5 rounded-full bg-[#EF4444]" />
-            <span>{liveTaskStatus.stage}</span>
-            {liveTaskStatus.brainName && (
-              <>
-                <span className="text-[#3C3C46]">·</span>
-                <span className="text-[#C4B5FD]">{liveTaskStatus.brainName}</span>
-              </>
-            )}
-            {onCancelTask && (
-              <button
-                type="button"
-                onClick={onCancelTask}
-                className="ml-1 rounded border border-white/[0.14] px-2 py-0.5 text-[10.5px] text-[#F2F2F5] hover:bg-white/[0.08]"
-              >
-                Stop
-              </button>
-            )}
-          </div>
-        )}
-
-        <p className="text-[11px] tracking-[0.015em] text-[#5C5C68]">
-          Drag to orbit · Shift-drag to move · Double-click to reset
-        </p>
       </div>
 
-      {/* Bottom Command Dock */}
-      <div
-        className={`relative z-20 pb-5 pt-1 transition-[padding] duration-200 ease-[cubic-bezier(0.16,1,0.3,1)] ${
-          drawerOpen ? 'lg:pr-[420px]' : ''
-        }`}
-      >
-        <VoiceInterface
-          sphereState={sphereState}
-          audioLevel={audioLevel}
-          isGenerating={isGenerating}
-          voiceActive={voiceActive}
-          micActive={micActive}
-          wakeStandbyActive={wakeStandbyActive}
-          conversationActive={conversationActive}
-          masterMicEnabled={settings.masterMicEnabled}
-          wakeWordEnabled={settings.wakeWordEnabled}
-          micPrivacyInfo={micPrivacyInfo}
-          transportMode={transportMode}
-          voiceCaption={chatError ? '' : voiceCaption}
-          preferredLanguage={settings.preferredLanguage}
-          emotionalVoiceDelivery={settings.emotionalVoiceDelivery}
-          onSendMessage={onSendMessage}
-          onToggleConversationMic={onToggleConversationMic}
-          onToggleWakeStandby={onToggleWakeStandby}
-          onToggleMasterMic={onToggleMasterMic}
-          onInterruptSpeech={onInterruptSpeech}
-          onEnterFloatingMode={onEnterFloatingMode}
-        />
-      </div>
+      <section className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+        {[{title:'Conversations',desc:'Continue a thought or start fresh.',icon:MessageSquare,action:()=>go('chat'),accent:'text-violet-300'},{title:'Memory',desc:'Manage what VISION remembers.',icon:Database,action:()=>go('memory'),accent:'text-sky-300'},{title:'Automation',desc:'Run tools and desktop workflows.',icon:Cpu,action:()=>go('automation'),accent:'text-red-300'},{title:'Education',desc:'Learn, practise and track progress.',icon:GraduationCap,action:()=>p.onOpenEducation?.('dashboard'),accent:'text-emerald-300'}].map(item=><button key={item.title} onClick={item.action} className={card+' group flex items-center gap-3 p-4 text-left transition hover:-translate-y-0.5 hover:border-red-500/30'}><div className="grid h-10 w-10 shrink-0 place-items-center rounded-xl border border-white/[.06] bg-white/[.035]"><item.icon className={'h-5 w-5 '+item.accent}/></div><div className="min-w-0 flex-1"><p className="text-sm font-medium">{item.title}</p><p className="mt-1 text-[10px] text-zinc-500">{item.desc}</p></div><span className="text-zinc-600 transition group-hover:translate-x-1 group-hover:text-red-400">↗</span></button>)}
+      </section>
 
-      {/* Optional Sliding Quick Chat Drawer */}
-      <ConversationDrawer
-        open={drawerOpen}
-        threads={threads}
-        activeThreadId={activeThread?.id ?? activeThreadId}
-        isGenerating={isGenerating}
-        pendingSensitive={pendingSensitive}
-        onClose={onCloseDrawer}
-        onSelectThread={onSelectThread}
-        onCreateThread={onCreateThread}
-        onRenameThread={onRenameThread}
-        onDeleteThread={onDeleteThread}
-        onImportThread={onImportThread}
-        onSendMessage={onSendMessage}
-        onStopGeneration={onCancelTask}
-        onRegenerateLast={onRegenerateLast}
-        onApprovePending={onApprovePending}
-        onDismissPending={onDismissPending}
-        onOpenEducation={onOpenEducation ? () => onOpenEducation('lessons') : undefined}
-      />
+      <section className="grid gap-4 lg:grid-cols-[1.2fr_.8fr]">
+        <div className={card+' p-4'}><div className="mb-3 flex items-center justify-between"><div><p className={tiny}>Quick actions</p><h2 className="mt-1 text-sm font-semibold">What would you like to do?</h2></div><Sparkles className="h-4 w-4 text-red-400"/></div><div className="grid grid-cols-2 gap-2 sm:grid-cols-3">{quick('Research a topic','Research this topic and give me a concise, sourced summary.')}{quick('Explain something','Explain a topic clearly with examples and check my understanding.')}{quick('Plan my day','Help me organise my priorities and make a realistic plan for today.')}{quick('Summarise a file','Help me summarise the document I provide.')}{quick('Brainstorm ideas','Brainstorm creative and practical ideas with me.')}{quick('Check my system','Give me a system status overview using available tools.')}</div></div>
+        <div className={card+' p-4'}><div className="flex items-center justify-between"><div><p className={tiny}>Recent conversation</p><h2 className="mt-1 text-sm font-semibold">Pick up where you left off</h2></div><button onClick={()=>go('chat')} className="text-[10px] text-red-300 hover:text-red-200">View all →</button></div>{activeThread?<button onClick={()=>go('chat')} className="mt-4 w-full rounded-xl border border-white/[.06] bg-white/[.025] p-3 text-left hover:border-violet-500/30"><p className="truncate text-xs font-medium text-zinc-200">{activeThread.title}</p><p className="mt-1 truncate text-[10px] text-zinc-500">{activeThread.preview}</p><p className="mt-3 text-[10px] text-violet-300">Continue conversation →</p></button>:<p className="mt-4 text-xs text-zinc-500">No conversations yet.</p>}</div>
+      </section>
+      {p.chatError&&<div role="alert" className="rounded-xl border border-red-500/25 bg-red-950/20 px-4 py-3 text-xs text-red-200">{p.chatError}{p.chatErrorRetryable&&<button onClick={p.onRetryLastError} className="ml-3 underline">Retry</button>}</div>}
     </div>
-  );
+
+    <div className="relative z-20 shrink-0 border-t border-white/[.06] bg-[#07070a]/95 px-3 pb-3 pt-2 backdrop-blur-xl">
+      <VoiceInterface sphereState={p.sphereState} audioLevel={p.audioLevel} isGenerating={p.isGenerating} voiceActive={p.voiceActive} micActive={p.micActive} wakeStandbyActive={p.wakeStandbyActive} conversationActive={p.conversationActive} masterMicEnabled={p.settings.masterMicEnabled} wakeWordEnabled={p.settings.wakeWordEnabled} micPrivacyInfo={p.micPrivacyInfo} transportMode={p.transportMode} voiceCaption={p.voiceCaption} preferredLanguage={p.settings.preferredLanguage} emotionalVoiceDelivery={p.settings.emotionalVoiceDelivery} onSendMessage={p.onSendMessage} onToggleConversationMic={p.onToggleConversationMic} onToggleWakeStandby={p.onToggleWakeStandby} onToggleMasterMic={p.onToggleMasterMic} onInterruptSpeech={p.onInterruptSpeech} onEnterFloatingMode={p.onEnterFloatingMode}/>
+    </div>
+    <ConversationDrawer open={p.drawerOpen} threads={p.threads} activeThreadId={activeThread?.id??p.activeThreadId} isGenerating={p.isGenerating} pendingSensitive={p.pendingSensitive??[]} onClose={p.onCloseDrawer} onSelectThread={p.onSelectThread} onCreateThread={p.onCreateThread} onRenameThread={p.onRenameThread} onDeleteThread={p.onDeleteThread} onImportThread={p.onImportThread} onSendMessage={p.onSendMessage} onStopGeneration={p.onCancelTask} onRegenerateLast={p.onRegenerateLast} onApprovePending={p.onApprovePending} onDismissPending={p.onDismissPending} onOpenEducation={p.onOpenEducation?()=>p.onOpenEducation?.('lessons'):undefined}/>
+  </div>;
 };
