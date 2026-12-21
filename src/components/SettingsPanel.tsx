@@ -30,8 +30,6 @@ import {
 import { CommandCentreView } from './settings/CommandCentreView';
 import { IntelligenceView } from './settings/IntelligenceView';
 import { VoicePersonalityView } from './settings/VoicePersonalityView';
-import { Phase6VisionPanel } from './settings/Phase6VisionPanel';
-import { SpatialInterfaceSettings } from './settings/SpatialInterfaceSettings';
 import { MemorySyncPanel } from './settings/MemorySyncPanel';
 import { PcControlPanel } from './settings/PcControlPanel';
 import { ApiSecretsPanel } from './settings/ApiSecretsPanel';
@@ -120,9 +118,6 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
   const [voiceSubTab, setVoiceSubTab] = useState<string | undefined>(undefined);
   const [generalSubTab, setGeneralSubTab] = useState<'appearance' | 'overview'>('appearance');
   const [intelSubTab, setIntelSubTab] = useState<'models' | 'education'>('models');
-  const [visionSubTab, setVisionSubTab] = useState<'camera' | 'spatial'>(() =>
-    initialTab === 'spatial' || initialTab === 'hologram' || initialTab === 'ar' ? 'spatial' : 'camera',
-  );
   const [memorySubTab, setMemorySubTab] = useState<'recall' | 'database'>(() =>
     initialTab === 'database' ? 'database' : 'recall',
   );
@@ -216,9 +211,6 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
     }
     if (nextSection === 'intelligence' && (subTab === 'models' || subTab === 'education')) {
       setIntelSubTab(subTab);
-    }
-    if (nextSection === 'vision' && (subTab === 'camera' || subTab === 'spatial')) {
-      setVisionSubTab(subTab);
     }
     if (nextSection === 'memory' && (subTab === 'recall' || subTab === 'database')) {
       setMemorySubTab(subTab);
@@ -561,36 +553,6 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
                 onOpenSecurity={() => navigate('security')}
                 onSaveStateChange={handleSaveStateChange}
               />
-            )}
-            {(section === 'vision' || section === 'spatial') && (
-              <div className="space-y-6">
-                <SubTabBar
-                  items={[
-                    { id: 'camera', label: 'Camera & Tracking' },
-                    { id: 'spatial', label: 'Spatial & AR' },
-                  ]}
-                  active={visionSubTab}
-                  onSelect={(id) => setVisionSubTab(id as 'camera' | 'spatial')}
-                />
-                {visionSubTab === 'camera' ? (
-                  <div className="space-y-6">
-                    <div className="border-b border-white/[0.068] pb-5">
-                      <p className="text-[11px] font-medium uppercase tracking-[0.14em] text-[#8B8B96]">
-                        Spatial Perception
-                      </p>
-                      <h2 className="mt-1.5 text-[24px] font-semibold tracking-[-0.025em] text-[#F2F2F5]">
-                        Vision &amp; Camera
-                      </h2>
-                      <p className="mt-1.5 text-[13px] text-[#8B8B96]">
-                        Camera controls, hand/face/object/pose tracking, custom gestures, and emergency camera kill switch.
-                      </p>
-                    </div>
-                    <Phase6VisionPanel />
-                  </div>
-                ) : (
-                  <SpatialInterfaceSettings />
-                )}
-              </div>
             )}
             {(section === 'memory' || section === 'database-sync') && (
               <div className="space-y-6">
