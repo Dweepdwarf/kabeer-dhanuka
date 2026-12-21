@@ -41,3 +41,27 @@ $env:JARVIS_PC_AGENT_URL = "http://127.0.0.1:8788"
 - Never bypasses lock screens, passwords, UAC, 2FA, or antivirus.
 - Permanently refuses all `BLOCKED` action IDs as defense-in-depth.
 - Wraps UI Automation screen text as untrusted data (`treatAsDataOnly: true`).
+
+ 
+## Google Workspace — secure Windows desktop OAuth
+
+The Windows companion supports a separate native Google OAuth flow using Authorization Code + PKCE. It does **not** use the downloaded client-secret JSON and never sends OAuth tokens to the VISION web frontend or hosted backend.
+
+1. In Google Cloud, use the **Desktop app** OAuth client. The client ID is public; do not copy its client secret into VISION.
+2. Set the client ID on this Windows PC (PowerShell):
+   ```powershell
+   $env:VISION_GOOGLE_CLIENT_ID = "YOUR_DESKTOP_OAUTH_CLIENT_ID"
+   ```
+3. Keep the PC-agent bearer token enabled:
+   ```powershell
+   $env:JARVIS_PC_AGENT_TOKEN = "a-long-random-local-token"
+   ```
+4. Install the requirements and restart `python tray_and_startup.py`.
+5. The local companion exposes authenticated endpoints on loopback only:
+   - `GET http://127.0.0.1:8788/google/status`
+   - `POST http://127.0.0.1:8788/google/connect`
+   - `POST http://127.0.0.1:8788/google/disconnect`
+
+The connect endpoint opens the system browser, uses a random state and PKCE S256 verifier, and binds a temporary callback listener to 127.0.0.1. Refresh tokens are stored using Windows Credential Manager via Python keyring; access tokens remain in process memory. No token-returning endpoint exists. Initial consent is read-only for Gmail, Calendar and Drive. Writes and messaging are deliberately not exposed by this local OAuth adapter yet.
+
+**Important:** the bearer token must be supplied by a trusted local UI/bridge to call these endpoints. Do not remove the token requirement or expose port 8788 to the LAN/public internet. The existing Firebase browser sign-in remains separate and unchanged.
