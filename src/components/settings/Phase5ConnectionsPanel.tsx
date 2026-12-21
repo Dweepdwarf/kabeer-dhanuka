@@ -10,6 +10,7 @@ import {
   LogOut,
   Mail,
   MapPin,
+  Music2,
   MessageSquare,
   RefreshCw,
   Send,
@@ -54,7 +55,7 @@ import {
 } from '../WorkspaceConfirmModal';
 import { hybridTtsStreamPlayer } from '../../services/voiceOrchestrator';
 
-type SubTab = 'scopes' | 'gmail' | 'calendar' | 'drive' | 'instagram' | 'messages';
+type SubTab = 'scopes' | 'gmail' | 'calendar' | 'drive' | 'spotify' | 'instagram' | 'messages';
 
 function speakTextIfAvailable(text: string): void {
   const clean = text.trim();
@@ -103,6 +104,12 @@ export const Phase5ConnectionsPanel: React.FC = () => {
   const [mapsResult, setMapsResult] = useState<string | null>(null);
   const [ytQuery, setYtQuery] = useState('');
   const [ytResults, setYtResults] = useState<Array<{ videoId: string; title: string; channelTitle: string; url: string }>>([]);
+
+  // Spotify Web API state
+  const [spotifyStatus, setSpotifyStatus] = useState<{ configured: boolean; connected: boolean; needsOAuth?: boolean; account?: { displayName?: string; product?: string; country?: string } | null; playback?: { isPlaying: boolean; trackName: string; artists: string; deviceName?: string | null; volumePct?: number | null } | null }>({ configured: false, connected: false });
+  const [spotifyQuery, setSpotifyQuery] = useState('');
+  const [spotifyTracks, setSpotifyTracks] = useState<Array<{ id: string; name: string; uri: string; artists: string; album: string }>>([]);
+  const [spotifyPlaylists, setSpotifyPlaylists] = useState<Array<{ id: string; name: string; uri: string; trackCount: number }>>([]);
 
   // Instagram 3P OAuth state (per oauth-integration skill)
   const [igStatus, setIgStatus] = useState<{ connected: boolean; igUsername?: string | null; pageName?: string | null; webhookMode?: string }>({ connected: false });
@@ -443,6 +450,70 @@ export const Phase5ConnectionsPanel: React.FC = () => {
     }
   };
 
+  const loadSpotifyStatus = async () => {
+    const res = await fetch('/api/integrations/spotify/status', { credentials: 'include' });
+    const json = await res.json();
+    if (!res.ok) throw new Error(json.error || 'Spotify status unavailable.');
+    setSpotifyStatus(json);
+  };
+
+  const handleConnectSpotify = async () => {
+    setBusy('spotify:connect');
+    setNotice(null);
+    try {
+      const res = await fetch('/api/integrations/spotify/auth-url', { credentials: 'include' });
+      const json = await res.json();
+      if (!res.ok || !json.authUrl) throw new Error(json.error || 'Add Spotify Client ID and Client Secret in Settings → API Keys & Secrets.');
+      const popup = window.open(json.authUrl, 'vision_spotify_oauth', 'width=620,height=720');
+      if (!popup) throw new Error('Allow popups to connect Spotify.');
+      const started = Date.now();
+      const timer = window.setInterval(async () => {
+        if (!popup.closed && Date.now() - started < 180000) return;
+        window.clearInterval(timer);
+        try {
+          await loadSpotifyStatus();
+          setNotice({ ok: true, text: 'Spotify connection status refreshed.' });
+        } catch (err) {
+          setNotice({ ok: false, text: err instanceof Error ? err.message : 'Could not verify Spotify connection.' });
+        } finally { setBusy(null); }
+      }, 1200);
+    } catch (err) {
+      setNotice({ ok: false, text: err instanceof Error ? err.message : 'Spotify connection failed.' });
+      setBusy(null);
+    }
+  };
+
+  const handleSpotifySearch = async () => {
+    if (!spotifyQuery.trim()) return;
+    setBusy('spotify:search');
+    try {
+      const res = await fetch(`/api/integrations/spotify/search?q=${encodeURIComponent(spotifyQuery)}`, { credentials: 'include' });
+      const json = await res.json();
+      if (!res.ok) throw new Error(json.error || 'Spotify search failed.');
+      setSpotifyTracks(json.tracks ?? []);
+      setSpotifyPlaylists(json.playlists ?? []);
+      setNotice({ ok: true, text: `Found ${(json.tracks ?? []).length} tracks and ${(json.playlists ?? []).length} playlists.` });
+    } catch (err) {
+      setNotice({ ok: false, text: err instanceof Error ? err.message : 'Spotify search failed.' });
+    } finally { setBusy(null); }
+  };
+
+  const handleSpotifyAction = async (action: string, payload: Record<string, unknown> = {}) => {
+    setBusy(`spotify:${action}`);
+    try {
+      const res = await fetch(`/api/integrations/spotify/player/${action}`, {
+        method: 'POST', credentials: 'include',
+        headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload),
+      });
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(json.error || 'Spotify playback command failed. Premium and an active device may be required.');
+      await loadSpotifyStatus();
+      setNotice({ ok: true, text: `Spotify ${action} command sent.` });
+    } catch (err) {
+      setNotice({ ok: false, text: err instanceof Error ? err.message : 'Spotify command failed.' });
+    } finally { setBusy(null); }
+  };
+
   const handleYoutubeSearch = async () => {
     if (!ytQuery.trim()) return;
     setBusy('yt:go');
@@ -633,6 +704,7 @@ export const Phase5ConnectionsPanel: React.FC = () => {
             { key: 'gmail', label: 'Gmail', icon: Mail },
             { key: 'calendar', label: 'Calendar', icon: Calendar },
             { key: 'drive', label: 'Drive & More', icon: FolderOpen },
+            { key: 'spotify', label: 'Spotify', icon: Music2 },
             { key: 'instagram', label: 'Instagram', icon: Instagram },
             { key: 'messages', label: 'Messages', icon: MessageSquare },
           ] as Array<{ key: SubTab; label: string; icon: React.ComponentType<{ className?: string }> }>
@@ -1052,6 +1124,63 @@ export const Phase5ConnectionsPanel: React.FC = () => {
               ))}
             </div>
           )}
+        </div>
+      )}
+
+      {/* 5. SPOTIFY */}
+      {subTab === 'spotify' && (
+        <div className="space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-white/[0.08] bg-white/[0.02] p-4">
+            <div className="min-w-0">
+              <div className="flex items-center gap-2 text-[13px] font-medium text-[#F2F2F5]">
+                <Music2 className="h-4 w-4" /> Spotify Web API
+              </div>
+              <div className="mt-1 text-[11px] text-[#8B8B96]">
+                {spotifyStatus.connected
+                  ? `Connected as ${spotifyStatus.account?.displayName || 'Spotify user'} · ${spotifyStatus.account?.product || 'account'}`
+                  : spotifyStatus.configured
+                    ? 'App credentials saved. Connect your Spotify account to continue.'
+                    : 'Add Spotify Client ID and Client Secret in Settings → API Keys & Secrets.'}
+              </div>
+            </div>
+            <div className="flex gap-2">
+              <button type="button" onClick={() => void loadSpotifyStatus().catch((e) => setNotice({ ok: false, text: e.message }))} className="rounded-lg border border-white/[0.12] px-3 py-1.5 text-[12px] text-[#F2F2F5]">Refresh</button>
+              {!spotifyStatus.connected && <button type="button" disabled={busy === 'spotify:connect'} onClick={() => void handleConnectSpotify()} className="rounded-lg bg-[#1DB954] px-3 py-1.5 text-[12px] font-medium text-black disabled:opacity-40">{busy === 'spotify:connect' ? 'Connecting…' : 'Connect Spotify'}</button>}
+            </div>
+          </div>
+
+          {spotifyStatus.playback && (
+            <div className="rounded-xl border border-white/[0.08] bg-white/[0.02] p-4">
+              <div className="text-[11px] text-[#8B8B96]">NOW PLAYING · {spotifyStatus.playback.isPlaying ? 'PLAYING' : 'PAUSED'}</div>
+              <div className="mt-1 text-[14px] font-medium text-[#F2F2F5]">{spotifyStatus.playback.trackName}</div>
+              <div className="text-[12px] text-[#A1A1AA]">{spotifyStatus.playback.artists}</div>
+              <div className="mt-1 text-[11px] text-[#6E6E78]">Device: {spotifyStatus.playback.deviceName || 'No active device'}</div>
+              <div className="mt-3 flex flex-wrap gap-2">
+                <button type="button" onClick={() => void handleSpotifyAction('previous')} className="rounded-lg border border-white/[0.12] px-3 py-1.5 text-[12px]">Previous</button>
+                <button type="button" onClick={() => void handleSpotifyAction(spotifyStatus.playback?.isPlaying ? 'pause' : 'play')} className="rounded-lg bg-[#1DB954] px-3 py-1.5 text-[12px] font-medium text-black">{spotifyStatus.playback.isPlaying ? 'Pause' : 'Resume'}</button>
+                <button type="button" onClick={() => void handleSpotifyAction('next')} className="rounded-lg border border-white/[0.12] px-3 py-1.5 text-[12px]">Next</button>
+              </div>
+            </div>
+          )}
+
+          <div className="rounded-xl border border-white/[0.08] bg-white/[0.02] p-4 space-y-3">
+            <div className="text-[13px] font-medium text-[#F2F2F5]">Search music</div>
+            <div className="flex gap-2">
+              <input value={spotifyQuery} onChange={(e) => setSpotifyQuery(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter') void handleSpotifySearch(); }} placeholder="Track, artist or playlist…" className="min-w-0 flex-1 rounded-lg border border-white/[0.1] bg-[#06060A] px-3 py-1.5 text-[12px] text-[#F2F2F5]" />
+              <button type="button" disabled={!spotifyStatus.connected || busy === 'spotify:search'} onClick={() => void handleSpotifySearch()} className="rounded-lg bg-[#F2F2F5] px-3 py-1.5 text-[12px] text-[#050507] disabled:opacity-40">Search</button>
+            </div>
+            {!spotifyStatus.connected && <p className="text-[11px] text-amber-200">Connect Spotify before searching or controlling playback.</p>}
+            {spotifyTracks.map((track) => (
+              <div key={track.id} className="flex items-center justify-between gap-3 border-t border-white/[0.06] pt-2">
+                <div className="min-w-0"><div className="truncate text-[12px] text-[#F2F2F5]">{track.name}</div><div className="truncate text-[11px] text-[#8B8B96]">{track.artists} · {track.album}</div></div>
+                <button type="button" onClick={() => void handleSpotifyAction('play', { uri: track.uri })} className="shrink-0 rounded-lg border border-[#1DB954]/40 px-3 py-1 text-[11px] text-[#1DB954]">Play</button>
+              </div>
+            ))}
+            {spotifyPlaylists.map((list) => (
+              <div key={list.id} className="flex items-center justify-between gap-3 border-t border-white/[0.06] pt-2 text-[12px]"><span className="truncate text-[#A1A1AA]">{list.name} · {list.trackCount} tracks</span><button type="button" onClick={() => void handleSpotifyAction('play', { contextUri: list.uri })} className="rounded-lg border border-[#1DB954]/40 px-3 py-1 text-[11px] text-[#1DB954]">Play playlist</button></div>
+            ))}
+          </div>
+          <p className="text-[10px] leading-relaxed text-[#6E6E78]">Playback control requires Spotify Premium and an active Spotify device. Spotify app access and API availability are subject to Spotify's developer policies and account eligibility.</p>
         </div>
       )}
 
