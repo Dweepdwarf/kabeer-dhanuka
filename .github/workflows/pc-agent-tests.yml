@@ -1,0 +1,28 @@
+name: PC Agent Tests
+
+on:
+  push:
+    paths:
+      - "pc_agent/**"
+      - ".github/workflows/pc-agent-tests.yml"
+  pull_request:
+    paths:
+      - "pc_agent/**"
+      - ".github/workflows/pc-agent-tests.yml"
+
+jobs:
+  python-tests:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install test dependencies
+        run: python -m pip install psutil fastapi uvicorn
+      - name: Run desktop bridge tests
+        working-directory: pc_agent
+        run: python -m unittest discover -s tests -v
+      - name: Compile PC agent
+        working-directory: pc_agent
+        run: python -m compileall -q .
