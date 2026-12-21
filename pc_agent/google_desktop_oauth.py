@@ -212,9 +212,12 @@ def start_desktop_oauth() -> dict[str, str]:
                 self.end_headers()
                 self.wfile.write(body)
             finally:
+                # The callback server is driven by a single handle_request() call,
+                # not serve_forever(). HTTPServer.shutdown() is only valid for the
+                # latter and can block indefinitely here. The owner thread closes
+                # the socket immediately after handle_request() returns.
                 with _lock:
                     _connecting = False
-                threading.Thread(target=self.server.shutdown, daemon=True).start()
 
         def log_message(self, *_args):
             return
