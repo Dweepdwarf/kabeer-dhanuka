@@ -10,3 +10,8 @@ coverage/
 !.env.example
 .data/
 data/*.db*
+
+# Never commit Google OAuth client files or local credential exports
+client_secret*.json
+*oauth*credentials*.json
+credentials*.json
