@@ -23,6 +23,7 @@ import {
 import { getEmotionProfile } from '../../controllers/EmotionController';
 import type { ChatMessage, ConversationThread, PendingSensitiveMemory } from '../../types/jarvis';
 import { MessageMarkdown } from './MessageMarkdown';
+import { ChatSourcesList } from './ChatSourcesList';
 import { sanitizeForSpeech } from '../../services/responseSanitizer';
 import { ChatDropZone, ChatUploadButton, ChatUploadChips } from '../education/ChatUploadBar';
 
@@ -663,6 +664,13 @@ export const ConversationDrawer: React.FC<ConversationDrawerProps> = ({
                     ) : (
                       <div className="w-full max-w-[96%] text-[#DFDFE6]">
                         <MessageMarkdown content={msg.content} compact />
+                        {(msg.sources?.length || msg.searchNotice) && (
+                          <ChatSourcesList
+                            sources={msg.sources}
+                            searchNotice={msg.searchNotice}
+                            compact
+                          />
+                        )}
                       </div>
                     )}
 

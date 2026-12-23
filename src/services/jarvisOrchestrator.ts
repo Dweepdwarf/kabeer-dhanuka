@@ -520,11 +520,9 @@ export async function orchestrateJarvisTurn(
         routingReason: assignedChain.assignment.selectionReason,
         capabilityGap: preClass.requiresOsBridge
           ? 'Direct Windows desktop control and Playwright browser automation require the native desktop companion host.'
-          : preClass.requiresWebSearch
-            ? 'Live web browsing/search is not connected yet. Research Brain will synthesize available context without fabricating current citations.'
-            : preClass.requiresImageProvider
-              ? 'No external image-generation provider is connected. JARVIS can prepare a detailed visual prompt instead.'
-              : null,
+          : preClass.requiresImageProvider
+            ? 'No external image-generation provider is connected. JARVIS can prepare a detailed visual prompt instead.'
+            : null,
         candidates: [],
         requiresImageProvider: preClass.requiresImageProvider,
         requiresWebSearch: preClass.requiresWebSearch,

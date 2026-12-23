@@ -547,10 +547,7 @@ export function resolveDynamicRoute(params: {
     }
   }
 
-  if (cls.requiresWebSearch && !capabilityGap) {
-    capabilityGap =
-      'Live web browsing/search is not connected yet. Research Brain will synthesize available context without fabricating current citations.';
-  }
+  // Live web search is integrated via FreeSearch API + public APIs fallback.
   if (cls.requiresOsBridge && !capabilityGap) {
     capabilityGap =
       'Direct Windows desktop control and external communication tools are not connected yet; JARVIS will not claim to execute OS commands.';

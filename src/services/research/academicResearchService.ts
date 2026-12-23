@@ -1,18 +1,19 @@
 /**
- * VISION Academic Research Engine.
+ * JARVIS Academic Research Engine.
  *
  * Queries genuine open academic APIs:
  *   - OpenAlex (rich scholarly works, citations, OA status, abstract reconstruction)
  *   - Crossref (DOI metadata, journals, authors, publication dates)
  *   - arXiv (preprints — ALWAYS clearly marked as `preprint`, never `peer_reviewed`)
  *   - PubMed E-utilities (biomedical & psychology peer-reviewed literature)
+ *   - Europe PMC (open-access biomedical, life sciences, and preprints)
+ *   - bioRxiv & medRxiv (preprints via Europe PMC SRC:PPR — ALWAYS marked `preprint`, never `peer_reviewed`)
+ *   - DOAJ (Directory of Open Access Journals — open-access peer-reviewed articles)
  *   - Semantic Scholar (citation counts, open-access PDFs)
+ *   - Unpaywall (legal open-access PDF enrichment by DOI when UNPAYWALL_EMAIL is configured)
  *
- * Strict honesty rules:
- *   - Never fabricates papers, DOIs, or citation counts.
- *   - Never labels an arXiv / bioRxiv / medRxiv preprint as peer-reviewed.
- *   - Never claims to have read full text when only abstract/metadata was retrieved.
- *   - Never bypasses paywalls.
+ * Also generates permitted direct discovery links (never scraped or bypassed):
+ *   Google Scholar, ScienceOpen, BASE, CORE, JSTOR, ScienceDirect, ResearchGate.
  */
 
 import type {
@@ -20,6 +21,7 @@ import type {
   AcademicSearchQuery,
   AcademicSearchResponse,
   AcademicSourceId,
+  ExternalDiscoveryLink,
   PaperAccessLevel,
   PaperReadingReport,
   PublicationType,
@@ -30,8 +32,9 @@ import {
   TtlCache,
   validateExternalHttpUrl,
 } from './security.ts';
+import { recordCacheHit, recordProviderOutcome } from './providerHealthService.ts';
 
-const academicCache = new TtlCache<AcademicSearchResponse>(10 * 60 * 1000, 80);
+const academicCache = new TtlCache<AcademicSearchResponse>(10 * 60 * 1000, 100);
 
 function reconstructOpenAlexAbstract(inverted?: Record<string, number[]> | null): string | null {
   if (!inverted || typeof inverted !== 'object') return null;
@@ -58,6 +61,8 @@ export function classifyPublicationType(meta: {
   const t = `${meta.rawType || ''} ${meta.title || ''} ${meta.venue || ''}`.toLowerCase();
   if (
     meta.source === 'arxiv' ||
+    meta.source === 'biorxiv' ||
+    meta.source === 'medrxiv' ||
     /\b(preprint|arxiv|biorxiv|medrxiv|ssrn|working paper)\b/.test(t)
   ) {
     return { publicationType: 'preprint', peerReviewed: false };
@@ -72,7 +77,8 @@ export function classifyPublicationType(meta: {
     meta.rawType === 'article' ||
     meta.rawType === 'journal-article' ||
     meta.rawType === 'proceedings-article' ||
-    meta.source === 'pubmed'
+    meta.source === 'pubmed' ||
+    meta.source === 'doaj'
   ) {
     return { publicationType: 'peer_reviewed', peerReviewed: true };
   }
@@ -97,6 +103,35 @@ function buildCompositeTextQuery(q: AcademicSearchQuery): string {
   return parts.filter(Boolean).join(' ');
 }
 
+/**
+ * Generates permitted external discovery links for platforms without open search APIs
+ * or behind publisher terms. Never scrapes or bypasses paywalls.
+ */
+export function getExternalDiscoveryLinks(query: string, doi?: string | null): ExternalDiscoveryLink[] {
+  const q = (query || '').trim();
+  const enc = encodeURIComponent(q || doi || '');
+  const links: ExternalDiscoveryLink[] = [
+    { id: 'google_scholar', name: 'Google Scholar', url: `https://scholar.google.com/scholar?q=${enc}`, accessType: 'index', note: 'Direct search link (no scraping)' },
+    { id: 'scienceopen', name: 'ScienceOpen', url: `https://www.scienceopen.com/search#{"kind":"search","search":"${enc}"}`, accessType: 'open', note: 'Open discovery network' },
+    { id: 'base', name: 'BASE', url: `https://www.base-search.net/Search/Results?lookfor=${enc}`, accessType: 'open', note: 'Bielefeld Academic Search Engine' },
+    { id: 'core', name: 'CORE', url: `https://core.ac.uk/search?q=${enc}`, accessType: 'open', note: 'Open-access repository aggregator' },
+    { id: 'jstor', name: 'JSTOR', url: `https://www.jstor.org/action/doBasicSearch?Query=${enc}`, accessType: 'publisher', note: 'Publisher portal (may require login)' },
+    { id: 'sciencedirect', name: 'ScienceDirect', url: `https://www.sciencedirect.com/search?qs=${enc}`, accessType: 'publisher', note: 'Elsevier publisher portal' },
+    { id: 'researchgate', name: 'ResearchGate', url: `https://www.researchgate.net/search/publication?q=${enc}`, accessType: 'index', note: 'Author network discovery link' },
+  ];
+  const cleanDoi = normalizeDoi(doi);
+  if (cleanDoi) {
+    links.unshift({
+      id: 'doi_resolver',
+      name: 'DOI Publisher Link',
+      url: `https://doi.org/${cleanDoi}`,
+      accessType: 'publisher',
+      note: `Official resolver for ${cleanDoi}`,
+    });
+  }
+  return links;
+}
+
 async function queryOpenAlex(q: AcademicSearchQuery, limit: number): Promise<AcademicPaper[]> {
   const filters: string[] = [];
   if (q.yearFrom) filters.push(`publication_year:>=${q.yearFrom}`);
@@ -106,24 +141,27 @@ async function queryOpenAlex(q: AcademicSearchQuery, limit: number): Promise<Aca
     const cleanDoi = normalizeDoi(q.doi);
     if (cleanDoi) filters.push(`doi:https://doi.org/${cleanDoi}`);
   }
+  const textQuery = buildCompositeTextQuery(q);
+  const useSearch = Boolean(textQuery && !q.doi);
   const sortParam =
     q.sort === 'citations'
       ? 'cited_by_count:desc'
       : q.sort === 'newest'
         ? 'publication_date:desc'
-        : 'relevance_score:desc';
+        : useSearch
+          ? 'relevance_score:desc'
+          : 'cited_by_count:desc';
 
   const params = new URLSearchParams({
     per_page: String(Math.min(limit, 15)),
     sort: sortParam,
     mailto: 'vision-research@example.com',
   });
-  const textQuery = buildCompositeTextQuery(q);
-  if (textQuery && !q.doi) params.set('search', textQuery);
+  if (useSearch) params.set('search', textQuery);
   if (filters.length) params.set('filter', filters.join(','));
 
   const res = await fetchWithRetry(`https://api.openalex.org/works?${params.toString()}`, {
-    headers: { 'User-Agent': 'VISION-Desktop-Research/1.0 (mailto:vision-research@example.com)' },
+    headers: { 'User-Agent': 'JARVIS-Global-Search/1.0 (mailto:vision-research@example.com)' },
   });
   if (!res.ok) throw new Error(`OpenAlex HTTP ${res.status}`);
   const data = (await res.json()) as {
@@ -198,7 +236,7 @@ async function queryCrossref(q: AcademicSearchQuery, limit: number): Promise<Aca
   }
 
   const res = await fetchWithRetry(url, {
-    headers: { 'User-Agent': 'VISION-Desktop-Research/1.0 (mailto:vision-research@example.com)' },
+    headers: { 'User-Agent': 'JARVIS-Global-Search/1.0 (mailto:vision-research@example.com)' },
   });
   if (!res.ok) throw new Error(`Crossref HTTP ${res.status}`);
   const data = (await res.json()) as {
@@ -336,18 +374,17 @@ async function queryArxiv(q: AcademicSearchQuery, limit: number): Promise<Academ
   const sortBy = q.sort === 'newest' ? 'submittedDate' : 'relevance';
   const url = `https://export.arxiv.org/api/query?search_query=${searchQuery}&start=0&max_results=${Math.min(limit, 12)}&sortBy=${sortBy}&sortOrder=descending`;
   const res = await fetchWithRetry(url, {
-    headers: { 'User-Agent': 'VISION-Desktop-Research/1.0 (+academic-api)' },
+    headers: { 'User-Agent': 'JARVIS-Global-Search/1.0 (+academic-api)' },
   });
   if (!res.ok) throw new Error(`arXiv HTTP ${res.status}`);
-  const xml = await res.text();
-  return parseArxivAtomXml(xml);
+  return parseArxivAtomXml(await res.text());
 }
 
 async function queryPubMed(q: AcademicSearchQuery, limit: number): Promise<AcademicPaper[]> {
   const term = buildCompositeTextQuery(q);
   const sUrl = `https://eutils.ncbi.nlm.nih.gov/entrez/eutils/esearch.fcgi?db=pubmed&retmode=json&retmax=${Math.min(limit, 10)}&sort=${q.sort === 'newest' ? 'pub_date' : 'relevance'}&term=${encodeURIComponent(term)}`;
   const sRes = await fetchWithRetry(sUrl, {
-    headers: { 'User-Agent': 'VISION-Desktop-Research/1.0 (+academic-api)' },
+    headers: { 'User-Agent': 'JARVIS-Global-Search/1.0 (+academic-api)' },
   });
   if (!sRes.ok) throw new Error(`PubMed search HTTP ${sRes.status}`);
   const sData = (await sRes.json()) as { esearchresult?: { idlist?: string[] } };
@@ -356,7 +393,7 @@ async function queryPubMed(q: AcademicSearchQuery, limit: number): Promise<Acade
 
   const sumUrl = `https://eutils.ncbi.nlm.nih.gov/entrez/eutils/esummary.fcgi?db=pubmed&retmode=json&id=${ids.join(',')}`;
   const sumRes = await fetchWithRetry(sumUrl, {
-    headers: { 'User-Agent': 'VISION-Desktop-Research/1.0 (+academic-api)' },
+    headers: { 'User-Agent': 'JARVIS-Global-Search/1.0 (+academic-api)' },
   });
   if (!sumRes.ok) throw new Error(`PubMed summary HTTP ${sumRes.status}`);
   const sumData = (await sumRes.json()) as {
@@ -397,7 +434,7 @@ async function queryPubMed(q: AcademicSearchQuery, limit: number): Promise<Acade
       year: yearMatch ? Number(yearMatch[0]) : null,
       venue: rec.fulljournalname || rec.source || 'PubMed',
       source: 'pubmed',
-      abstract: null, // esummary returns metadata; abstract is fetched on demand via efetch
+      abstract: null,
       doi: normalizeDoi(doiRaw),
       citationCount: null,
       openAccess: Boolean(pmcId),
@@ -412,12 +449,190 @@ async function queryPubMed(q: AcademicSearchQuery, limit: number): Promise<Acade
   return papers;
 }
 
+/**
+ * Europe PMC REST API (also powers bioRxiv and medRxiv preprint queries cleanly).
+ */
+async function queryEuropePmc(
+  q: AcademicSearchQuery,
+  limit: number,
+  mode: 'europe_pmc' | 'biorxiv' | 'medrxiv',
+): Promise<AcademicPaper[]> {
+  const baseText = buildCompositeTextQuery(q);
+  const qualifier =
+    mode === 'biorxiv'
+      ? 'AND SRC:PPR AND PUBLISHER:"bioRxiv"'
+      : mode === 'medrxiv'
+        ? 'AND SRC:PPR AND PUBLISHER:"medRxiv"'
+        : q.openAccessOnly
+          ? 'AND OPEN_ACCESS:y'
+          : '';
+  const finalQuery = `${baseText} ${qualifier}`.trim();
+  const sortParam =
+    q.sort === 'citations' ? 'CITED desc' : q.sort === 'newest' ? 'P_PDATE_D desc' : '';
+
+  const params = new URLSearchParams({
+    query: finalQuery,
+    format: 'json',
+    pageSize: String(Math.min(limit, 10)),
+    resultType: 'core',
+  });
+  if (sortParam) params.set('sort', sortParam);
+
+  const res = await fetchWithRetry(
+    `https://www.ebi.ac.uk/europepmc/webservices/rest/search?${params.toString()}`,
+    { headers: { 'User-Agent': 'JARVIS-Global-Search/1.0 (+academic-api)' } },
+    { timeoutMs: 7500, retries: 1 },
+  );
+  if (!res.ok) throw new Error(`${mode} HTTP ${res.status}`);
+  const data = (await res.json()) as {
+    resultList?: {
+      result?: Array<{
+        id?: string;
+        source?: string;
+        title?: string;
+        authorString?: string;
+        pubYear?: string;
+        firstPublicationDate?: string;
+        journalTitle?: string;
+        bookOrReportDetails?: { publisher?: string };
+        abstractText?: string;
+        doi?: string;
+        pmcid?: string;
+        citedByCount?: number;
+        isOpenAccess?: string;
+        pubTypeList?: { pubType?: string[] };
+      }>;
+    };
+  };
+
+  const accessedAt = new Date().toISOString();
+  const out: AcademicPaper[] = [];
+  for (const r of data.resultList?.result ?? []) {
+    if (!r.title) continue;
+    const doi = normalizeDoi(r.doi);
+    const isPreprint = mode === 'biorxiv' || mode === 'medrxiv' || r.source === 'PPR';
+    const rawUrl = doi
+      ? `https://doi.org/${doi}`
+      : r.pmcid
+        ? `https://europepmc.org/article/PMC/${r.pmcid}`
+        : r.id && r.source
+          ? `https://europepmc.org/article/${r.source}/${r.id}`
+          : '';
+    const validUrl = validateExternalHttpUrl(rawUrl);
+    if (!validUrl) continue;
+
+    const venue =
+      mode === 'biorxiv'
+        ? 'bioRxiv (Preprint)'
+        : mode === 'medrxiv'
+          ? 'medRxiv (Preprint)'
+          : r.journalTitle || r.bookOrReportDetails?.publisher || 'Europe PMC';
+    const cls = isPreprint
+      ? { publicationType: 'preprint' as const, peerReviewed: false }
+      : classifyPublicationType({
+          source: 'europe_pmc',
+          rawType: r.pubTypeList?.pubType?.join(' '),
+          title: r.title,
+          venue,
+        });
+    const authors = r.authorString
+      ? r.authorString.split(',').map((a) => a.trim()).filter(Boolean).slice(0, 8)
+      : [];
+    const pdfUrl = r.pmcid
+      ? `https://europepmc.org/articles/${r.pmcid}?pdf=render`
+      : null;
+
+    out.push({
+      id: `${mode}-${r.id || out.length}`,
+      title: stripTagsSingleLine(r.title),
+      authors,
+      publishedAt: r.firstPublicationDate || r.pubYear || null,
+      year: r.pubYear ? Number(r.pubYear) || null : null,
+      venue,
+      source: mode,
+      abstract: r.abstractText ? stripTagsSingleLine(r.abstractText).slice(0, 2600) : null,
+      doi,
+      citationCount: typeof r.citedByCount === 'number' ? r.citedByCount : null,
+      openAccess: r.isOpenAccess === 'Y' || isPreprint || Boolean(r.pmcid),
+      url: validUrl,
+      pdfUrl: validateExternalHttpUrl(pdfUrl || ''),
+      publicationType: cls.publicationType,
+      peerReviewed: cls.peerReviewed,
+      concepts: (r.pubTypeList?.pubType ?? []).slice(0, 4),
+      accessedAt,
+    });
+  }
+  return out;
+}
+
+/**
+ * DOAJ (Directory of Open Access Journals) public search API.
+ */
+async function queryDoaj(q: AcademicSearchQuery, limit: number): Promise<AcademicPaper[]> {
+  const queryText = buildCompositeTextQuery(q);
+  const url = `https://doaj.org/api/search/articles/${encodeURIComponent(queryText)}?pageSize=${Math.min(limit, 8)}`;
+  const res = await fetchWithRetry(
+    url,
+    { headers: { 'User-Agent': 'JARVIS-Global-Search/1.0 (+academic-api)' } },
+    { timeoutMs: 7500, retries: 0 },
+  );
+  if (!res.ok) throw new Error(`DOAJ HTTP ${res.status}`);
+  const data = (await res.json()) as {
+    results?: Array<{
+      id?: string;
+      bibjson?: {
+        title?: string;
+        abstract?: string;
+        year?: string;
+        author?: Array<{ name?: string }>;
+        journal?: { title?: string };
+        identifier?: Array<{ type?: string; id?: string }>;
+        link?: Array<{ url?: string; type?: string; content_type?: string }>;
+        subject?: Array<{ term?: string }>;
+      };
+    }>;
+  };
+  const accessedAt = new Date().toISOString();
+  const out: AcademicPaper[] = [];
+  for (const item of data.results ?? []) {
+    const b = item.bibjson;
+    if (!b?.title) continue;
+    const doiRaw = b.identifier?.find((i) => i.type?.toLowerCase() === 'doi')?.id;
+    const doi = normalizeDoi(doiRaw);
+    const fulltextLink = b.link?.find((l) => l.type === 'fulltext')?.url || b.link?.[0]?.url || '';
+    const pdfLink = b.link?.find((l) => (l.content_type || '').toLowerCase().includes('pdf'))?.url || '';
+    const validUrl = validateExternalHttpUrl(fulltextLink || (doi ? `https://doi.org/${doi}` : ''));
+    if (!validUrl) continue;
+    const venue = b.journal?.title || 'DOAJ Open Access Journal';
+    out.push({
+      id: `doaj-${item.id || out.length}`,
+      title: stripTagsSingleLine(b.title),
+      authors: (b.author ?? []).map((a) => a.name || '').filter(Boolean).slice(0, 8),
+      publishedAt: b.year || null,
+      year: b.year ? Number(b.year) || null : null,
+      venue: stripTagsSingleLine(venue),
+      source: 'doaj',
+      abstract: b.abstract ? stripTagsSingleLine(b.abstract).slice(0, 2600) : null,
+      doi,
+      citationCount: null,
+      openAccess: true,
+      url: validUrl,
+      pdfUrl: validateExternalHttpUrl(pdfLink),
+      publicationType: 'peer_reviewed',
+      peerReviewed: true,
+      concepts: (b.subject ?? []).map((s) => s.term || '').filter(Boolean).slice(0, 4),
+      accessedAt,
+    });
+  }
+  return out;
+}
+
 async function querySemanticScholar(q: AcademicSearchQuery, limit: number): Promise<AcademicPaper[]> {
   const fields = 'paperId,title,abstract,year,publicationDate,authors,venue,citationCount,isOpenAccess,openAccessPdf,externalIds,publicationTypes';
   const url = `https://api.semanticscholar.org/graph/v1/paper/search?query=${encodeURIComponent(buildCompositeTextQuery(q))}&limit=${Math.min(limit, 8)}&fields=${fields}`;
   const res = await fetchWithRetry(
     url,
-    { headers: { 'User-Agent': 'VISION-Desktop-Research/1.0 (+academic-api)' } },
+    { headers: { 'User-Agent': 'JARVIS-Global-Search/1.0 (+academic-api)' } },
     { timeoutMs: 7000, retries: 0 },
   );
   if (!res.ok) throw new Error(`Semantic Scholar HTTP ${res.status}`);
@@ -477,6 +692,33 @@ async function querySemanticScholar(q: AcademicSearchQuery, limit: number): Prom
   return out;
 }
 
+/**
+ * Legal open-access lookup via Unpaywall when user configures UNPAYWALL_EMAIL.
+ */
+async function lookupUnpaywallOaPdf(doi: string): Promise<{ pdfUrl: string | null; isOa: boolean } | null> {
+  const cleanDoi = normalizeDoi(doi);
+  const email = (process.env.UNPAYWALL_EMAIL || '').trim();
+  if (!cleanDoi || !email || !email.includes('@')) return null;
+  try {
+    const res = await fetchWithRetry(
+      `https://api.unpaywall.org/v2/${encodeURIComponent(cleanDoi)}?email=${encodeURIComponent(email)}`,
+      { headers: { 'User-Agent': 'JARVIS-Global-Search/1.0 (+unpaywall)' } },
+      { timeoutMs: 5000, retries: 0 },
+    );
+    if (!res.ok) return null;
+    const data = (await res.json()) as {
+      is_oa?: boolean;
+      best_oa_location?: { url_for_pdf?: string; url?: string };
+    };
+    return {
+      isOa: Boolean(data.is_oa),
+      pdfUrl: validateExternalHttpUrl(data.best_oa_location?.url_for_pdf || data.best_oa_location?.url || ''),
+    };
+  } catch {
+    return null;
+  }
+}
+
 export async function searchAcademicPapers(
   q: AcademicSearchQuery,
   forceRefresh = false,
@@ -489,6 +731,7 @@ export async function searchAcademicPapers(
       query: '',
       papers: [],
       sourcesQueried: [],
+      discoveryLinks: [],
       errors: ['Please provide a topic, question, author, or DOI.'],
       cached: false,
       accessedAt,
@@ -499,14 +742,17 @@ export async function searchAcademicPapers(
     q.sources && q.sources.length > 0
       ? q.sources
       : q.doi
-        ? ['crossref', 'openalex']
-        : ['openalex', 'arxiv', 'crossref', 'pubmed'];
+        ? ['crossref', 'openalex', 'europe_pmc']
+        : ['openalex', 'arxiv', 'crossref', 'pubmed', 'europe_pmc'];
 
   const limit = Math.max(4, Math.min(q.limit ?? 18, 30));
   const cacheKey = JSON.stringify({ query: query.toLowerCase(), sources, yearFrom: q.yearFrom, yearTo: q.yearTo, oa: q.openAccessOnly, sort: q.sort, st: q.studyType });
   if (!forceRefresh) {
     const hit = academicCache.get(cacheKey);
-    if (hit) return { ...hit, cached: true };
+    if (hit) {
+      recordCacheHit(sources[0] || 'openalex');
+      return { ...hit, cached: true };
+    }
   }
 
   const perSource = Math.max(4, Math.ceil(limit / Math.max(1, sources.length)) + 2);
@@ -515,14 +761,24 @@ export async function searchAcademicPapers(
 
   await Promise.all(
     sources.map(async (src) => {
+      const started = Date.now();
       try {
-        if (src === 'openalex') collected.push(...(await queryOpenAlex(q, perSource)));
-        else if (src === 'crossref') collected.push(...(await queryCrossref(q, perSource)));
-        else if (src === 'arxiv') collected.push(...(await queryArxiv(q, perSource)));
-        else if (src === 'pubmed') collected.push(...(await queryPubMed(q, perSource)));
-        else if (src === 'semantic_scholar') collected.push(...(await querySemanticScholar(q, perSource)));
+        let rows: AcademicPaper[] = [];
+        if (src === 'openalex') rows = await queryOpenAlex(q, perSource);
+        else if (src === 'crossref') rows = await queryCrossref(q, perSource);
+        else if (src === 'arxiv') rows = await queryArxiv(q, perSource);
+        else if (src === 'pubmed') rows = await queryPubMed(q, perSource);
+        else if (src === 'europe_pmc') rows = await queryEuropePmc(q, perSource, 'europe_pmc');
+        else if (src === 'biorxiv') rows = await queryEuropePmc(q, perSource, 'biorxiv');
+        else if (src === 'medrxiv') rows = await queryEuropePmc(q, perSource, 'medrxiv');
+        else if (src === 'doaj') rows = await queryDoaj(q, perSource);
+        else if (src === 'semantic_scholar') rows = await querySemanticScholar(q, perSource);
+        collected.push(...rows);
+        recordProviderOutcome(src, { ok: true, latencyMs: Date.now() - started });
       } catch (err) {
-        errors.push(`${src}: ${err instanceof Error ? err.message : 'unreachable'}`);
+        const msg = err instanceof Error ? err.message : 'unreachable';
+        errors.push(`${src}: ${msg}`);
+        recordProviderOutcome(src, { ok: false, latencyMs: Date.now() - started, error: msg });
       }
     }),
   );
@@ -536,7 +792,6 @@ export async function searchAcademicPapers(
     return true;
   });
 
-  // Apply post-filters consistently across providers
   if (q.yearFrom) papers = papers.filter((p) => (p.year ?? 0) >= q.yearFrom!);
   if (q.yearTo) papers = papers.filter((p) => (p.year ?? 9999) <= q.yearTo!);
   if (q.openAccessOnly) papers = papers.filter((p) => p.openAccess);
@@ -555,6 +810,7 @@ export async function searchAcademicPapers(
     query,
     papers: papers.slice(0, limit),
     sourcesQueried: sources,
+    discoveryLinks: getExternalDiscoveryLinks(q.query || query, q.doi),
     errors,
     cached: false,
     accessedAt,
@@ -563,14 +819,11 @@ export async function searchAcademicPapers(
   return payload;
 }
 
-/**
- * Fetches full PubMed abstract via official NCBI efetch XML endpoint.
- */
 async function fetchPubMedAbstract(pmid: string): Promise<string | null> {
   if (!/^\d+$/.test(pmid)) return null;
   try {
     const url = `https://eutils.ncbi.nlm.nih.gov/entrez/eutils/efetch.fcgi?db=pubmed&id=${pmid}&retmode=xml`;
-    const res = await fetchWithRetry(url, { timeout: undefined }, { timeoutMs: 7000, retries: 0 });
+    const res = await fetchWithRetry(url, {}, { timeoutMs: 7000, retries: 0 });
     if (!res.ok) return null;
     const xml = await res.text();
     const parts = [...xml.matchAll(/<AbstractText[^>]*>([\s\S]*?)<\/AbstractText>/gi)]
@@ -591,7 +844,7 @@ function splitSentences(text: string): string[] {
 
 /**
  * Structured paper understanding — strictly honest about access level (`full_text` vs `abstract_only` vs `metadata_only`).
- * Optionally accepts an AI synthesis function (when Online AI brain is active).
+ * Enriches open-access PDF link via Unpaywall when UNPAYWALL_EMAIL is configured.
  */
 export async function analyzeResearchPaper(input: {
   paper?: Partial<AcademicPaper>;
@@ -612,7 +865,11 @@ export async function analyzeResearchPaper(input: {
   let publicationType: PublicationType = input.paper?.publicationType || 'other';
   let peerReviewed = Boolean(input.paper?.peerReviewed);
 
-  // If DOI supplied without abstract, enrich via OpenAlex / Crossref
+  if (doi && !pdfUrl) {
+    const oa = await lookupUnpaywallOaPdf(doi);
+    if (oa?.pdfUrl) pdfUrl = oa.pdfUrl;
+  }
+
   if (doi && !abstract) {
     try {
       const oa = await queryOpenAlex({ query: '', doi }, 1);
@@ -629,13 +886,92 @@ export async function analyzeResearchPaper(input: {
         source = 'openalex';
       }
     } catch {
+      // Fallback below
+    }
+    if (!abstract || title === 'Research Paper') {
+      try {
+        const cr = await queryCrossref({ query: '', doi }, 1);
+        if (cr[0]) {
+          title = title === 'Research Paper' ? cr[0].title || title : title;
+          authors = authors.length ? authors : cr[0].authors;
+          year = year ?? cr[0].year;
+          venue = venue === 'Unknown Venue' ? cr[0].venue || venue : venue;
+          url = url || cr[0].url;
+          abstract = abstract || cr[0].abstract;
+          if (publicationType === 'other') {
+            publicationType = cr[0].publicationType;
+            peerReviewed = cr[0].peerReviewed;
+          }
+          if (source === 'url') source = 'crossref';
+        }
+      } catch {
+        // Fallback below
+      }
+    }
+    if (!abstract) {
+      try {
+        const s2Res = await fetchWithRetry(
+          `https://api.semanticscholar.org/graph/v1/paper/DOI:${encodeURIComponent(doi)}?fields=title,abstract,year,authors,venue,isOpenAccess,openAccessPdf`,
+          { headers: { 'User-Agent': 'JARVIS-Global-Search/1.0 (+academic-api)' } },
+          { timeoutMs: 6500, retries: 0 },
+        );
+        if (s2Res.ok) {
+          const s2 = (await s2Res.json()) as {
+            title?: string;
+            abstract?: string;
+            year?: number;
+            venue?: string;
+            authors?: Array<{ name?: string }>;
+            openAccessPdf?: { url?: string };
+          };
+          if (s2.title && title === 'Research Paper') title = stripTagsSingleLine(s2.title);
+          if (s2.abstract) abstract = stripTagsSingleLine(s2.abstract).slice(0, 2600);
+          if (!year && s2.year) year = s2.year;
+          if (venue === 'Unknown Venue' && s2.venue) venue = s2.venue;
+          if (!authors.length && s2.authors?.length) {
+            authors = s2.authors.map((a) => a.name || '').filter(Boolean).slice(0, 8);
+          }
+          if (!pdfUrl && s2.openAccessPdf?.url) {
+            pdfUrl = validateExternalHttpUrl(s2.openAccessPdf.url);
+          }
+        }
+      } catch {
+        // Non-fatal
+      }
+    }
+  }
+
+  if (!abstract && input.paper?.id?.startsWith('pm-')) {
+    abstract = await fetchPubMedAbstract(input.paper.id.slice(3));
+  }
+
+  if (!abstract && input.paper?.id?.startsWith('arxiv-')) {
+    try {
+      const arxivId = input.paper.id.slice('arxiv-'.length);
+      const axRes = await fetchWithRetry(
+        `https://export.arxiv.org/api/query?id_list=${encodeURIComponent(arxivId)}`,
+        { headers: { 'User-Agent': 'JARVIS-Global-Search/1.0 (+academic-api)' } },
+        { timeoutMs: 6500, retries: 0 },
+      );
+      if (axRes.ok) {
+        const parsed = parseArxivAtomXml(await axRes.text());
+        if (parsed[0]) {
+          abstract = parsed[0].abstract;
+          title = parsed[0].title || title;
+          pdfUrl = pdfUrl || parsed[0].pdfUrl;
+          publicationType = 'preprint';
+          peerReviewed = false;
+          source = 'arxiv';
+        }
+      }
+    } catch {
       // Non-fatal
     }
   }
 
-  // PubMed abstract fetch when ID is pm-XXXX
-  if (!abstract && input.paper?.id?.startsWith('pm-')) {
-    abstract = await fetchPubMedAbstract(input.paper.id.slice(3));
+  // Strictly enforce: preprints are NEVER peer-reviewed
+  if (source === 'arxiv' || source === 'biorxiv' || source === 'medrxiv' || publicationType === 'preprint') {
+    peerReviewed = false;
   }
 
   const textBasis = (abstract || '').trim();
@@ -688,10 +1024,9 @@ export async function analyzeResearchPaper(input: {
       ? `In simple terms, this ${typeLabel} (${venue}${year ? `, ${year}` : ''}) examines: ${defaultQuestion} Key takeaway reported in the abstract: ${defaultFindings[0]}`
       : `Only the title and publication record of this ${typeLabel} were accessible, so I cannot summarize its full findings honestly without the abstract or PDF.`;
 
-  // Optional AI synthesis when caller passes an online model (never hallucinates full-text reading)
   if (input.synthesizeWithAi && accessLevel === 'abstract_only') {
     const prompt = [
-      'You are VISION explaining a scholarly paper honestly from its ABSTRACT ONLY (never claim you read the full paper).',
+      'You are JARVIS explaining a scholarly paper honestly from its ABSTRACT ONLY (never claim you read the full paper).',
       'Return valid JSON with keys: researchQuestion, methodology, keyFindings (string[]), limitations (string[]), conflictsAndUncertainty, plainLanguageExplanation, spokenOverview.',
       `Title: ${title}`,
       `Venue: ${venue} (${year ?? 'n.d.'})`,
@@ -720,7 +1055,7 @@ export async function analyzeResearchPaper(input: {
         }
       }
     } catch {
-      // Gracefully keep grounded extractive breakdown
+      // Keep grounded extractive breakdown
     }
   }
 

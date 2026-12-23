@@ -1,18 +1,20 @@
 /**
- * VISION Live Web Search Service.
+ * JARVIS Global Live Web Search & Safe Webpage Reader.
  *
- * Pluggable backend search architecture:
- *   1. Brave Search API (when BRAVE_SEARCH_API_KEY configured)
- *   2. Tavily API (when TAVILY_API_KEY configured)
- *   3. Exa Search API (when EXA_API_KEY configured)
- *   4. Serper Google SERP API (when SERPER_API_KEY configured)
- *   5. Zero-key live public search (Wikipedia REST + DuckDuckGo Instant Answer + OpenAlex/StackExchange)
+ * Completely free, zero paid search APIs:
+ *   1. Hosted FreeSearch API on Render (when FREESEARCH_BASE_URL & FREESEARCH_API_KEY are configured)
+ *   2. Free open public APIs fallback (zero API keys required):
+ *      - Wikipedia MediaWiki API
+ *      - Wikimedia Commons / REST API
+ *      - DuckDuckGo Instant Answer JSON API
+ *      - Hacker News Algolia Search API
+ *      - OpenAlex Works API
  *
  * Security:
- *   - All API keys stay strictly server-side.
- *   - Never scrapes search-result HTML pages.
- *   - Page reading validates URLs against SSRF rules, strips scripts/styles, and wraps output
- *     with `guardUntrustedData` to prevent embedded prompt injection.
+ *   - Never scrapes search-result HTML pages or bypasses website protections.
+ *   - Webpage reader validates every URL and every redirect hop (up to 3 hops)
+ *     against strict IPv4/IPv6 SSRF rules, strips scripts/styles, caps body size,
+ *     and runs `guardUntrustedData` prompt-injection detection.
  */
 
 import { guardUntrustedData } from '../pcControl/policyEngine.ts';
@@ -33,222 +35,95 @@ import {
   TtlCache,
   validateExternalHttpUrl,
 } from './security.ts';
+import { recordCacheHit, recordProviderOutcome } from './providerHealthService.ts';
+import {
+  extractWithFreeSearch,
+  isFreeSearchConfigured,
+  searchFreeSearch,
+} from './freeSearchProvider.ts';
 
-export interface SearchProviderKeys {
-  brave?: string | null;
-  tavily?: string | null;
-  exa?: string | null;
-  serper?: string | null;
-}
-
-const searchCache = new TtlCache<WebSearchResponse>(5 * 60 * 1000, 100);
+const searchCache = new TtlCache<WebSearchResponse>(5 * 60 * 1000, 120);
 const pageCache = new TtlCache<WebpageReadResult>(10 * 60 * 1000, 60);
-
-const CATEGORY_HINTS: Record<SearchCategory, string> = {
-  general: '',
-  technology: 'technology',
-  science: 'science research',
-  education: 'education guide',
-  psychology: 'psychology research',
-  world_affairs: 'world news analysis',
-  business: 'business economics',
-  health: 'medical health evidence',
-  software_ai: 'software AI engineering',
-  current_events: 'latest news',
-  tutorials: 'documentation tutorial',
-};
 
 function makeId(provider: string, idx: number, url: string): string {
   const hash = url.replace(/[^a-z0-9]/gi, '').slice(-16) || String(idx);
   return `web-${provider}-${idx}-${hash}`;
 }
 
-function buildEffectiveQuery(query: string, category: SearchCategory): string {
-  const clean = query.trim();
-  const hint = CATEGORY_HINTS[category];
-  if (!hint || category === 'general') return clean;
-  if (clean.toLowerCase().includes(hint.split(' ')[0])) return clean;
-  return `${clean} ${hint}`;
+function credibilityRank(tier: WebSearchResult['credibility']): number {
+  switch (tier) {
+    case 'primary_academic':
+      return 6;
+    case 'official_docs':
+      return 5;
+    case 'encyclopedic':
+      return 4;
+    case 'established_media':
+      return 4;
+    case 'community':
+      return 2;
+    default:
+      return 1;
+  }
 }
 
-async function searchBrave(
-  query: string,
-  category: SearchCategory,
-  apiKey: string,
-  limit: number,
-): Promise<WebSearchResult[]> {
-  const url = `https://api.search.brave.com/res/v1/web/search?q=${encodeURIComponent(buildEffectiveQuery(query, category))}&count=${Math.min(limit, 12)}`;
-  const res = await fetchWithRetry(url, {
-    headers: {
-      Accept: 'application/json',
-      'X-Subscription-Token': apiKey,
-    },
-  });
-  if (!res.ok) throw new Error(`Brave Search HTTP ${res.status}`);
-  const data = (await res.json()) as {
-    web?: { results?: Array<{ title?: string; url?: string; description?: string; page_age?: string }> };
-  };
-  const accessedAt = new Date().toISOString();
-  const out: WebSearchResult[] = [];
-  for (const item of data.web?.results ?? []) {
-    const validUrl = item.url ? validateExternalHttpUrl(item.url) : null;
-    if (!validUrl || !item.title) continue;
-    out.push({
-      id: makeId('brave', out.length, validUrl),
-      title: stripTagsSingleLine(item.title).slice(0, 200),
-      url: validUrl,
-      domain: extractDomain(validUrl),
-      snippet: stripTagsSingleLine(item.description || '').slice(0, 360),
-      publishedAt: item.page_age || null,
-      accessedAt,
-      provider: 'brave',
-      category,
-      credibility: classifyDomainCredibility(validUrl),
-      evidenceTier: 'search_snippet',
-    });
-  }
-  return out;
-}
+const QUERY_STOPWORDS = new Set([
+  'the', 'and', 'for', 'are', 'but', 'not', 'you', 'all', 'can', 'had', 'her', 'was',
+  'one', 'our', 'out', 'has', 'have', 'been', 'were', 'they', 'their', 'what', 'when',
+  'where', 'who', 'whom', 'why', 'how', 'with', 'about', 'into', 'from', 'that', 'this',
+  'these', 'those', 'latest', 'new', 'news', 'today', 'find', 'search', 'web', 'online',
+  'info', 'information', 'tell', 'show', 'give', 'best', 'top', 'current', 'recent',
+  'update', 'updates', 'developments', 'development', 'more', 'some', 'any', 'very',
+]);
 
-async function searchTavily(
-  query: string,
-  category: SearchCategory,
-  apiKey: string,
-  limit: number,
-): Promise<WebSearchResult[]> {
-  const res = await fetchWithRetry('https://api.tavily.com/search', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      api_key: apiKey,
-      query: buildEffectiveQuery(query, category),
-      search_depth: 'basic',
-      max_results: Math.min(limit, 12),
-      include_answer: false,
-    }),
-  });
-  if (!res.ok) throw new Error(`Tavily HTTP ${res.status}`);
-  const data = (await res.json()) as {
-    results?: Array<{ title?: string; url?: string; content?: string; published_date?: string }>;
-  };
-  const accessedAt = new Date().toISOString();
-  const out: WebSearchResult[] = [];
-  for (const item of data.results ?? []) {
-    const validUrl = item.url ? validateExternalHttpUrl(item.url) : null;
-    if (!validUrl || !item.title) continue;
-    out.push({
-      id: makeId('tavily', out.length, validUrl),
-      title: stripTagsSingleLine(item.title).slice(0, 200),
-      url: validUrl,
-      domain: extractDomain(validUrl),
-      snippet: stripTagsSingleLine(item.content || '').slice(0, 360),
-      publishedAt: item.published_date || null,
-      accessedAt,
-      provider: 'tavily',
-      category,
-      credibility: classifyDomainCredibility(validUrl),
-      evidenceTier: 'search_snippet',
-    });
-  }
-  return out;
-}
+export function filterAndRankWebResults(query: string, results: WebSearchResult[], limit: number): WebSearchResult[] {
+  if (results.length === 0) return [];
+  const rawTokens = query
+    .toLowerCase()
+    .split(/[^a-z0-9]+/)
+    .filter((t) => t.length >= 2);
+  const keywords = Array.from(new Set(rawTokens.filter((t) => !QUERY_STOPWORDS.has(t))));
+  if (keywords.length === 0) return results.slice(0, limit);
 
-async function searchExa(
-  query: string,
-  category: SearchCategory,
-  apiKey: string,
-  limit: number,
-): Promise<WebSearchResult[]> {
-  const res = await fetchWithRetry('https://api.exa.ai/search', {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      'x-api-key': apiKey,
-    },
-    body: JSON.stringify({
-      query: buildEffectiveQuery(query, category),
-      numResults: Math.min(limit, 12),
-      type: 'auto',
-      contents: { text: { maxCharacters: 400 } },
-    }),
+  const scored = results.map((item, idx) => {
+    const titleLow = (item.title || '').toLowerCase();
+    const snippetLow = (item.snippet || '').toLowerCase();
+    const urlLow = (item.url || '').toLowerCase();
+    let matchCount = 0;
+    let score = 0;
+    for (const kw of keywords) {
+      const re = new RegExp(`\\b${kw.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`, 'i');
+      const inTitle = re.test(titleLow);
+      const inSnippet = re.test(snippetLow);
+      const inUrl = re.test(urlLow);
+      if (inTitle || inSnippet || inUrl) {
+        matchCount += 1;
+        score += (inTitle ? 4 : 0) + (inSnippet ? 2 : 0) + (inUrl ? 1 : 0);
+      }
+    }
+    return { item, idx, matchCount, score };
   });
-  if (!res.ok) throw new Error(`Exa HTTP ${res.status}`);
-  const data = (await res.json()) as {
-    results?: Array<{ title?: string; url?: string; text?: string; publishedDate?: string }>;
-  };
-  const accessedAt = new Date().toISOString();
-  const out: WebSearchResult[] = [];
-  for (const item of data.results ?? []) {
-    const validUrl = item.url ? validateExternalHttpUrl(item.url) : null;
-    if (!validUrl || !item.title) continue;
-    out.push({
-      id: makeId('exa', out.length, validUrl),
-      title: stripTagsSingleLine(item.title).slice(0, 200),
-      url: validUrl,
-      domain: extractDomain(validUrl),
-      snippet: stripTagsSingleLine(item.text || '').slice(0, 360),
-      publishedAt: item.publishedDate || null,
-      accessedAt,
-      provider: 'exa',
-      category,
-      credibility: classifyDomainCredibility(validUrl),
-      evidenceTier: 'search_snippet',
-    });
-  }
-  return out;
-}
 
-async function searchSerper(
-  query: string,
-  category: SearchCategory,
-  apiKey: string,
-  limit: number,
-): Promise<WebSearchResult[]> {
-  const res = await fetchWithRetry('https://google.serper.dev/search', {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      'X-API-KEY': apiKey,
-    },
-    body: JSON.stringify({
-      q: buildEffectiveQuery(query, category),
-      num: Math.min(limit, 12),
-    }),
-  });
-  if (!res.ok) throw new Error(`Serper HTTP ${res.status}`);
-  const data = (await res.json()) as {
-    organic?: Array<{ title?: string; link?: string; snippet?: string; date?: string }>;
-  };
-  const accessedAt = new Date().toISOString();
-  const out: WebSearchResult[] = [];
-  for (const item of data.organic ?? []) {
-    const validUrl = item.link ? validateExternalHttpUrl(item.link) : null;
-    if (!validUrl || !item.title) continue;
-    out.push({
-      id: makeId('serper', out.length, validUrl),
-      title: stripTagsSingleLine(item.title).slice(0, 200),
-      url: validUrl,
-      domain: extractDomain(validUrl),
-      snippet: stripTagsSingleLine(item.snippet || '').slice(0, 360),
-      publishedAt: item.date || null,
-      accessedAt,
-      provider: 'serper',
-      category,
-      credibility: classifyDomainCredibility(validUrl),
-      evidenceTier: 'search_snippet',
-    });
+  const relevant = scored.filter((s) => s.matchCount > 0);
+  if (relevant.length === 0) {
+    return [];
   }
-  return out;
+  relevant.sort((a, b) => {
+    if (b.score !== a.score) return b.score - a.score;
+    return a.idx - b.idx;
+  });
+  return relevant.slice(0, limit).map((s) => s.item);
 }
 
 /**
- * Zero-key live web search powered strictly by official public APIs (no HTML scraping):
- *   - Wikipedia MediaWiki API (encyclopedic overview + primary references)
- *   - DuckDuckGo Instant Answer JSON API (official instant-answer endpoint)
- *   - Hacker News Algolia Search API (tech, AI, tutorials, current events)
- *   - OpenAlex works API (science, psychology, education, health)
+ * Zero-key live web search powered strictly by official free public APIs:
+ *   - Wikipedia MediaWiki API
+ *   - Wikimedia Commons REST/API (educational / media / heritage context)
+ *   - DuckDuckGo Instant Answer JSON API
+ *   - Hacker News Algolia Search API
+ *   - OpenAlex public scholarly index
  */
-async function searchPublicApis(
+export async function searchPublicApis(
   query: string,
   category: SearchCategory,
   limit: number,
@@ -263,18 +138,22 @@ async function searchPublicApis(
   // 1. Wikipedia official MediaWiki API
   tasks.push(
     (async () => {
+      const started = Date.now();
       try {
         const url = `https://en.wikipedia.org/w/api.php?action=query&list=search&srsearch=${encodeURIComponent(qClean)}&srlimit=4&format=json&origin=*`;
         const res = await fetchWithRetry(url, {
-          headers: { 'User-Agent': 'VISION-Desktop-Research/1.0 (+public-api)' },
+          headers: { 'User-Agent': 'JARVIS-Global-Search/1.0 (+public-api)' },
         });
+        const latencyMs = Date.now() - started;
         if (!res.ok) {
+          recordProviderOutcome('wikipedia', { ok: false, latencyMs, error: `HTTP ${res.status}` });
           errors.push(`Wikipedia API HTTP ${res.status}`);
           return;
         }
         const data = (await res.json()) as {
           query?: { search?: Array<{ title?: string; pageid?: number; snippet?: string; timestamp?: string }> };
         };
+        recordProviderOutcome('wikipedia', { ok: true, latencyMs });
         for (const item of data.query?.search ?? []) {
           if (!item.title) continue;
           const pageUrl = `https://en.wikipedia.org/wiki/${encodeURIComponent(item.title.replace(/ /g, '_'))}`;
@@ -287,26 +166,79 @@ async function searchPublicApis(
             publishedAt: item.timestamp || null,
             accessedAt,
             provider: 'public',
+            sourceEngine: 'Wikipedia',
             category,
             credibility: 'encyclopedic',
             evidenceTier: 'search_snippet',
           });
         }
       } catch (err) {
-        errors.push(`Wikipedia: ${err instanceof Error ? err.message : 'unreachable'}`);
+        const msg = err instanceof Error ? err.message : 'unreachable';
+        recordProviderOutcome('wikipedia', { ok: false, latencyMs: Date.now() - started, error: msg });
+        errors.push(`Wikipedia: ${msg}`);
       }
     })(),
   );
 
-  // 2. DuckDuckGo Instant Answer JSON API
+  // 2. Wikimedia Commons API (useful for general, science, education, world affairs)
+  if (category === 'general' || category === 'science' || category === 'education' || category === 'world_affairs') {
+    tasks.push(
+      (async () => {
+        const started = Date.now();
+        try {
+          const url = `https://commons.wikimedia.org/w/api.php?action=query&list=search&srsearch=${encodeURIComponent(qClean)}&srnamespace=0&srlimit=2&format=json&origin=*`;
+          const res = await fetchWithRetry(url, {
+            headers: { 'User-Agent': 'JARVIS-Global-Search/1.0 (+public-api)' },
+          }, { timeoutMs: 5500, retries: 0 });
+          const latencyMs = Date.now() - started;
+          if (!res.ok) {
+            recordProviderOutcome('wikimedia', { ok: false, latencyMs, error: `HTTP ${res.status}` });
+            return;
+          }
+          const data = (await res.json()) as {
+            query?: { search?: Array<{ title?: string; snippet?: string; timestamp?: string }> };
+          };
+          recordProviderOutcome('wikimedia', { ok: true, latencyMs });
+          for (const item of data.query?.search ?? []) {
+            if (!item.title) continue;
+            const pageUrl = `https://commons.wikimedia.org/wiki/${encodeURIComponent(item.title.replace(/ /g, '_'))}`;
+            results.push({
+              id: makeId('public-wm', results.length, pageUrl),
+              title: `${stripTagsSingleLine(item.title)} (Wikimedia)`,
+              url: pageUrl,
+              domain: 'commons.wikimedia.org',
+              snippet: stripTagsSingleLine(item.snippet || '').slice(0, 260) || 'Public-domain/open Wikimedia reference page.',
+              publishedAt: item.timestamp || null,
+              accessedAt,
+              provider: 'public',
+              sourceEngine: 'Wikimedia',
+              category,
+              credibility: 'encyclopedic',
+              evidenceTier: 'search_snippet',
+            });
+          }
+        } catch (err) {
+          recordProviderOutcome('wikimedia', { ok: false, latencyMs: Date.now() - started, error: err instanceof Error ? err.message : 'unreachable' });
+        }
+      })(),
+    );
+  }
+
+  // 3. DuckDuckGo Instant Answer JSON API
   tasks.push(
     (async () => {
+      const started = Date.now();
       try {
         const url = `https://api.duckduckgo.com/?q=${encodeURIComponent(qClean)}&format=json&no_redirect=1&no_html=1&skip_disambig=1`;
         const res = await fetchWithRetry(url, {
-          headers: { 'User-Agent': 'VISION-Desktop-Research/1.0 (+public-api)' },
-        });
-        if (!res.ok) return;
+          headers: { 'User-Agent': 'JARVIS-Global-Search/1.0 (+public-api)' },
+        }, { timeoutMs: 6000, retries: 0 });
+        const latencyMs = Date.now() - started;
+        if (!res.ok) {
+          recordProviderOutcome('duckduckgo', { ok: false, latencyMs, error: `HTTP ${res.status}` });
+          return;
+        }
+        recordProviderOutcome('duckduckgo', { ok: true, latencyMs });
         const data = (await res.json()) as {
           Heading?: string;
           AbstractText?: string;
@@ -326,6 +258,7 @@ async function searchPublicApis(
               publishedAt: null,
               accessedAt,
               provider: 'public',
+              sourceEngine: 'DuckDuckGo Instant Answer',
               category,
               credibility: classifyDomainCredibility(valid),
               evidenceTier: 'search_snippet',
@@ -345,34 +278,42 @@ async function searchPublicApis(
             publishedAt: null,
             accessedAt,
             provider: 'public',
+            sourceEngine: 'DuckDuckGo Instant Answer',
             category,
             credibility: classifyDomainCredibility(valid),
             evidenceTier: 'search_snippet',
           });
         }
-      } catch {
-        // DDG Instant Answer frequently returns empty bodies for narrow queries
+      } catch (err) {
+        recordProviderOutcome('duckduckgo', { ok: false, latencyMs: Date.now() - started, error: err instanceof Error ? err.message : 'unreachable' });
       }
     })(),
   );
 
-  // 3. Hacker News Algolia Search API (best for tech, AI, software, tutorials, current events)
+  // 4. Hacker News Algolia Search API
   if (
     category === 'general' ||
     category === 'technology' ||
     category === 'software_ai' ||
     category === 'tutorials' ||
     category === 'current_events' ||
-    category === 'business'
+    category === 'business' ||
+    category === 'shopping'
   ) {
     tasks.push(
       (async () => {
+        const started = Date.now();
         try {
           const url = `https://hn.algolia.com/api/v1/search?query=${encodeURIComponent(qClean)}&tags=story&hitsPerPage=4`;
           const res = await fetchWithRetry(url, {
-            headers: { 'User-Agent': 'VISION-Desktop-Research/1.0 (+public-api)' },
+            headers: { 'User-Agent': 'JARVIS-Global-Search/1.0 (+public-api)' },
           });
-          if (!res.ok) return;
+          const latencyMs = Date.now() - started;
+          if (!res.ok) {
+            recordProviderOutcome('hackernews', { ok: false, latencyMs, error: `HTTP ${res.status}` });
+            return;
+          }
+          recordProviderOutcome('hackernews', { ok: true, latencyMs });
           const data = (await res.json()) as {
             hits?: Array<{ title?: string; url?: string; objectID?: string; created_at?: string; points?: number; num_comments?: number }>;
           };
@@ -386,23 +327,26 @@ async function searchPublicApis(
               title: stripTagsSingleLine(hit.title),
               url: valid,
               domain: extractDomain(valid),
-              snippet: `Referenced in Hacker News (${hit.points ?? 0} points, ${hit.num_comments ?? 0} comments). Open the original article to verify details.`,
+              snippet: `Referenced on Hacker News (${hit.points ?? 0} points, ${hit.num_comments ?? 0} comments). Open the original article to verify details.`,
               publishedAt: hit.created_at || null,
               accessedAt,
               provider: 'public',
+              sourceEngine: 'Hacker News',
               category,
               credibility: classifyDomainCredibility(valid),
               evidenceTier: 'search_snippet',
             });
           }
         } catch (err) {
-          errors.push(`HN Search: ${err instanceof Error ? err.message : 'unreachable'}`);
+          const msg = err instanceof Error ? err.message : 'unreachable';
+          recordProviderOutcome('hackernews', { ok: false, latencyMs: Date.now() - started, error: msg });
+          errors.push(`HN Search: ${msg}`);
         }
       })(),
     );
   }
 
-  // 4. OpenAlex public scholarly index for science, psychology, education, health, world affairs
+  // 5. OpenAlex public scholarly index
   if (
     category === 'science' ||
     category === 'psychology' ||
@@ -413,12 +357,18 @@ async function searchPublicApis(
   ) {
     tasks.push(
       (async () => {
+        const started = Date.now();
         try {
           const url = `https://api.openalex.org/works?search=${encodeURIComponent(qClean)}&per-page=3&sort=relevance_score:desc&mailto=vision-research@example.com`;
           const res = await fetchWithRetry(url, {
-            headers: { 'User-Agent': 'VISION-Desktop-Research/1.0 (mailto:vision-research@example.com)' },
+            headers: { 'User-Agent': 'JARVIS-Global-Search/1.0 (mailto:vision-research@example.com)' },
           });
-          if (!res.ok) return;
+          const latencyMs = Date.now() - started;
+          if (!res.ok) {
+            recordProviderOutcome('openalex', { ok: false, latencyMs, error: `HTTP ${res.status}` });
+            return;
+          }
+          recordProviderOutcome('openalex', { ok: true, latencyMs });
           const data = (await res.json()) as {
             results?: Array<{
               id?: string;
@@ -427,7 +377,6 @@ async function searchPublicApis(
               doi?: string;
               cited_by_count?: number;
               primary_location?: { landing_page_url?: string; source?: { display_name?: string } };
-              abstract_inverted_index?: Record<string, number[]>;
             }>;
           };
           for (const w of data.results ?? []) {
@@ -445,13 +394,14 @@ async function searchPublicApis(
               publishedAt: w.publication_date || null,
               accessedAt,
               provider: 'public',
+              sourceEngine: 'OpenAlex',
               category,
               credibility: 'primary_academic',
               evidenceTier: 'search_snippet',
             });
           }
-        } catch {
-          // Non-fatal in general web search
+        } catch (err) {
+          recordProviderOutcome('openalex', { ok: false, latencyMs: Date.now() - started, error: err instanceof Error ? err.message : 'unreachable' });
         }
       })(),
     );
@@ -459,7 +409,7 @@ async function searchPublicApis(
 
   await Promise.all(tasks);
 
-  // Deduplicate by normalized URL
+  // Deduplicate by normalized URL and gently prioritize higher credibility tiers
   const seen = new Set<string>();
   const deduped = results.filter((r) => {
     const key = r.url.replace(/\/+$/, '').toLowerCase();
@@ -468,6 +418,7 @@ async function searchPublicApis(
     return true;
   });
 
+  deduped.sort((a, b) => credibilityRank(b.credibility) - credibilityRank(a.credibility));
   return { results: deduped.slice(0, limit), errors };
 }
 
@@ -475,100 +426,158 @@ export async function performWebSearch(options: {
   query: string;
   category?: SearchCategory;
   preferredProvider?: SearchProviderId;
-  keys?: SearchProviderKeys;
+  region?: string;
+  timeRange?: 'day' | 'week' | 'month' | 'year' | '';
+  mode?: string;
+  instantAnswer?: boolean;
   limit?: number;
   forceRefresh?: boolean;
+  scopeKey?: string;
 }): Promise<WebSearchResponse> {
+  const scope = (options.scopeKey || '').trim() || 'local_workspace';
   const query = (options.query || '').trim();
   const category: SearchCategory = options.category || 'general';
+  const region = (options.region || 'in-en').trim();
   const preferred: SearchProviderId = options.preferredProvider || 'auto';
-  const limit = Math.max(1, Math.min(options.limit ?? 10, 15));
+  const limit = Math.max(1, Math.min(options.limit ?? 12, 20));
   const accessedAt = new Date().toISOString();
+  const freeSearchConfigured = isFreeSearchConfigured(scope);
 
   if (!query) {
     return {
       ok: false,
       query: '',
       category,
+      region,
       providerUsed: 'public',
       providersTried: [],
       results: [],
       errors: ['Search query is required.'],
+      errorCode: 'no_results',
       cached: false,
       accessedAt,
+      freeSearchConfigured,
+      freeSearchReachable: false,
     };
   }
 
-  const cacheKey = `${preferred}|${category}|${limit}|${query.toLowerCase()}`;
+  const cacheKey = `${scope}|${preferred}|${region}|${category}|${limit}|${options.timeRange || ''}|${options.mode || ''}|${query.toLowerCase()}`;
   if (!options.forceRefresh) {
     const hit = searchCache.get(cacheKey);
-    if (hit) return { ...hit, cached: true };
+    if (hit) {
+      recordCacheHit(hit.providerUsed === 'freesearch' ? 'freesearch' : 'wikipedia');
+      return { ...hit, cached: true };
+    }
   }
-
-  const keys = options.keys ?? {};
-  const available: Array<Exclude<SearchProviderId, 'auto'>> = [];
-  if (keys.brave) available.push('brave');
-  if (keys.tavily) available.push('tavily');
-  if (keys.exa) available.push('exa');
-  if (keys.serper) available.push('serper');
-  available.push('public');
-
-  const ordered: Array<Exclude<SearchProviderId, 'auto'>> =
-    preferred !== 'auto' && available.includes(preferred)
-      ? [preferred, ...available.filter((p) => p !== preferred)]
-      : available;
 
   const providersTried: string[] = [];
   const errors: string[] = [];
+  let freeSearchReachable = false;
+  let freeSearchErrorCode: WebSearchResponse['errorCode'] = null;
 
-  for (const provider of ordered) {
-    providersTried.push(provider);
-    try {
-      let results: WebSearchResult[] = [];
-      if (provider === 'brave' && keys.brave) {
-        results = await searchBrave(query, category, keys.brave, limit);
-      } else if (provider === 'tavily' && keys.tavily) {
-        results = await searchTavily(query, category, keys.tavily, limit);
-      } else if (provider === 'exa' && keys.exa) {
-        results = await searchExa(query, category, keys.exa, limit);
-      } else if (provider === 'serper' && keys.serper) {
-        results = await searchSerper(query, category, keys.serper, limit);
-      } else if (provider === 'public') {
-        const pub = await searchPublicApis(query, category, limit);
-        results = pub.results;
-        errors.push(...pub.errors);
-      }
-
-      if (results.length > 0) {
+  // Primary provider: hosted FreeSearch API on Render
+  if (preferred === 'freesearch' || (preferred === 'auto' && freeSearchConfigured)) {
+    providersTried.push('freesearch');
+    const fsFetchLimit = Math.min(Math.max(limit * 2, 12), 20);
+    const fsRes = await searchFreeSearch({
+      query,
+      category,
+      region,
+      maxResults: fsFetchLimit,
+      timeRange: options.timeRange,
+      mode: options.mode,
+      instantAnswer: options.instantAnswer,
+      forceRefresh: options.forceRefresh,
+      scopeKey: scope,
+    });
+    freeSearchReachable = fsRes.reachable;
+    freeSearchErrorCode = fsRes.errorCode;
+    if (fsRes.error) errors.push(fsRes.error);
+    if (fsRes.ok && (fsRes.results.length > 0 || fsRes.instantAnswer)) {
+      const relevantResults = filterAndRankWebResults(query, fsRes.results, limit);
+      if (relevantResults.length > 0 || fsRes.instantAnswer) {
         const payload: WebSearchResponse = {
           ok: true,
           query,
           category,
-          providerUsed: provider,
+          region,
+          providerUsed: 'freesearch',
           providersTried,
-          results,
+          results: relevantResults,
+          instantAnswer: fsRes.instantAnswer,
           errors,
-          cached: false,
+          errorCode: null,
+          cached: fsRes.cached,
           accessedAt,
+          freeSearchConfigured: true,
+          freeSearchReachable: true,
         };
         searchCache.set(cacheKey, payload);
         return payload;
       }
-    } catch (err) {
-      errors.push(`${provider}: ${err instanceof Error ? err.message : 'failed'}`);
+      errors.push('FreeSearch returned off-topic results for this query.');
     }
+    if (preferred === 'freesearch') {
+      return {
+        ok: false,
+        query,
+        category,
+        region,
+        providerUsed: 'freesearch',
+        providersTried,
+        results: [],
+        instantAnswer: null,
+        errors: errors.length ? errors : ['FreeSearch API returned no results.'],
+        errorCode: fsRes.errorCode || 'no_results',
+        cached: false,
+        accessedAt,
+        freeSearchConfigured: fsRes.configured,
+        freeSearchReachable: fsRes.reachable,
+      };
+    }
+  }
+
+  // Fallback to zero-key free public APIs when FreeSearch is unconfigured or temporarily unavailable
+  providersTried.push('public');
+  const pub = await searchPublicApis(query, category, limit);
+  errors.push(...pub.errors);
+
+  if (pub.results.length > 0) {
+    const payload: WebSearchResponse = {
+      ok: true,
+      query,
+      category,
+      region,
+      providerUsed: 'public',
+      providersTried,
+      results: pub.results,
+      instantAnswer: null,
+      errors,
+      errorCode: freeSearchErrorCode,
+      cached: false,
+      accessedAt,
+      freeSearchConfigured,
+      freeSearchReachable,
+    };
+    searchCache.set(cacheKey, payload);
+    return payload;
   }
 
   return {
     ok: false,
     query,
     category,
+    region,
     providerUsed: 'public',
     providersTried,
     results: [],
-    errors: errors.length ? errors : ['No search results returned from reachable providers.'],
+    instantAnswer: null,
+    errors: errors.length ? errors : ['No search results returned from reachable sources.'],
+    errorCode: freeSearchErrorCode || 'no_results',
     cached: false,
     accessedAt,
+    freeSearchConfigured,
+    freeSearchReachable,
   };
 }
 
@@ -585,12 +594,63 @@ function extractMeta(html: string, nameOrProp: string): string | null {
   return m?.[1] ? stripTagsSingleLine(m[1]).slice(0, 240) : null;
 }
 
+function extractHeadings(html: string): string[] {
+  const out: string[] = [];
+  const re = /<h[1-3][^>]*>([\s\S]*?)<\/h[1-3]>/gi;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(html)) !== null && out.length < 12) {
+    const text = stripTagsSingleLine(m[1]).trim();
+    if (text.length >= 3 && text.length <= 160 && !out.includes(text)) {
+      out.push(text);
+    }
+  }
+  return out;
+}
+
 /**
- * Safely fetches and extracts readable text from a public webpage URL.
- * Rejects private/loopback hosts, non-HTML binaries, and scripts.
- * Runs prompt-injection detection via `guardUntrustedData`.
+ * Safely follows up to maxHops HTTP redirects while enforcing strict SSRF
+ * validation on EVERY hop before fetching.
  */
-export async function readWebpageSafely(rawUrl: string): Promise<WebpageReadResult> {
+async function fetchWithValidatedRedirects(
+  startUrl: string,
+  maxHops = 3,
+): Promise<{ res: Response; finalUrl: string }> {
+  let currentUrl = startUrl;
+  for (let hop = 0; hop <= maxHops; hop++) {
+    const valid = validateExternalHttpUrl(currentUrl);
+    if (!valid) {
+      throw new Error('Redirect target blocked by network safety rules.');
+    }
+    const res = await fetchWithRetry(
+      valid,
+      {
+        headers: {
+          'User-Agent': 'JARVIS-Global-Search/1.0 (+reader)',
+          Accept: 'text/html, text/plain, application/xhtml+xml',
+        },
+        redirect: 'manual',
+      },
+      { timeoutMs: 8500, retries: hop === 0 ? 1 : 0 },
+    );
+    if (res.status >= 300 && res.status < 400) {
+      const loc = res.headers.get('location');
+      if (!loc) throw new Error(`Redirect (HTTP ${res.status}) missing location header.`);
+      if (hop === maxHops) throw new Error('Too many redirects while fetching webpage.');
+      currentUrl = new URL(loc, valid).toString();
+      continue;
+    }
+    return { res, finalUrl: valid };
+  }
+  throw new Error('Too many redirects while fetching webpage.');
+}
+
+/**
+ * Safely fetches and extracts readable text + headings from a public webpage URL.
+ * Rejects private/loopback/IPv6-mapped hosts on initial URL and every redirect hop,
+ * strips scripts/styles, and applies prompt-injection detection via `guardUntrustedData`.
+ */
+export async function readWebpageSafely(rawUrl: string, scopeKey?: string): Promise<WebpageReadResult> {
+  const scope = (scopeKey || '').trim() || 'local_workspace';
   const accessedAt = new Date().toISOString();
   const validUrl = validateExternalHttpUrl(rawUrl);
   if (!validUrl) {
@@ -604,6 +664,7 @@ export async function readWebpageSafely(rawUrl: string): Promise<WebpageReadResu
       accessedAt,
       excerpt: '',
       content: '',
+      headings: [],
       wordCount: 0,
       truncated: false,
       injectionDetected: false,
@@ -620,40 +681,99 @@ export async function readWebpageSafely(rawUrl: string): Promise<WebpageReadResu
   const domain = extractDomain(validUrl);
   const credibility = classifyDomainCredibility(validUrl);
 
+  // Official MediaWiki API for Wikipedia articles (clean prose, zero navigation boilerplate)
   try {
-    const res = await fetchWithRetry(
-      validUrl,
-      {
-        headers: {
-          'User-Agent': 'VISION-Desktop-Research/1.0 (+reader)',
-          Accept: 'text/html, text/plain, application/xhtml+xml',
-        },
-        redirect: 'manual',
-      },
-      { timeoutMs: 8500, retries: 1 },
-    );
-
-    // Follow at most 1 validated redirect so redirects cannot bypass SSRF checks
-    let finalRes = res;
-    let finalUrl = validUrl;
-    if (res.status >= 300 && res.status < 400) {
-      const loc = res.headers.get('location');
-      if (!loc) throw new Error(`Redirect (HTTP ${res.status}) missing location header.`);
-      const nextUrl = validateExternalHttpUrl(new URL(loc, validUrl).toString());
-      if (!nextUrl) throw new Error('Redirect target blocked by network safety rules.');
-      finalUrl = nextUrl;
-      finalRes = await fetchWithRetry(
-        nextUrl,
-        {
-          headers: {
-            'User-Agent': 'VISION-Desktop-Research/1.0 (+reader)',
-            Accept: 'text/html, text/plain, application/xhtml+xml',
-          },
-          redirect: 'manual',
-        },
-        { timeoutMs: 8000, retries: 0 },
-      );
+    const parsedUrl = new URL(validUrl);
+    const wikiHost = parsedUrl.hostname.toLowerCase();
+    if (wikiHost.endsWith('.wikipedia.org') && parsedUrl.pathname.startsWith('/wiki/')) {
+      const rawTitle = decodeURIComponent(parsedUrl.pathname.slice('/wiki/'.length)).replace(/_/g, ' ').trim();
+      if (rawTitle && !rawTitle.includes(':')) {
+        const apiUrl = `https://${wikiHost}/w/api.php?action=query&prop=extracts|info&explaintext=1&exsectionformat=plain&redirects=1&inprop=url&titles=${encodeURIComponent(rawTitle)}&format=json`;
+        const wpRes = await fetchWithRetry(
+          apiUrl,
+          { headers: { 'User-Agent': 'JARVIS-Global-Search/1.0 (+reader)' } },
+          { timeoutMs: 7500, retries: 1 },
+        );
+        if (wpRes.ok) {
+          const wpData = (await wpRes.json()) as {
+            query?: {
+              pages?: Record<
+                string,
+                { title?: string; extract?: string; fullurl?: string; missing?: string; touched?: string }
+              >;
+            };
+          };
+          const page = Object.values(wpData.query?.pages ?? {})[0];
+          if (page && page.extract && page.extract.trim().length > 60 && page.missing === undefined) {
+            const maxChars = 14_000;
+            const cleaned = page.extract.replace(/\n{3,}/g, '\n\n').trim();
+            const finalContent = cleaned.slice(0, maxChars);
+            const finalUrl = validateExternalHttpUrl(page.fullurl || validUrl) || validUrl;
+            const guard = guardUntrustedData({ source: 'webpage', content: finalContent });
+            const payload: WebpageReadResult = {
+              ok: true,
+              url: finalUrl,
+              domain: extractDomain(finalUrl),
+              title: (page.title || rawTitle).slice(0, 220),
+              author: 'Wikipedia contributors',
+              publishedAt: page.touched || null,
+              accessedAt,
+              excerpt: finalContent.slice(0, 420),
+              content: finalContent,
+              headings: [],
+              wordCount: finalContent.split(/\s+/).length,
+              truncated: cleaned.length > maxChars,
+              injectionDetected: guard.injectionDetected,
+              injectionSignals: guard.signals,
+              credibility: 'encyclopedic',
+              evidenceTier: 'verified_source',
+            };
+            pageCache.set(validUrl, payload);
+            return payload;
+          }
+        }
+      }
     }
+  } catch {
+    // Fall back to standard HTML reader below
+  }
+
+  // Prefer hosted FreeSearch /extract when configured (for clean markdown/article extraction)
+  if (isFreeSearchConfigured(scope)) {
+    try {
+      const ext = await extractWithFreeSearch(validUrl, scope);
+      if (ext.ok && ext.content.length > 60) {
+        const maxChars = 14_000;
+        const finalContent = ext.content.slice(0, maxChars);
+        const guard = guardUntrustedData({ source: 'webpage', content: finalContent });
+        const payload: WebpageReadResult = {
+          ok: true,
+          url: validUrl,
+          domain,
+          title: (ext.title || domain).slice(0, 220),
+          author: ext.author,
+          publishedAt: ext.publishedAt,
+          accessedAt,
+          excerpt: finalContent.slice(0, 420),
+          content: finalContent,
+          headings: [],
+          wordCount: finalContent.split(/\s+/).length,
+          truncated: ext.content.length > maxChars,
+          injectionDetected: guard.injectionDetected,
+          injectionSignals: guard.signals,
+          credibility,
+          evidenceTier: 'verified_source',
+        };
+        pageCache.set(validUrl, payload);
+        return payload;
+      }
+    } catch {
+      // Fall back to direct guarded reader below
+    }
+  }
+
+  try {
+    const { res: finalRes, finalUrl } = await fetchWithValidatedRedirects(validUrl, 3);
 
     if (!finalRes.ok) {
       throw new Error(`HTTP ${finalRes.status} — page could not be retrieved directly.`);
@@ -674,7 +794,7 @@ export async function readWebpageSafely(rawUrl: string): Promise<WebpageReadResu
     const title =
       extractMeta(rawBody, 'og:title') ||
       (titleMatch?.[1] ? stripTagsSingleLine(titleMatch[1]) : '') ||
-      domain;
+      extractDomain(finalUrl);
     const author =
       extractMeta(rawBody, 'author') ||
       extractMeta(rawBody, 'article:author') ||
@@ -689,6 +809,7 @@ export async function readWebpageSafely(rawUrl: string): Promise<WebpageReadResu
     const articleMatch = /<article[^>]*>([\s\S]*?)<\/article>/i.exec(rawBody);
     const mainMatch = /<main[^>]*>([\s\S]*?)<\/main>/i.exec(rawBody);
     const bodySegment = articleMatch?.[1] || mainMatch?.[1] || rawBody;
+    const headings = contentType.includes('text/plain') ? [] : extractHeadings(bodySegment);
     const cleaned = contentType.includes('text/plain') ? rawBody.trim() : stripHtmlToText(bodySegment);
 
     const maxChars = 14_000;
@@ -706,6 +827,7 @@ export async function readWebpageSafely(rawUrl: string): Promise<WebpageReadResu
       accessedAt,
       excerpt: finalContent.slice(0, 420),
       content: finalContent,
+      headings,
       wordCount,
       truncated: bodyTruncated || cleaned.length > maxChars,
       injectionDetected: guard.injectionDetected,
@@ -726,6 +848,7 @@ export async function readWebpageSafely(rawUrl: string): Promise<WebpageReadResu
       accessedAt,
       excerpt: '',
       content: '',
+      headings: [],
       wordCount: 0,
       truncated: false,
       injectionDetected: false,

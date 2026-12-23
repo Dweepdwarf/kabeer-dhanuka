@@ -21,10 +21,11 @@ import type {
   SearchCategory,
   WebSearchResult,
 } from './researchTypes.ts';
-import { performWebSearch, readWebpageSafely, type SearchProviderKeys } from './webSearchService.ts';
+import { performWebSearch, readWebpageSafely } from './webSearchService.ts';
 import { fetchNewsIntelligence } from './newsIntelligenceService.ts';
 import { searchAcademicPapers } from './academicResearchService.ts';
 import { searchOfflineVault } from './researchVaultStore.ts';
+import { verifyEvidenceBundle } from './sourceVerificationService.ts';
 
 function pickVoiceMood(
   question: string,
@@ -98,7 +99,6 @@ export async function runResearchInvestigation(options: {
   question: string;
   mode: 'online' | 'offline';
   offlineLock?: boolean;
-  keys?: SearchProviderKeys;
   synthesizeWithAi?: (prompt: string) => Promise<{ text: string; model: string } | null>;
 }): Promise<ResearchAgentReport> {
   const question = (options.question || '').trim();
@@ -227,11 +227,11 @@ export async function runResearchInvestigation(options: {
   const [webResponses, academicRes, newsRes] = await Promise.all([
     Promise.all(
       generatedQueries.map((q) =>
-        performWebSearch({ query: q, category, keys: options.keys, limit: 6 }),
+        performWebSearch({ query: q, category, limit: 6 }),
       ),
     ),
     wantAcademic
-      ? searchAcademicPapers({ query: generatedQueries[0], sources: ['openalex', 'arxiv', 'crossref'], limit: 6 })
+      ? searchAcademicPapers({ query: generatedQueries[0], sources: ['openalex', 'arxiv', 'crossref', 'europe_pmc'], limit: 6 })
       : Promise.resolve(null),
     wantNews
       ? fetchNewsIntelligence({ category: newsCat, customTopic: newsCat === 'breaking' ? undefined : question, limit: 8 })
@@ -350,6 +350,15 @@ export async function runResearchInvestigation(options: {
   if (newsItems.some((n) => n.classification === 'developing' || n.classification === 'breaking')) {
     disagreements.push('Some reports are breaking or developing stories; details may change as independent confirmation emerges.');
   }
+  const verification = verifyEvidenceBundle({
+    citations,
+    papers: academicPapers,
+    news: newsItems,
+    question,
+  });
+  for (const w of verification.warnings) {
+    if (!disagreements.includes(w)) disagreements.push(w);
+  }
   const injectionFlagged = verifiedPages.some((p) => p.injectionDetected);
   if (injectionFlagged) {
     disagreements.push('An external page contained instruction-like text; VISION treated it strictly as untrusted data.');
@@ -357,7 +366,7 @@ export async function runResearchInvestigation(options: {
 
   stages.push({
     step: 'Cross-check & synthesis',
-    detail: `Indexed ${citations.length} source(s) across ${new Set(citations.map((c) => c.credibility)).size} credibility tier(s).`,
+    detail: `Indexed ${citations.length} source(s) across ${verification.uniqueDomains} domain(s) · Confidence: ${verification.overallConfidence}.`,
     count: citations.length,
   });
 
@@ -428,7 +437,7 @@ export async function runResearchInvestigation(options: {
   summary =
     citations.length > 0
       ? `Compiled ${citations.length} real source(s) for "${question}" (${verifiedPages.length} retrieved page excerpt(s), ${academicPapers.length} academic record(s), ${newsItems.length} news item(s)).`
-      : `I could not retrieve live sources for "${question}". Check your network connection or search provider keys in Settings → Secrets.`;
+      : `I could not retrieve live sources for "${question}". Check your network connection or configure FREESEARCH_BASE_URL and FREESEARCH_API_KEY in server environment secrets.`;
 
   // Optional LLM synthesis over strictly wrapped untrusted data
   if (options.synthesizeWithAi && citations.length > 0) {
@@ -511,6 +520,7 @@ export async function runResearchInvestigation(options: {
               sections,
               disagreements: Array.from(new Set(disagreements)),
               uncertaintyNote,
+              verification,
               citations,
               followUpSuggestions: [
                 'Compare the top sources side by side',
@@ -550,6 +560,7 @@ export async function runResearchInvestigation(options: {
     sections,
     disagreements: Array.from(new Set(disagreements)),
     uncertaintyNote,
+    verification,
     citations,
     followUpSuggestions: [
       'Compare the leading viewpoints or studies',

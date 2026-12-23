@@ -400,6 +400,7 @@ export const EmotionalWaves: React.FC<EmotionalWavesProps> = ({
     let curFreq = 1.4;
     let curAmp = 0.58;
     let curDisint = 0;
+    let curGlow = liveRef.current.sphereState === 'sleeping' ? 0.28 : 1.05;
 
     function tick() {
       if (disposed) return;
@@ -413,23 +414,39 @@ export const EmotionalWaves: React.FC<EmotionalWavesProps> = ({
       const motion = isReduced ? 0.14 : 1.0;
 
       const stateBoost =
-        p.sphereState === 'speaking'
-          ? 1.45
-          : p.sphereState === 'listening'
-            ? 1.18
-            : p.sphereState === 'thinking'
-              ? 1.32
-              : p.sphereState === 'error'
-                ? 1.6
-                : 0.92;
+        p.sphereState === 'sleeping'
+          ? 0.28
+          : p.sphereState === 'speaking'
+            ? 1.55
+            : p.sphereState === 'listening'
+              ? 1.28
+              : p.sphereState === 'thinking'
+                ? 1.4
+                : p.sphereState === 'processing'
+                  ? 1.45
+                  : p.sphereState === 'error'
+                    ? 1.6
+                    : 1.0;
+
+      const targetGlow =
+        p.sphereState === 'sleeping'
+          ? 0.22
+          : p.sphereState === 'speaking'
+            ? 1.38
+            : p.sphereState === 'listening'
+              ? 1.22
+              : p.sphereState === 'thinking' || p.sphereState === 'processing'
+                ? 1.28
+                : 1.05;
 
       const targetFreq = 1.15 + emo.waveIntensity * 1.15 + emo.turbulence * 0.55;
-      const targetAmp = 0.34 + emo.waveIntensity * 0.55 + (p.sphereState === 'speaking' ? 0.16 : 0);
+      const targetAmp = 0.34 + emo.waveIntensity * 0.55 + (p.sphereState === 'speaking' ? 0.2 : 0);
 
       curFreq = THREE.MathUtils.damp(curFreq, targetFreq, 2.4, dt);
       curAmp = THREE.MathUtils.damp(curAmp, targetAmp, 2.4, dt);
       curAudio = THREE.MathUtils.damp(curAudio, p.audioLevel, 9.0, dt);
       curDisint = THREE.MathUtils.damp(curDisint, p.disintegration, 3.8, dt);
+      curGlow = THREE.MathUtils.damp(curGlow, targetGlow, 3.2, dt);
 
       simTime += dt * emo.speedMultiplier * stateBoost * motion;
 
@@ -449,6 +466,7 @@ export const EmotionalWaves: React.FC<EmotionalWavesProps> = ({
         u.uAudio.value = curAudio;
         u.uMotion.value = motion;
         u.uDisintegrate.value = curDisint;
+        u.uOpacity.value = ribbonConfigs[i].opacity * curGlow;
         u.uPrimary.value.copy(cPrimary);
         u.uSecondary.value.copy(cSecondary);
         u.uHighlight.value.copy(cHighlight);
@@ -460,6 +478,7 @@ export const EmotionalWaves: React.FC<EmotionalWavesProps> = ({
         u.uTime.value = simTime;
         u.uSpeed.value = Math.max(0.02, rippleSpeed);
         u.uAudio.value = curAudio;
+        u.uOpacity.value = 0.28 * curGlow;
         u.uPrimary.value.copy(cPrimary);
         u.uHighlight.value.copy(cHighlight);
       }
@@ -471,6 +490,7 @@ export const EmotionalWaves: React.FC<EmotionalWavesProps> = ({
       pu.uAudio.value = curAudio;
       pu.uMotion.value = motion;
       pu.uDisintegrate.value = curDisint;
+      pu.uOpacity.value = 0.65 * curGlow;
       pu.uPrimary.value.copy(cPrimary);
       pu.uSecondary.value.copy(cSecondary);
       pu.uHighlight.value.copy(cHighlight);

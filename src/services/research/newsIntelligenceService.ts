@@ -1,15 +1,14 @@
 /**
- * VISION Live News Intelligence Service.
+ * JARVIS Live News Intelligence Service.
  *
- * Fetches real headlines exclusively from allowlisted public RSS/Atom feeds
- * (BBC World, The Hindu, Times of India, Assam Tribune / Google News RSS for
- * Assam & Northeast India, Tech/AI, Science, Education, Psychology, Economics,
- * and custom user topics).
+ * Fetches real headlines exclusively from allowlisted free public RSS/Atom feeds
+ * across World, India, Assam & Northeast India, Politics, Tech & AI, Science,
+ * Education, Psychology, Economics, Environment, Health, Business, Space,
+ * Cybersecurity, and custom topics.
  *
  * Features:
  * - Groups duplicate coverage of the same event via token-overlap clustering.
- * - Classifies reports honestly as breaking / developing / opinion / confirmed.
- * - Extracts optional media thumbnail URLs safely (http/https only).
+ * - Classifies reports honestly as breaking / developing / opinion / editorial / confirmed / unverified.
  * - Never fabricates headlines, publishers, or dates.
  */
 
@@ -26,6 +25,7 @@ import {
   TtlCache,
   validateExternalHttpUrl,
 } from './security.ts';
+import { recordCacheHit, recordProviderOutcome } from './providerHealthService.ts';
 
 interface NewsSourceSpec {
   name: string;
@@ -41,7 +41,11 @@ const NEWS_SOURCES: NewsSourceSpec[] = [
   // India
   { name: 'The Hindu National', url: 'https://www.thehindu.com/news/national/feeder/default.rss', category: 'india' },
   { name: 'Times of India', url: 'https://timesofindia.indiatimes.com/rssfeedstopstories.cms', category: 'india' },
-  { name: 'Indian Express', url: 'https://indianexpress.com/feed/', category: 'india' },
+  {
+    name: 'Google News — India',
+    url: 'https://news.google.com/rss/headlines/section/topic/NATION.en_in?hl=en-IN&gl=IN&ceid=IN:en',
+    category: 'india',
+  },
   // Assam & Northeast India
   {
     name: 'Google News — Assam & Northeast',
@@ -52,6 +56,13 @@ const NEWS_SOURCES: NewsSourceSpec[] = [
     name: 'The Hindu — Assam',
     url: 'https://news.google.com/rss/search?q=site:thehindu.com+Assam&hl=en-IN&gl=IN&ceid=IN:en',
     category: 'assam',
+  },
+  // Politics & Governance
+  { name: 'BBC Politics', url: 'https://feeds.bbci.co.uk/news/politics/rss.xml', category: 'politics' },
+  {
+    name: 'Google News — India Politics',
+    url: 'https://news.google.com/rss/search?q=India+politics+parliament+governance&hl=en-IN&gl=IN&ceid=IN:en',
+    category: 'politics',
   },
   // AI & Technology
   { name: 'The Verge AI', url: 'https://www.theverge.com/rss/ai-artificial-intelligence/index.xml', category: 'ai_tech' },
@@ -67,22 +78,44 @@ const NEWS_SOURCES: NewsSourceSpec[] = [
     url: 'https://news.google.com/rss/search?q=education+university+policy+India+OR+global&hl=en-IN&gl=IN&ceid=IN:en',
     category: 'education',
   },
-  // Psychology
+  // Psychology & Mental Health
   {
     name: 'ScienceDaily — Psychology',
     url: 'https://www.sciencedaily.com/rss/mind_brain/psychology.xml',
     category: 'psychology',
   },
-  // Economics
+  // Economics & Finance
   { name: 'BBC Business', url: 'https://feeds.bbci.co.uk/news/business/rss.xml', category: 'economics' },
   {
     name: 'The Hindu Business',
     url: 'https://www.thehindu.com/business/Economy/feeder/default.rss',
     category: 'economics',
   },
+  // Environment & Climate
+  {
+    name: 'ScienceDaily — Earth & Climate',
+    url: 'https://www.sciencedaily.com/rss/earth_climate.xml',
+    category: 'environment',
+  },
+  { name: 'BBC Science & Environment', url: 'https://feeds.bbci.co.uk/news/science_and_environment/rss.xml', category: 'environment' },
+  // Health & Medicine
+  { name: 'BBC Health', url: 'https://feeds.bbci.co.uk/news/health/rss.xml', category: 'health' },
+  { name: 'ScienceDaily — Health', url: 'https://www.sciencedaily.com/rss/top/health.xml', category: 'health' },
+  // Business & Industry
+  {
+    name: 'Google News — Business & Industry',
+    url: 'https://news.google.com/rss/headlines/section/topic/BUSINESS.en_in?hl=en-IN&gl=IN&ceid=IN:en',
+    category: 'business',
+  },
+  // Space & Astronomy
+  { name: 'NASA Breaking News', url: 'https://www.nasa.gov/rss/dyn/breaking_news.rss', category: 'space' },
+  { name: 'Space.com', url: 'https://www.space.com/feeds/all', category: 'space' },
+  // Cybersecurity
+  { name: 'The Hacker News', url: 'https://feeds.feedburner.com/TheHackersNews', category: 'cybersecurity' },
+  { name: 'Krebs on Security', url: 'https://krebsonsecurity.com/feed/', category: 'cybersecurity' },
 ];
 
-const newsCache = new TtlCache<NewsIntelResponse>(8 * 60 * 1000, 60);
+const newsCache = new TtlCache<NewsIntelResponse>(8 * 60 * 1000, 80);
 
 const STOP_WORDS = new Set([
   'the', 'and', 'for', 'that', 'with', 'from', 'this', 'have', 'been', 'will', 'what', 'when',
@@ -137,14 +170,20 @@ export function classifyReportType(
   clusterSize: number,
 ): ReportClassification {
   const text = `${title} ${summary}`.toLowerCase();
-  if (/\b(opinion|editorial|commentary|op-ed|column|perspective|analysis:|review:)\b/.test(text)) {
+  if (/\b(editorial|leading article)\b/.test(text)) {
+    return 'editorial';
+  }
+  if (/\b(opinion|commentary|op-ed|column|perspective|analysis:|review:)\b/.test(text)) {
     return 'opinion';
+  }
+  if (/\b(unconfirmed|rumou?r|unverified|allegedly|speculat)\b/.test(text)) {
+    return 'unverified';
   }
   const ageHours = publishedAt ? (Date.now() - Date.parse(publishedAt)) / 3_600_000 : Number.POSITIVE_INFINITY;
   if (/\b(breaking|just in|live updates?|urgent|earthquake|flash)\b/.test(text) || ageHours <= 3) {
     return 'breaking';
   }
-  if (/\b(developing|live|updates?|reports? suggest|allegedly|unconfirmed)\b/.test(text)) {
+  if (/\b(developing|live|updates?|reports? suggest)\b/.test(text)) {
     return 'developing';
   }
   if (clusterSize >= 2 || ageHours <= 48) {
@@ -175,9 +214,11 @@ export function parseNewsRssXml(
     const link = validateExternalHttpUrl(extractLink(b));
     if (!title || !link) continue;
 
-    // Extract publisher tag if Google News RSS provides <source>
-    const sourceTag = extractTagRaw(b, 'source');
-    let publisher = sourceTag || defaultPublisher;
+    // Extract publisher tag & original source URL if Google News RSS provides <source url="...">
+    const sourceMatch = /<source(?:\s[^>]*?url=["']([^"']+)["'][^>]*)?>([\s\S]*?)<\/source>/i.exec(b);
+    const sourceUrl = sourceMatch?.[1] ? validateExternalHttpUrl(sourceMatch[1]) : null;
+    const sourceTag = sourceMatch?.[2] ? stripTagsSingleLine(sourceMatch[2]) : extractTagRaw(b, 'source');
+    const publisher = sourceTag || defaultPublisher;
     if (sourceTag && title.endsWith(` - ${sourceTag}`)) {
       title = title.slice(0, -(` - ${sourceTag}`).length).trim();
     }
@@ -186,9 +227,14 @@ export function parseNewsRssXml(
       extractTagRaw(b, 'description') ||
       extractTagRaw(b, 'summary') ||
       extractTagRaw(b, 'content');
-    // Avoid Google News redundant title-only descriptions
+    const normSum = summaryRaw.toLowerCase().replace(/[^a-z0-9]/g, '');
+    const normTitle = title.toLowerCase().replace(/[^a-z0-9]/g, '');
+    const normTitlePub = `${title} ${publisher}`.toLowerCase().replace(/[^a-z0-9]/g, '');
     const summary =
-      summaryRaw && summaryRaw.toLowerCase() !== title.toLowerCase()
+      summaryRaw &&
+      normSum !== normTitle &&
+      normSum !== normTitlePub &&
+      !normSum.startsWith(normTitle)
         ? summaryRaw.slice(0, 280)
         : '';
 
@@ -200,7 +246,7 @@ export function parseNewsRssXml(
     const publishedAt = Number.isFinite(parsedDate) ? new Date(parsedDate).toISOString() : null;
 
     const imageUrl = extractImageUrl(b);
-    const credibility = classifyDomainCredibility(link);
+    const credibility = classifyDomainCredibility(sourceUrl || link);
 
     out.push({
       id: `news-${category}-${i}-${title.slice(0, 14).replace(/[^a-z0-9]/gi, '')}`,
@@ -272,11 +318,17 @@ const VALID_CATEGORIES = new Set<NewsCategory>([
   'world',
   'india',
   'assam',
+  'politics',
   'ai_tech',
   'science',
   'education',
   'psychology',
   'economics',
+  'environment',
+  'health',
+  'business',
+  'space',
+  'cybersecurity',
   'custom',
 ]);
 
@@ -291,7 +343,15 @@ export async function fetchNewsIntelligence(options: {
     ? (rawCat as NewsCategory)
     : rawCat === 'ai' || rawCat === 'tech'
       ? 'ai_tech'
-      : 'breaking';
+      : rawCat === 'climate'
+        ? 'environment'
+        : rawCat === 'cyber' || rawCat === 'security'
+          ? 'cybersecurity'
+          : rawCat === 'astronomy'
+            ? 'space'
+            : rawCat === 'medicine'
+              ? 'health'
+              : 'breaking';
 
   const customTopic = (options.customTopic || '').trim() || null;
   const limit = Math.max(4, Math.min(options.limit ?? 24, 36));
@@ -299,7 +359,10 @@ export async function fetchNewsIntelligence(options: {
 
   if (!options.forceRefresh) {
     const hit = newsCache.get(cacheKey);
-    if (hit) return { ...hit, cached: true };
+    if (hit) {
+      recordCacheHit('rss_news');
+      return { ...hit, cached: true };
+    }
   }
 
   let targets: NewsSourceSpec[];
@@ -321,6 +384,7 @@ export async function fetchNewsIntelligence(options: {
 
   const allItems: NewsIntelItem[] = [];
   const errors: string[] = [];
+  const started = Date.now();
 
   await Promise.all(
     targets.map(async (src) => {
@@ -329,7 +393,7 @@ export async function fetchNewsIntelligence(options: {
           src.url,
           {
             headers: {
-              'User-Agent': 'VISION-Desktop-Assistant/1.0 (+news-intelligence)',
+              'User-Agent': 'JARVIS-Global-Search/1.0 (+news-intelligence)',
               Accept: 'application/rss+xml, application/atom+xml, application/xml, text/xml',
             },
           },
@@ -349,6 +413,13 @@ export async function fetchNewsIntelligence(options: {
   );
 
   const clustered = clusterDuplicateStories(allItems);
+  recordProviderOutcome('rss_news', {
+    ok: clustered.length > 0,
+    latencyMs: Date.now() - started,
+    error: clustered.length > 0 ? null : errors[0] || 'No RSS feeds reachable',
+    status: clustered.length > 0 ? 'online' : 'degraded',
+  });
+
   const payload: NewsIntelResponse = {
     ok: clustered.length > 0 || errors.length === 0,
     category,

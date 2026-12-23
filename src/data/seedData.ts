@@ -56,7 +56,7 @@ export const DEFAULT_SETTINGS: JarvisSettings = {
   autoLanguageDetection: true,
   speechInterruptionEnabled: true,
   autoResponsePlayback: true,
-  inactivityTimeoutSec: 45,
+  inactivityTimeoutSec: 60,
   listeningSensitivity: 0.65,
   emotionalVoiceDelivery: true,
   selectedMicId: '',

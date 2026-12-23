@@ -9,7 +9,6 @@ export type NavSection =
   | 'creative'
   | 'conversations'
   | 'memory'
-  | 'research'
   | 'intelligence'
   | 'agents'
   | 'tools'
@@ -409,6 +408,16 @@ export interface FloatingPosition {
   y: number;
 }
 
+export interface ChatSourceItem {
+  title: string;
+  url: string;
+  domain: string;
+  snippet?: string;
+  publishedAt?: string | null;
+  sourceEngine?: string;
+  recency?: 'recent' | 'older' | 'undated';
+}
+
 export interface ChatMessage {
   id: string;
   role: 'user' | 'assistant';
@@ -431,6 +440,8 @@ export interface ChatMessage {
   collaboration?: AgentCollaborationPlan;
   qualityReview?: QualityReview;
   transparency?: TransparencyBlock;
+  sources?: ChatSourceItem[];
+  searchNotice?: string | null;
 }
 
 export interface ConversationThread {

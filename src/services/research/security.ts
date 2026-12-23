@@ -38,15 +38,71 @@ function isPrivateIpv4(host: string): boolean {
   return false;
 }
 
+function parseIpv6Hextets(host: string): number[] | null {
+  const clean = host.toLowerCase().replace(/^\[|\]$/g, '');
+  if (!clean.includes(':')) return null;
+
+  // Replace trailing dotted-quad IPv4 (e.g. ::ffff:127.0.0.1) with two hex groups
+  let normalized = clean;
+  const v4Tail = /:(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})$/.exec(normalized);
+  if (v4Tail) {
+    const parts = v4Tail[1].split('.').map(Number);
+    if (parts.some((n) => n < 0 || n > 255)) return null;
+    const h1 = ((parts[0] << 8) | parts[1]).toString(16);
+    const h2 = ((parts[2] << 8) | parts[3]).toString(16);
+    normalized = normalized.slice(0, v4Tail.index + 1) + `${h1}:${h2}`;
+  }
+
+  const halves = normalized.split('::');
+  if (halves.length > 2) return null;
+
+  const parseGroups = (seg: string) =>
+    seg === '' ? [] : seg.split(':').map((g) => Number.parseInt(g, 16));
+
+  const left = parseGroups(halves[0]);
+  const right = halves.length === 2 ? parseGroups(halves[1]) : [];
+  if (left.some((n) => !Number.isFinite(n) || n < 0 || n > 0xffff)) return null;
+  if (right.some((n) => !Number.isFinite(n) || n < 0 || n > 0xffff)) return null;
+
+  if (halves.length === 2) {
+    const missing = 8 - (left.length + right.length);
+    if (missing < 0) return null;
+    return [...left, ...new Array(missing).fill(0), ...right];
+  }
+  return left.length === 8 ? left : null;
+}
+
 function isPrivateIpv6(rawHost: string): boolean {
   const host = rawHost.toLowerCase().replace(/^\[|\]$/g, '');
   if (!host.includes(':')) return false;
   if (host === '::1' || host === '::' || host.startsWith('fc') || host.startsWith('fd')) return true;
   if (host.startsWith('fe80') || host.startsWith('fe9') || host.startsWith('fea') || host.startsWith('feb')) return true;
-  if (host.startsWith('::ffff:')) {
-    const mapped = host.slice('::ffff:'.length);
-    return isPrivateIpv4(mapped);
+
+  const hextets = parseIpv6Hextets(host);
+  if (!hextets) {
+    // Reject malformed IPv6 literals defensively
+    return true;
   }
+
+  const firstSixZero = hextets.slice(0, 6).every((h) => h === 0);
+  // Unspecified (::) and loopback (::1)
+  if (firstSixZero && hextets[6] === 0 && (hextets[7] === 0 || hextets[7] === 1)) return true;
+
+  // IPv4-mapped (::ffff:a.b.c.d / ::ffff:7f00:1) or deprecated IPv4-compatible (::a.b.c.d)
+  const isIpv4Mapped = hextets.slice(0, 5).every((h) => h === 0) && hextets[5] === 0xffff;
+  if (isIpv4Mapped || firstSixZero) {
+    const a = (hextets[6] >> 8) & 0xff;
+    const b = hextets[6] & 0xff;
+    const c = (hextets[7] >> 8) & 0xff;
+    const d = hextets[7] & 0xff;
+    return isPrivateIpv4(`${a}.${b}.${c}.${d}`);
+  }
+
+  // Unique local (fc00::/7) and link-local (fe80::/10)
+  if ((hextets[0] & 0xfe00) === 0xfc00) return true;
+  if ((hextets[0] & 0xffc0) === 0xfe80) return true;
+  // Multicast (ff00::/8)
+  if ((hextets[0] & 0xff00) === 0xff00) return true;
   return false;
 }
 
@@ -76,15 +132,20 @@ export function extractDomain(rawUrl: string): string {
   }
 }
 
+export function unwrapCdata(raw: string): string {
+  return raw.replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, '$1');
+}
+
 export function decodeHtmlEntities(raw: string): string {
-  return raw
-    .replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, '$1')
+  return unwrapCdata(raw)
     .replace(/&nbsp;/gi, ' ')
     .replace(/&amp;/gi, '&')
     .replace(/&lt;/gi, '<')
     .replace(/&gt;/gi, '>')
     .replace(/&quot;/gi, '"')
     .replace(/&#39;|&apos;/gi, "'")
+    .replace(/&ldquo;|&rdquo;/gi, '"')
+    .replace(/&lsquo;|&rsquo;/gi, "'")
     .replace(/&mdash;/gi, '—')
     .replace(/&ndash;/gi, '–')
     .replace(/&hellip;/gi, '…')
@@ -100,7 +161,8 @@ export function decodeHtmlEntities(raw: string): string {
 
 export function stripHtmlToText(html: string): string {
   if (!html) return '';
-  const stripped = html
+  const unwrapped = unwrapCdata(html);
+  const stripped = unwrapped
     .replace(/<script[\s\S]*?<\/script>/gi, ' ')
     .replace(/<style[\s\S]*?<\/style>/gi, ' ')
     .replace(/<noscript[\s\S]*?<\/noscript>/gi, ' ')
@@ -109,6 +171,9 @@ export function stripHtmlToText(html: string): string {
     .replace(/<nav[\s\S]*?<\/nav>/gi, ' ')
     .replace(/<footer[\s\S]*?<\/footer>/gi, ' ')
     .replace(/<header[\s\S]*?<\/header>/gi, ' ')
+    .replace(/<aside[\s\S]*?<\/aside>/gi, ' ')
+    .replace(/<form[\s\S]*?<\/form>/gi, ' ')
+    .replace(/<button[\s\S]*?<\/button>/gi, ' ')
     .replace(/<!--[\s\S]*?-->/g, ' ')
     .replace(/<(br|\/p|\/div|\/li|\/h[1-6]|\/tr|\/blockquote)[^>]*>/gi, '\n')
     .replace(/<[^>]+>/g, ' ');
@@ -121,9 +186,17 @@ export function stripHtmlToText(html: string): string {
 
 export function stripTagsSingleLine(raw: string): string {
   if (!raw) return '';
-  return decodeHtmlEntities(raw.replace(/<script[\s\S]*?<\/script>/gi, ' ').replace(/<style[\s\S]*?<\/style>/gi, ' ').replace(/<[^>]+>/g, ' '))
-    .replace(/\s+/g, ' ')
-    .trim();
+  // 1. Unwrap CDATA first so RSS feeds (The Hindu, BBC, TOI) don't lose URLs/titles
+  // 2. Decode XML-escaped HTML entities (Google News RSS &lt;a href=...&gt;) before tag removal
+  // 3. Remove script/style/comments/HTML tags cleanly without breaking math like "x < 5"
+  // 4. Decode any remaining entities (e.g. &amp; -> &)
+  const decodedOnce = decodeHtmlEntities(unwrapCdata(raw));
+  const stripped = decodedOnce
+    .replace(/<script[\s\S]*?<\/script>/gi, ' ')
+    .replace(/<style[\s\S]*?<\/style>/gi, ' ')
+    .replace(/<!--[\s\S]*?-->/g, ' ')
+    .replace(/<\/?[a-z][a-z0-9:_-]*(?:\s[^>]*)?\/?>/gi, ' ');
+  return decodeHtmlEntities(stripped).replace(/\s+/g, ' ').trim();
 }
 
 const PRIMARY_ACADEMIC_DOMAINS = [
@@ -272,6 +345,10 @@ export class TtlCache<T> {
       if (oldestKey !== undefined) this.store.delete(oldestKey);
     }
     this.store.set(key, { at: Date.now(), value });
+  }
+
+  clear(): void {
+    this.store.clear();
   }
 }
 

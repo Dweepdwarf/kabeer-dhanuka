@@ -868,22 +868,19 @@ export function mountUniversalIntegrationsRoutes(app: express.Express): void {
       },
       {
         id: 'web_research',
-        name: 'Web Research APIs (Optional)',
+        name: 'FreeSearch API & Open Research Engine',
         category: 'browser',
         mode: 'cloud_api',
-        requiresKey: true,
-        state:
-          st('brave_search').configured || st('serper_api').configured || st('tavily_api').configured
-            ? 'configured_unverified'
-            : 'not_configured',
-        authMethod: 'Optional Brave / Serper / Tavily Key',
-        detail: 'Optional citation-backed search providers for Research and Education modes.',
+        requiresKey: false,
+        state: 'connected',
+        authMethod: 'Server-side FreeSearch API + zero-key public APIs',
+        detail: 'Primary live web search powered by hosted FreeSearch API on Render (configured via server secrets), backed by Wikipedia, Wikimedia, Hacker News, OpenAlex, Crossref, PubMed, Europe PMC, DOAJ, and arXiv.',
         lastVerifiedAt: null,
         lastError: null,
         latencyMs: null,
-        credentialIds: ['brave_search', 'serper_api', 'tavily_api'],
+        credentialIds: [],
         permissionTier: 'SAFE',
-        capabilities: ['Citation-backed web search'],
+        capabilities: ['Citation-backed web search', 'Academic research', 'Live news intelligence', 'Product discovery'],
       },
     ];
 

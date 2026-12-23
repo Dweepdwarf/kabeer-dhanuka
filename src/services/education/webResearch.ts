@@ -1,18 +1,18 @@
 /**
  * VISION Education Mode — Verified Scholarly & Web Research Helper.
  *
- * Strictly anti-hallucination:
- *  - Uses configured search APIs (TAVILY_API_KEY / SERPER_API_KEY / BRAVE_SEARCH_API_KEY)
- *    when present in process.env.
- *  - Otherwise queries live public scholarly/encyclopedic endpoints:
+ * Completely free architecture (zero paid search API keys):
+ *  - Uses hosted FreeSearch API (when configured) via `performWebSearch`
+ *  - Queries live public scholarly/encyclopedic endpoints:
  *      1. OpenAlex Works API (peer-reviewed papers, universities, DOIs)
- *      2. CrossRef Works API (DOI-verified scholarly references)
- *      3. Wikipedia REST/Search API (background encyclopedic verification)
+ *      2. Wikipedia MediaWiki API (background encyclopedic verification)
+ *      3. DuckDuckGo Instant Answer & Hacker News Algolia (via performWebSearch)
  *  - ONLY returns real HTTPS URLs / DOIs actually received in HTTP responses.
  *  - Never invents citations, authors, years, DOIs, or URLs.
  */
 
 import type { EducationCitation } from '../../types/education.ts';
+import { performWebSearch } from '../research/webSearchService.ts';
 
 function isSafeHttpUrl(raw: unknown): raw is string {
   if (typeof raw !== 'string') return false;
@@ -101,104 +101,6 @@ async function searchOpenAlex(query: string, limit = 4): Promise<EducationCitati
   return out;
 }
 
-async function searchWikipedia(query: string, limit = 3): Promise<EducationCitation[]> {
-  const url = `https://en.wikipedia.org/w/api.php?action=query&list=search&srsearch=${encodeURIComponent(query)}&srlimit=${limit}&format=json&origin=*`;
-  const data = (await fetchJsonWithTimeout(url)) as {
-    query?: {
-      search?: Array<{ title?: string; snippet?: string; pageid?: number }>;
-    };
-  };
-  const items = Array.isArray(data.query?.search) ? data.query!.search! : [];
-  return items
-    .filter((item) => item.title)
-    .map((item) => {
-      const slug = encodeURIComponent(String(item.title).replace(/\s+/g, '_'));
-      const cleanSnippet = String(item.snippet || '')
-        .replace(/<[^>]+>/g, '')
-        .replace(/&quot;/g, '"')
-        .replace(/&#039;/g, "'")
-        .replace(/&amp;/g, '&')
-        .slice(0, 260);
-      return {
-        id: `wp-${item.pageid ?? Math.random().toString(36).slice(2, 8)}`,
-        kind: 'web_research' as const,
-        title: String(item.title).slice(0, 160),
-        url: `https://en.wikipedia.org/wiki/${slug}`,
-        doi: null,
-        publisher: 'Wikipedia',
-        year: null,
-        snippet: cleanSnippet || null,
-        verified: true,
-      };
-    });
-}
-
-async function searchConfiguredWebApi(query: string, limit = 5): Promise<{ citations: EducationCitation[]; provider: string } | null> {
-  const tavilyKey = (process.env.TAVILY_API_KEY || '').trim();
-  if (tavilyKey) {
-    const data = (await fetchJsonWithTimeout('https://api.tavily.com/search', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ api_key: tavilyKey, query, max_results: limit, search_depth: 'basic' }),
-    })) as { results?: Array<{ title?: string; url?: string; content?: string }> };
-    const citations: EducationCitation[] = (data.results || [])
-      .filter((r) => isSafeHttpUrl(r.url) && r.title)
-      .map((r, idx) => ({
-        id: `tv-${idx}-${Date.now()}`,
-        kind: 'web_research',
-        title: String(r.title).slice(0, 180),
-        url: r.url!,
-        publisher: new URL(r.url!).hostname.replace(/^www\./, ''),
-        snippet: r.content ? String(r.content).slice(0, 280) : null,
-        verified: true,
-      }));
-    return { citations, provider: 'Tavily Web Search' };
-  }
-
-  const serperKey = (process.env.SERPER_API_KEY || '').trim();
-  if (serperKey) {
-    const data = (await fetchJsonWithTimeout('https://google.serper.dev/search', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'X-API-KEY': serperKey },
-      body: JSON.stringify({ q: query, num: limit }),
-    })) as { organic?: Array<{ title?: string; link?: string; snippet?: string }> };
-    const citations: EducationCitation[] = (data.organic || [])
-      .filter((r) => isSafeHttpUrl(r.link) && r.title)
-      .map((r, idx) => ({
-        id: `sp-${idx}-${Date.now()}`,
-        kind: 'web_research',
-        title: String(r.title).slice(0, 180),
-        url: r.link!,
-        publisher: new URL(r.link!).hostname.replace(/^www\./, ''),
-        snippet: r.snippet ? String(r.snippet).slice(0, 280) : null,
-        verified: true,
-      }));
-    return { citations, provider: 'Serper Web Search' };
-  }
-
-  const braveKey = (process.env.BRAVE_SEARCH_API_KEY || '').trim();
-  if (braveKey) {
-    const data = (await fetchJsonWithTimeout(
-      `https://api.search.brave.com/res/v1/web/search?q=${encodeURIComponent(query)}&count=${limit}`,
-      { headers: { 'X-Subscription-Token': braveKey } },
-    )) as { web?: { results?: Array<{ title?: string; url?: string; description?: string }> } };
-    const citations: EducationCitation[] = (data.web?.results || [])
-      .filter((r) => isSafeHttpUrl(r.url) && r.title)
-      .map((r, idx) => ({
-        id: `br-${idx}-${Date.now()}`,
-        kind: 'web_research',
-        title: String(r.title).slice(0, 180),
-        url: r.url!,
-        publisher: new URL(r.url!).hostname.replace(/^www\./, ''),
-        snippet: r.description ? String(r.description).slice(0, 280) : null,
-        verified: true,
-      }));
-    return { citations, provider: 'Brave Web Search' };
-  }
-
-  return null;
-}
-
 export interface SearchSourcesResult {
   citations: EducationCitation[];
   providersUsed: string[];
@@ -226,39 +128,47 @@ export async function searchAcademicAndWebSources(query: string, limit = 5): Pro
     }
   };
 
+  // Prefer peer-reviewed scholarly records from OpenAlex
   try {
-    const configured = await searchConfiguredWebApi(cleanQuery, limit);
-    if (configured && configured.citations.length > 0) {
-      providersUsed.push(configured.provider);
-      pushUnique(configured.citations);
+    const scholarly = await searchOpenAlex(cleanQuery, Math.min(4, limit));
+    if (scholarly.length > 0) {
+      providersUsed.push('OpenAlex Scholarly Index');
+      pushUnique(scholarly);
     }
   } catch (err) {
-    errors.push(err instanceof Error ? err.message : 'Configured web search failed');
+    errors.push(`OpenAlex unavailable (${err instanceof Error ? err.message : 'network error'})`);
   }
 
-  // Always prefer peer-reviewed scholarly records from OpenAlex
+  // Unified free search (hosted FreeSearch API if configured, else Wikipedia/Wikimedia/DDG/HN)
   if (citations.length < limit) {
     try {
-      const scholarly = await searchOpenAlex(cleanQuery, Math.min(4, limit));
-      if (scholarly.length > 0) {
-        providersUsed.push('OpenAlex Scholarly Index');
-        pushUnique(scholarly);
+      const web = await performWebSearch({
+        query: cleanQuery,
+        category: 'education',
+        preferredProvider: 'auto',
+        limit,
+      });
+      if (web.results.length > 0) {
+        providersUsed.push(web.providerUsed === 'freesearch' ? 'FreeSearch API' : 'Free Public APIs (Wikipedia/Wikimedia/DDG)');
+        pushUnique(
+          web.results.map((r) => ({
+            id: r.id,
+            kind: 'web_research' as const,
+            title: r.title.slice(0, 180),
+            url: r.url,
+            doi: null,
+            publisher: r.sourceEngine || r.domain,
+            year: r.publishedAt ? r.publishedAt.slice(0, 4) : null,
+            snippet: r.snippet ? r.snippet.slice(0, 280) : null,
+            verified: true,
+          })),
+        );
+      }
+      if (web.errors.length > 0 && citations.length === 0) {
+        errors.push(...web.errors);
       }
     } catch (err) {
-      errors.push(`OpenAlex unavailable (${err instanceof Error ? err.message : 'network error'})`);
-    }
-  }
-
-  // Encyclopedic context check via Wikipedia
-  if (citations.length < limit) {
-    try {
-      const wiki = await searchWikipedia(cleanQuery, 2);
-      if (wiki.length > 0) {
-        providersUsed.push('Wikipedia');
-        pushUnique(wiki);
-      }
-    } catch (err) {
-      errors.push(`Wikipedia unavailable (${err instanceof Error ? err.message : 'network error'})`);
+      errors.push(`Web search unavailable (${err instanceof Error ? err.message : 'network error'})`);
     }
   }
 
@@ -268,8 +178,8 @@ export async function searchAcademicAndWebSources(query: string, limit = 5): Pro
       errors.length > 0
         ? `Live external research sources could not be reached (${errors.join('; ')}). Answer relies only on your documents and background knowledge — no citations invented.`
         : 'No matching verified external sources were returned for this query.';
-  } else if (!process.env.TAVILY_API_KEY && !process.env.SERPER_API_KEY && !process.env.BRAVE_SEARCH_API_KEY) {
-    notice = `Retrieved via ${providersUsed.join(' + ')} (general web search API key not configured; scholarly & encyclopedic results only).`;
+  } else {
+    notice = `Retrieved via ${providersUsed.join(' + ')} (100% free open infrastructure).`;
   }
 
   return { citations, providersUsed, notice };

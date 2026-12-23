@@ -124,6 +124,36 @@ export interface StreamMetaEvent {
     confidence?: number;
     reason?: string;
   };
+  sources?: Array<{
+    title: string;
+    url: string;
+    domain: string;
+    snippet?: string;
+    publishedAt?: string | null;
+    sourceEngine?: string;
+    recency?: 'recent' | 'older' | 'undated';
+  }>;
+  searchNotice?: string | null;
+}
+
+export interface StreamSearchEvent {
+  status: 'searching' | 'reading' | 'verifying' | 'done' | 'unavailable';
+  stage?: string;
+  intentKind?: string;
+  query?: string;
+  provider?: string;
+  count?: number;
+  errorCode?: string;
+  notice?: string | null;
+  sources?: Array<{
+    title: string;
+    url: string;
+    domain: string;
+    snippet?: string;
+    publishedAt?: string | null;
+    sourceEngine?: string;
+    recency?: 'recent' | 'older' | 'undated';
+  }>;
 }
 
 export interface StreamRetryEvent {
@@ -526,6 +556,7 @@ export async function streamChatV2(
   },
   callbacks: {
     onRoute?: (meta: StreamMetaEvent) => void;
+    onSearch?: (meta: StreamSearchEvent) => void;
     onToken: (delta: string) => void;
     onRetry?: (meta: StreamRetryEvent) => void;
     onFailover?: (meta: StreamFailoverEvent) => void;
@@ -617,6 +648,8 @@ export async function streamChatV2(
 
       if (currentEvent === 'route') {
         callbacks.onRoute?.(parsed as unknown as StreamMetaEvent);
+      } else if (currentEvent === 'search') {
+        callbacks.onSearch?.(parsed as unknown as StreamSearchEvent);
       } else if (currentEvent === 'token') {
         const rawDelta = typeof parsed.delta === 'string' ? parsed.delta : '';
         if (rawDelta) {

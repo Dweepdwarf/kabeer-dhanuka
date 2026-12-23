@@ -1,7 +1,6 @@
 import React, { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Bell,
-  BookOpen,
   Database,
   Globe,
   GraduationCap,
@@ -38,12 +37,6 @@ import {
   ModelSwitchController,
   type SwitchConfirmPolicy,
 } from './controllers/ModelSwitchController';
-import {
-  cleanTextForSpokenResearch,
-  mapResearchMoodToEmotion,
-  parseResearchVoiceCommand,
-} from './services/research/researchVoiceHelper';
-import type { ResearchInitialRequest } from './components/workspaces/ResearchWorkspace';
 import {
   DEFAULT_SETTINGS,
   INITIAL_ACTIVITY,
@@ -99,6 +92,7 @@ import {
 } from './services/simulator';
 import type {
   ActivityEvent,
+  ChatMessage,
   ClientSituationalState,
   ConversationThread,
   EmotionKey,
@@ -122,11 +116,6 @@ const JarvisConnectWorkspace = lazy(() =>
 const NotificationCentrePanel = lazy(() =>
   import('./components/workspaces/NotificationCentrePanel').then((m) => ({
     default: m.NotificationCentrePanel,
-  })),
-);
-const ResearchWorkspace = lazy(() =>
-  import('./components/workspaces/ResearchWorkspace').then((m) => ({
-    default: m.ResearchWorkspace,
   })),
 );
 
@@ -182,7 +171,6 @@ const NAV_ITEMS: Array<{
 }> = [
   { key: 'home', label: 'Home', icon: Home },
   { key: 'chat', label: 'Chat', icon: MessageSquare },
-  { key: 'research', label: 'Research', icon: BookOpen },
   { key: 'connect', label: 'Connect', icon: Globe },
   { key: 'notifications', label: 'Alerts', icon: Bell },
   { key: 'education', label: 'Education', icon: GraduationCap },
@@ -307,7 +295,6 @@ export default function App() {
   const [educationSubjectId, setEducationSubjectId] = useState<string | null>(null);
   const [educationPendingPrompt, setEducationPendingPrompt] = useState<string | null>(null);
   const [educationNotice, setEducationNotice] = useState<string | null>(null);
-  const [researchInitialRequest, setResearchInitialRequest] = useState<ResearchInitialRequest | null>(null);
   const [liveTaskStatus, setLiveTaskStatus] = useState<{
     stage: string;
     brainName?: string;
@@ -1154,59 +1141,6 @@ export default function App() {
         }
       }
 
-      // Dedicated VISION Research Engine voice/text command intercept
-      const researchIntent = parseResearchVoiceCommand(text);
-      if (researchIntent) {
-        const offlineLocked = aiEngineStatusRef.current.offlineLock || aiEngineStatusRef.current.mode === 'offline';
-        const nonce = Date.now();
-        let replyText = '';
-        if (offlineLocked) {
-          replyText = 'Offline Lock is enabled, so I cannot search the live web right now. I opened your Research Library so you can search saved sources offline.';
-          setResearchInitialRequest({ tab: 'library', query: 'query' in researchIntent ? researchIntent.query : 'question' in researchIntent ? researchIntent.question : '', nonce });
-          setSection('research');
-        } else if (researchIntent.kind === 'read_page') {
-          replyText = 'Opening that page safely inside the Research Workspace reader and stripping active scripts.';
-          setResearchInitialRequest({ tab: 'web', url: researchIntent.url, nonce });
-          setSection('research');
-        } else if (researchIntent.kind === 'news') {
-          replyText = `Loading live ${researchIntent.category === 'assam' ? 'Assam and Northeast India' : researchIntent.customTopic || researchIntent.category} news in the Research Workspace.`;
-          setResearchInitialRequest({ tab: 'news', newsCategory: researchIntent.category, query: researchIntent.customTopic, nonce });
-          setSection('research');
-        } else if (researchIntent.kind === 'academic') {
-          replyText = `Searching OpenAlex, arXiv, Crossref, and PubMed for papers on "${researchIntent.query}".`;
-          setResearchInitialRequest({ tab: 'academic', query: researchIntent.query, nonce });
-          setSection('research');
-        } else if (researchIntent.kind === 'investigate') {
-          replyText = `Starting a multi-source research investigation on "${researchIntent.question}".`;
-          setResearchInitialRequest({ tab: 'agent', query: researchIntent.question, nonce });
-          setSection('research');
-        } else {
-          replyText = `Searching the live web for "${researchIntent.query}" inside the Research Workspace.`;
-          setResearchInitialRequest({ tab: 'web', query: researchIntent.query, nonce });
-          setSection('research');
-        }
-        const nowTime = formatTimeShort();
-        const targetId = activeThreadIdRef.current;
-        setLastAssistantReply(replyText);
-        setThreads((prev) =>
-          prev.map((t) =>
-            t.id === targetId
-              ? {
-                  ...t,
-                  updatedAt: 'Just now',
-                  preview: replyText,
-                  messages: [
-                    ...t.messages,
-                    { id: createId('msg'), role: 'user', content: text, timestamp: nowTime, viaVoice: options?.viaVoice },
-                    { id: createId('msg'), role: 'assistant', content: replyText, timestamp: nowTime, emotion: 'curiosity', source: 'local', viaVoice: options?.viaVoice },
-                  ],
-                }
-              : t,
-          ),
-        );
-        return { reply: replyText, userEmotion: 'neutral', jarvisEmotion: 'curiosity' };
-      }
-
       // Instant client-side UI actions for safe Multi-Brain voice & text commands
       const voiceUiCmd = interpretVoiceControlCommand(text);
       if (voiceUiCmd.matched && voiceUiCmd.uiAction && !voiceUiCmd.requiresConfirmation) {
@@ -1581,6 +1515,8 @@ export default function App() {
           let v2RouteMs = 0;
           let flushRafId: number | null = null;
           let gotFirstV2Token = false;
+          let liveSearchSources: NonNullable<ChatMessage['sources']> = [];
+          let liveSearchNotice: string | null = null;
 
           const flushDraftToUi = (finalState?: 'idle' | 'thinking') => {
             if (flushRafId !== null) {
@@ -1593,6 +1529,10 @@ export default function App() {
               prev.map((t) => {
                 if (t.id !== targetThreadId) return t;
                 const exists = t.messages.some((m) => m.id === assistantMsgId);
+                const searchFields = {
+                  ...(liveSearchSources.length > 0 ? { sources: liveSearchSources } : {}),
+                  ...(liveSearchNotice ? { searchNotice: liveSearchNotice } : {}),
+                };
                 if (!exists) {
                   return {
                     ...t,
@@ -1609,6 +1549,7 @@ export default function App() {
                         state: finalState ?? 'thinking',
                         source: 'openrouter' as const,
                         viaVoice: options?.viaVoice,
+                        ...searchFields,
                       },
                     ],
                   };
@@ -1623,6 +1564,7 @@ export default function App() {
                           ...m,
                           content: snapshot,
                           ...(finalState ? { state: finalState } : {}),
+                          ...searchFields,
                         }
                       : m,
                   ),
@@ -1704,6 +1646,32 @@ export default function App() {
                 setLiveTaskStatus({ stage });
                 setVoiceCaption(stage);
               },
+              onSearch: (searchMeta) => {
+                if (requestId !== requestIdRef.current) return;
+                if (searchMeta.status === 'searching') {
+                  setLiveTaskStatus({ stage: searchMeta.stage || 'Searching the web...' });
+                } else if (searchMeta.status === 'reading') {
+                  setLiveTaskStatus({ stage: searchMeta.stage || 'Reading sources...' });
+                } else if (searchMeta.status === 'verifying') {
+                  setLiveTaskStatus({ stage: searchMeta.stage || 'Verifying information...' });
+                } else if (searchMeta.status === 'done') {
+                  if (Array.isArray(searchMeta.sources) && searchMeta.sources.length > 0) {
+                    liveSearchSources = searchMeta.sources;
+                  }
+                  if (typeof searchMeta.notice === 'string' && searchMeta.notice.trim()) {
+                    liveSearchNotice = searchMeta.notice;
+                  }
+                  setLiveTaskStatus({
+                    stage:
+                      (searchMeta.count ?? 0) > 0
+                        ? `Preparing answer from ${searchMeta.count} source${searchMeta.count === 1 ? '' : 's'}...`
+                        : 'Preparing answer...',
+                  });
+                } else if (searchMeta.status === 'unavailable') {
+                  liveSearchNotice = searchMeta.notice || 'Live search is currently unavailable.';
+                  setLiveTaskStatus({ stage: 'Live search unavailable' });
+                }
+              },
               onToken: (delta) => {
                 if (requestId !== requestIdRef.current) return;
                 if (!gotFirstV2Token) {
@@ -1758,6 +1726,12 @@ export default function App() {
           }
 
           if (requestId !== requestIdRef.current) return null;
+          if (Array.isArray(v2Res.doneMeta?.sources) && v2Res.doneMeta.sources.length > 0) {
+            liveSearchSources = v2Res.doneMeta.sources;
+          }
+          if (typeof v2Res.doneMeta?.searchNotice === 'string' && v2Res.doneMeta.searchNotice.trim()) {
+            liveSearchNotice = v2Res.doneMeta.searchNotice;
+          }
           const finalCleanReply = extractCleanAssistantReply(v2Res.text || streamedText).reply;
           streamedText = finalCleanReply || streamedText;
           flushDraftToUi('idle');
@@ -1954,8 +1928,19 @@ export default function App() {
     ],
   );
 
+  const manualSleepRef = useRef<boolean>(false);
+  const lastCommandActivityRef = useRef<number>(Date.now());
+  const sphereStateRef = useRef<SphereState>(sphereState);
+  sphereStateRef.current = sphereState;
+  const voiceToggleLockRef = useRef(false);
+
   const handleSendMessage = useCallback(
     (rawText: string) => {
+      manualSleepRef.current = false;
+      lastCommandActivityRef.current = Date.now();
+      if (sphereStateRef.current === 'sleeping') {
+        setSphereState('idle');
+      }
       void sendMessageCore(rawText);
     },
     [sendMessageCore],
@@ -1980,19 +1965,27 @@ export default function App() {
         setVoiceSessionStatus(status);
         setVoiceCaption(caption);
         if (status === 'standby-wake') {
-          setSphereState('sleeping');
+          setSphereState(manualSleepRef.current ? 'sleeping' : 'idle');
         } else if (status === 'listening') {
+          manualSleepRef.current = false;
+          lastCommandActivityRef.current = Date.now();
           setSphereState('listening');
         } else if (status === 'thinking' || status === 'connecting') {
+          manualSleepRef.current = false;
+          lastCommandActivityRef.current = Date.now();
           setSphereState('thinking');
         } else if (status === 'speaking') {
+          manualSleepRef.current = false;
+          lastCommandActivityRef.current = Date.now();
           setSphereState('speaking');
         } else if (status === 'interrupted') {
+          manualSleepRef.current = false;
+          lastCommandActivityRef.current = Date.now();
           setSphereState('interrupted');
         } else if (status === 'error' || status === 'offline') {
           setSphereState('error');
         } else {
-          setSphereState('idle');
+          setSphereState(manualSleepRef.current ? 'sleeping' : 'idle');
         }
       },
       onTransportChange: (mode: VoiceTransportMode) => {
@@ -2002,9 +1995,12 @@ export default function App() {
         setAudioLevel(lvl);
       },
       onTranscriptMessage: (role: 'user' | 'assistant', text: string, language?: string) => {
+        lastCommandActivityRef.current = Date.now();
         appendTranscriptMessage(role, text, language);
       },
       onFallbackUserUtterance: async (text: string, language: string) => {
+        manualSleepRef.current = false;
+        lastCommandActivityRef.current = Date.now();
         return await sendMessageCore(text, {
           viaVoice: true,
           language,
@@ -2119,21 +2115,72 @@ export default function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  const handleToggleMasterMic = useCallback(() => {
+  // Auto-sleep after 1 minute (60s) of no commands while idle
+  useEffect(() => {
+    const AUTO_SLEEP_IDLE_MS = 60_000;
+    const timer = window.setInterval(() => {
+      const curState = sphereStateRef.current;
+      if (curState === 'sleeping') return;
+      if (
+        isGeneratingRef.current ||
+        curState === 'listening' ||
+        curState === 'thinking' ||
+        curState === 'speaking' ||
+        curState === 'processing'
+      ) {
+        lastCommandActivityRef.current = Date.now();
+        return;
+      }
+      if (Date.now() - lastCommandActivityRef.current >= AUTO_SLEEP_IDLE_MS) {
+        const cur = settingsRef.current;
+        const primaryWake = (cur.wakePhrases?.[0] || 'vision').trim();
+        manualSleepRef.current = true;
+        if (voiceOrchestrator.isConversationActive) {
+          voiceOrchestrator.endConversation(`Sleeping · No command for 1 min. Say "${primaryWake}" to wake.`);
+        } else {
+          setVoiceCaption(`Sleeping · No command for 1 min. Say "${primaryWake}" or click Wake.`);
+        }
+        setSphereState('sleeping');
+        pushActivity('voice', 'Auto-sleep', 'Entered sleep mode after 1 minute without commands.');
+      }
+    }, 2000);
+    return () => window.clearInterval(timer);
+  }, [pushActivity]);
+
+  const handleToggleMasterMic = useCallback(async () => {
+    if (voiceToggleLockRef.current) return;
     const nextEnabled = !settingsRef.current.masterMicEnabled;
+    settingsRef.current = { ...settingsRef.current, masterMicEnabled: nextEnabled };
+    handleUpdateSettings({ masterMicEnabled: nextEnabled });
+
     if (!nextEnabled) {
       voiceOrchestrator.setMasterMicEnabled(false);
       stopVoiceSession();
-      setVoiceCaption('Microphone disabled · Master privacy switch is OFF.');
-      pushActivity('voice', 'Master microphone disabled', 'Blocked all listening including wake-word standby.');
-    } else {
-      setVoiceCaption('Master microphone enabled · Enable wake word or mic to listen.');
-      pushActivity('voice', 'Master microphone enabled', 'Listening remains off until explicitly started.');
+      setVoiceCaption('Microphone muted · Click the mic button to turn it back on.');
+      pushActivity('voice', 'Microphone disabled', 'Stopped listening until turned back on.');
+      return;
     }
-    handleUpdateSettings({ masterMicEnabled: nextEnabled });
-  }, [handleUpdateSettings, pushActivity, stopVoiceSession]);
 
-  const voiceToggleLockRef = useRef(false);
+    voiceToggleLockRef.current = true;
+    try {
+      manualSleepRef.current = false;
+      lastCommandActivityRef.current = Date.now();
+      setChatError(null);
+      setSphereState('idle');
+      voiceOrchestrator.setMasterMicEnabled(true);
+      setVoiceActive(true);
+      const cfg = await buildVoiceConfig();
+      cfg.masterMicEnabled = true;
+      pushActivity('voice', 'Microphone enabled', 'Resumed listening.');
+      if (cfg.wakeWordEnabled && cfg.listeningMode === 'wake-word' && sttSupported) {
+        await voiceOrchestrator.startWakeStandby(cfg, buildVoiceCallbacks());
+      } else {
+        await voiceOrchestrator.startConversation(cfg, buildVoiceCallbacks());
+      }
+    } finally {
+      voiceToggleLockRef.current = false;
+    }
+  }, [buildVoiceCallbacks, buildVoiceConfig, handleUpdateSettings, pushActivity, stopVoiceSession, sttSupported]);
 
   const handleToggleWakeStandby = useCallback(async () => {
     if (voiceToggleLockRef.current) return;
@@ -2167,6 +2214,9 @@ export default function App() {
 
     voiceToggleLockRef.current = true;
     try {
+      manualSleepRef.current = false;
+      lastCommandActivityRef.current = Date.now();
+      setSphereState('idle');
       setVoiceActive(true);
       const cfg = await buildVoiceConfig();
       cfg.wakeWordEnabled = true;
@@ -2189,11 +2239,16 @@ export default function App() {
   const handleWakeVision = useCallback(async () => {
     const cur = settingsRef.current;
     const primaryWake = (cur.wakePhrases?.[0] || 'vision').trim();
+    manualSleepRef.current = false;
+    lastCommandActivityRef.current = Date.now();
     if (!cur.masterMicEnabled) {
+      settingsRef.current = { ...cur, masterMicEnabled: true, wakeWordEnabled: true, listeningMode: 'wake-word' };
       handleUpdateSettings({ masterMicEnabled: true, wakeWordEnabled: true, listeningMode: 'wake-word' });
     } else if (!cur.wakeWordEnabled) {
+      settingsRef.current = { ...cur, wakeWordEnabled: true, listeningMode: 'wake-word' };
       handleUpdateSettings({ wakeWordEnabled: true, listeningMode: 'wake-word' });
     }
+    voiceOrchestrator.setMasterMicEnabled(true);
     setChatError(null);
     setSphereState('idle');
     setVoiceActive(true);
@@ -2203,10 +2258,15 @@ export default function App() {
     cfg.listeningMode = 'wake-word';
     cfg.wakePhrases = cur.wakePhrases?.length ? cur.wakePhrases : ['vision', 'hey vision'];
     pushActivity('voice', 'VISION Wake Armed', `Listening locally for "${primaryWake}".`);
-    await voiceOrchestrator.startWakeStandby(cfg, buildVoiceCallbacks());
-  }, [buildVoiceCallbacks, buildVoiceConfig, handleUpdateSettings, pushActivity]);
+    if (sttSupported) {
+      await voiceOrchestrator.startWakeStandby(cfg, buildVoiceCallbacks());
+    } else {
+      await voiceOrchestrator.startConversation(cfg, buildVoiceCallbacks());
+    }
+  }, [buildVoiceCallbacks, buildVoiceConfig, handleUpdateSettings, pushActivity, sttSupported]);
 
   const handleSleepVision = useCallback(() => {
+    manualSleepRef.current = true;
     voiceOrchestrator.interruptPlayback();
     const cur = settingsRef.current;
     const primaryWake = (cur.wakePhrases?.[0] || 'vision').trim();
@@ -2224,7 +2284,8 @@ export default function App() {
     if (voiceToggleLockRef.current) return;
     const cur = settingsRef.current;
     if (!cur.masterMicEnabled) {
-      setVoiceCaption('Master microphone privacy switch is OFF. Turn it ON in Voice & Privacy first.');
+      // Automatically turn master mic back ON when user taps the mic button
+      await handleToggleMasterMic();
       return;
     }
 
@@ -2243,7 +2304,10 @@ export default function App() {
 
     voiceToggleLockRef.current = true;
     try {
+      manualSleepRef.current = false;
+      lastCommandActivityRef.current = Date.now();
       setChatError(null);
+      setSphereState('idle');
       setVoiceActive(true);
       if (cur.chimeEnabled) {
         playSubtleChime('wake');
@@ -2263,6 +2327,7 @@ export default function App() {
     buildVoiceCallbacks,
     buildVoiceConfig,
     conversationActive,
+    handleToggleMasterMic,
     pushActivity,
   ]);
 
@@ -2954,7 +3019,7 @@ export default function App() {
               if (next === 'education') {
                 setEducationTab('dashboard');
                 setEducationOpen(true);
-              } else if (next === 'chat' || next === 'research') {
+              } else if (next === 'chat') {
                 setEducationOpen(false);
               }
               setSection(next);
@@ -3020,48 +3085,8 @@ export default function App() {
             educationSubjectId={educationSubjectId}
             educationPendingPrompt={educationPendingPrompt}
             onConsumeEducationPrompt={() => setEducationPendingPrompt(null)}
+            liveStatusStage={liveTaskStatus?.stage ?? null}
           />
-        )}
-
-        {section === 'research' && (
-          <Suspense
-            fallback={
-              <div className="flex h-full w-full items-center justify-center bg-[#050508] text-[13px] text-[#9B97AD]">
-                Loading VISION Research Engine...
-              </div>
-            }
-          >
-            <ResearchWorkspace
-              offlineLock={aiEngineStatus.offlineLock}
-              aiMode={aiEngineStatus.mode}
-              initialRequest={researchInitialRequest}
-              onConsumeInitialRequest={() => setResearchInitialRequest(null)}
-              onOpenAiEngine={() => {
-                setSettingsInitialTab('ai-engine');
-                setSection('settings');
-              }}
-              onOpenSecrets={() => {
-                setSettingsInitialTab('security');
-                setSection('settings');
-              }}
-              onSpeakOverview={(rawText, mood) => {
-                const spoken = cleanTextForSpokenResearch(rawText);
-                if (!spoken) return;
-                const mappedEmotion = mapResearchMoodToEmotion(mood || 'teaching');
-                setEmotion(mappedEmotion);
-                setSphereState('speaking');
-                void hybridTtsStreamPlayer
-                  .speak(spoken, {
-                    preferredEngine: settings.voiceOutputProvider === 'browser' ? 'browser' : 'elevenlabs',
-                    emotion: mappedEmotion,
-                    emotionalDeliveryEnabled: settings.emotionalVoiceDelivery,
-                    speed: settings.speechPace || 1.0,
-                    volume: settings.voiceVolume ?? 0.9,
-                  })
-                  .finally(() => setSphereState('idle'));
-              }}
-            />
-          </Suspense>
         )}
 
         {(section === 'automation' || section === 'tools') && (

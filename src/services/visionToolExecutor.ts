@@ -26,6 +26,8 @@ import {
 } from './pcControl/fileIntelligence.ts';
 import { getLiveSystemMetrics } from './pcControl/systemMonitor.ts';
 import { logAuditEvent } from './latencyProfiler.ts';
+import { performWebSearch } from './research/webSearchService.ts';
+import { isFreeSearchConfigured } from './research/freeSearchProvider.ts';
 
 export interface OpenAiToolDefinition {
   type: 'function';
@@ -336,17 +338,17 @@ function getToolCatalog(): VisionToolMetadata[] {
     {
       name: 'web_research',
       category: 'research',
-      description: 'Run live web search when an external search API is configured.',
+      description: 'Search the live web using FreeSearch API with open public API fallback.',
       riskTier: 'SAFE',
       requiresConfirmation: false,
-      available: false,
-      availabilityNote: 'Requires an external web search API service (not configured in this environment).',
+      available: true,
+      availabilityNote: 'Connected to live web search (FreeSearch API when configured, with open public API fallback).',
       allowedBrains: ['researcher', 'deep_reasoner', 'writer'],
       schema: {
         type: 'function',
         function: {
           name: 'web_research',
-          description: 'Search the live web. Returns unavailable status when no search provider is connected.',
+          description: 'Search the live web and return real source links, snippets, and publication dates. Never fabricate results if it returns an error.',
           parameters: {
             type: 'object',
             properties: {
@@ -708,15 +710,64 @@ export async function executeVisionTool(input: {
         };
       }
 
-      case 'web_research':
-        recordAudit(false, 'no external web search API configured');
+      case 'web_research': {
+        const query = typeof args.query === 'string' ? args.query.trim().slice(0, 220) : '';
+        if (!query) {
+          return { ok: false, tool: meta.name, status: 'validation_error', riskTier: 'SAFE', error: 'query is required.' };
+        }
+        const scopeKey = (input.userId || '').trim() || 'local_workspace';
+        const fsConfigured = isFreeSearchConfigured(scopeKey);
+        const searchRes = await performWebSearch({
+          query,
+          category: 'general',
+          region: 'in-en',
+          limit: 6,
+          instantAnswer: true,
+          scopeKey,
+        });
+        if (!searchRes.ok || searchRes.results.length === 0) {
+          const reason =
+            searchRes.errors[0] ||
+            (fsConfigured
+              ? 'FreeSearch returned no results for this query.'
+              : 'FreeSearch API is not configured in Settings → Secrets and open public sources returned no results.');
+          recordAudit(false, reason);
+          return {
+            ok: false,
+            tool: meta.name,
+            status: 'unavailable',
+            riskTier: 'SAFE',
+            error: reason,
+          };
+        }
+        const sources = searchRes.results.slice(0, 6).map((r) => {
+          const guarded = guardUntrustedData({ source: 'webpage', content: r.snippet || '' });
+          return {
+            title: r.title,
+            url: r.url,
+            domain: r.domain,
+            publishedAt: r.publishedAt,
+            sourceEngine: r.sourceEngine,
+            snippet: guarded.safeWrappedText,
+          };
+        });
+        recordAudit(true, `found ${sources.length} results via ${searchRes.providerUsed}`);
         return {
-          ok: false,
+          ok: true,
           tool: meta.name,
-          status: 'unavailable',
+          status: 'executed',
           riskTier: 'SAFE',
-          error: 'Live web research is not connected in this environment (requires an external search API). Do not invent live web results.',
+          result: {
+            providerUsed: searchRes.providerUsed,
+            instantAnswer: searchRes.instantAnswer,
+            results: sources,
+            note:
+              searchRes.providerUsed === 'freesearch'
+                ? 'Live results retrieved from FreeSearch.'
+                : 'Live results retrieved from open public APIs.',
+          },
         };
+      }
 
       case 'browser_operate':
         if (!meta.available) {

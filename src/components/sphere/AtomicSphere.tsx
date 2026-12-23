@@ -326,7 +326,7 @@ export const AtomicSphere: React.FC<AtomicSphereProps> = ({
       : Math.min(window.devicePixelRatio || 1, livePropsRef.current.performanceMode ? 1.25 : 2);
     renderer.outputColorSpace = THREE.SRGBColorSpace;
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    renderer.toneMappingExposure = 1.12;
+    renderer.toneMappingExposure = 1.24;
     renderer.setPixelRatio(pixelRatio);
     renderer.setClearColor(0x000000, 0);
 
@@ -403,6 +403,8 @@ export const AtomicSphere: React.FC<AtomicSphereProps> = ({
     let currentDisintegrate = livePropsRef.current.disintegration;
 
     let lastEmotionKey = livePropsRef.current.emotion;
+    let lastStateKey = livePropsRef.current.state;
+    let wakePulse = livePropsRef.current.state === 'sleeping' ? 0 : 0.45;
     let colorWaveProgress = 1.0;
     const prevInnerCol = new THREE.Color(initialPalette.core);
     const prevMiddleCol = new THREE.Color(initialPalette.primary);
@@ -613,12 +615,12 @@ export const AtomicSphere: React.FC<AtomicSphereProps> = ({
             frameId = window.setTimeout(poll, 5);
           } else {
             if (sync) gl.deleteSync(sync);
-            frameId = window.setTimeout(cb, 80);
+            frameId = window.setTimeout(cb, 32);
           }
         };
         frameId = window.setTimeout(poll, 5);
       } else {
-        frameId = window.setTimeout(cb, 90);
+        frameId = window.setTimeout(cb, 36);
       }
     }
 
@@ -634,6 +636,20 @@ export const AtomicSphere: React.FC<AtomicSphereProps> = ({
       const emo = getEmotionProfile(p.emotion);
       const st = getSphereStateProfile(p.state);
       const isReduced = p.reducedMotion || Boolean(prefersReducedQuery?.matches);
+
+      if (p.state !== lastStateKey) {
+        if (lastStateKey === 'sleeping' && p.state !== 'sleeping') {
+          wakePulse = isReduced ? 0.35 : 1.0;
+        } else if (p.state === 'listening' || p.state === 'speaking') {
+          wakePulse = Math.max(wakePulse, isReduced ? 0.2 : 0.52);
+        } else if (p.state === 'sleeping') {
+          wakePulse = 0;
+        }
+        lastStateKey = p.state;
+      } else if (wakePulse > 0.001) {
+        wakePulse *= Math.exp(-2.1 * rawDelta);
+        if (wakePulse < 0.002) wakePulse = 0;
+      }
 
       if (p.emotion !== lastEmotionKey) {
         prevInnerCol.copy(layerColors.innerParticles);
@@ -851,7 +867,7 @@ export const AtomicSphere: React.FC<AtomicSphereProps> = ({
         userRotX + ctrlRotX + dampedPointerY * 0.34 + Math.sin(elapsedSimTime * 0.28) * 0.08 * motionMult;
       rootGroup.rotation.z = -dampedPointerX * 0.18;
 
-      const heroLiftY = p.variant === 'hero' ? 0.28 : 0;
+      const heroLiftY = p.variant === 'hero' ? 0.4 : 0;
       rootGroup.position.x = panX + ctrlOffsetX + dampedPointerX * (p.interactive ? 0.36 : 0.16);
       rootGroup.position.y =
         heroLiftY +
@@ -925,17 +941,17 @@ export const AtomicSphere: React.FC<AtomicSphereProps> = ({
         gradStop1: currentGrad1,
         gradStop2: currentGrad2,
         gradStop3: currentGrad3,
-        expansion: currentExpansion,
+        expansion: currentExpansion + wakePulse * 0.08,
         inwardPull: currentInwardPull,
         turbulence: currentTurbulence,
-        waveStrength: currentWave,
+        waveStrength: currentWave + wakePulse * 0.45,
         audioLevel: currentAudio,
-        connectionOpacity: currentConnOpacity,
-        brightness: p.brightness,
-        glowMultiplier: glowMult,
+        connectionOpacity: Math.min(0.95, currentConnOpacity + wakePulse * 0.24),
+        brightness: p.brightness * (1 + wakePulse * 0.32),
+        glowMultiplier: glowMult * (1 + wakePulse * 0.42),
         densityMultiplier: densityMult,
         animationIntensity: animIntensity,
-        dimFactor: currentDim,
+        dimFactor: currentDim * (1 + wakePulse * 0.28),
         disintegrate: currentDisintegrate,
         particleSpread: THREE.MathUtils.clamp(currentSpread + (ctrlActive ? ctrlSpread * 0.85 : 0), 0.0, 2.2),
         pulseRate: currentPulseRate,
@@ -1013,14 +1029,14 @@ export const AtomicSphere: React.FC<AtomicSphereProps> = ({
           rotation: L?.envLighting?.rotation ?? 0.8,
           animationIntensity: L?.envLighting?.animationIntensity ?? 0.9,
         },
-        orbitSpeed: currentOrbitSpeed,
-        coreBrightness: currentCoreBright,
-        waveStrength: currentWave,
+        orbitSpeed: currentOrbitSpeed + wakePulse * 0.65,
+        coreBrightness: currentCoreBright + wakePulse * 0.82,
+        waveStrength: currentWave + wakePulse * 0.45,
         audioLevel: currentAudio,
-        expansion: currentExpansion,
-        dimFactor: currentDim,
-        brightness: p.brightness,
-        glowMultiplier: glowMult,
+        expansion: currentExpansion + wakePulse * 0.08,
+        dimFactor: currentDim * (1 + wakePulse * 0.28),
+        brightness: p.brightness * (1 + wakePulse * 0.32),
+        glowMultiplier: glowMult * (1 + wakePulse * 0.42),
         animationIntensity: animIntensity,
         disintegrate: currentDisintegrate,
         orbitalRegularity: currentRegularity,

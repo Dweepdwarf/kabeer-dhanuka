@@ -3,8 +3,12 @@ import {
   Activity,
   ArrowRight,
   Bell,
+  Bookmark,
+  BookmarkCheck,
+  ChevronDown,
   ChevronLeft,
   ChevronRight,
+  ChevronUp,
   Command,
   Cpu,
   ExternalLink,
@@ -18,6 +22,7 @@ import {
   Mic,
   MicOff,
   Minimize2,
+  Moon,
   Newspaper,
   PlugZap,
   RefreshCw,
@@ -25,6 +30,7 @@ import {
   Search,
   Send,
   Settings,
+  Sparkles,
   Square,
   VolumeX,
   X,
@@ -48,6 +54,7 @@ import { AtomicSphere } from './sphere/AtomicSphere';
 import { EmotionalWaves } from './sphere/EmotionalWaves';
 import { ConversationDrawer } from './chat/ConversationDrawer';
 import { MessageMarkdown } from './chat/MessageMarkdown';
+import { ChatSourcesList } from './chat/ChatSourcesList';
 import { VoiceInterface } from './VoiceInterface';
 
 interface SystemMetricsPayload {
@@ -70,6 +77,27 @@ interface NewsItem {
   source: string;
   topic: 'ai' | 'tech' | 'science' | 'world';
   publishedAt: string | null;
+  summary?: string;
+  classification?: string;
+  credibility?: string;
+  clusterSize?: number;
+}
+
+interface SavedFeedEntry {
+  id: string;
+  title: string;
+  url: string;
+  publisherOrVenue: string;
+  kind: string;
+  publishedAt: string | null;
+}
+
+interface RecentInvestigationEntry {
+  id: string;
+  question: string;
+  mode: string;
+  citationsCount: number;
+  createdAt: string;
 }
 
 interface NotificationSummaryPayload {
@@ -174,10 +202,9 @@ const QUICK_APPS: QuickAppEntry[] = [
   { id: 'notion', label: 'Notion', keywords: ['notion', 'docs', 'wiki'], desktopApp: 'Notion', webUrl: 'https://www.notion.so', category: 'app' },
   { id: 'instagram', label: 'Instagram', keywords: ['instagram', 'ig'], desktopApp: 'Instagram', webUrl: 'https://www.instagram.com', category: 'app' },
   { id: 'x', label: 'X', keywords: ['twitter', 'x'], desktopApp: 'X', webUrl: 'https://x.com', category: 'app' },
-  { id: 'nav-research', label: 'Open Research', keywords: ['research', 'search', 'papers', 'news', 'web'], desktopApp: '', category: 'workspace', navTarget: 'research' },
   { id: 'nav-connect', label: 'Open Connect', keywords: ['connect', 'browser', 'whatsapp', 'instagram', 'gmail'], desktopApp: '', category: 'workspace', navTarget: 'connect' },
   { id: 'nav-alerts', label: 'Open Alerts', keywords: ['alerts', 'notifications', 'unread', 'bell'], desktopApp: '', category: 'workspace', navTarget: 'notifications' },
-  { id: 'nav-chat', label: 'Open Chat', keywords: ['chat', 'conversation', 'ask'], desktopApp: '', category: 'workspace', navTarget: 'chat' },
+  { id: 'nav-chat', label: 'Open Chat', keywords: ['chat', 'conversation', 'ask', 'search', 'news', 'web'], desktopApp: '', category: 'workspace', navTarget: 'chat' },
   { id: 'nav-education', label: 'Open Education', keywords: ['study', 'learn', 'education', 'tutor'], desktopApp: '', category: 'workspace', navTarget: 'education' },
   { id: 'nav-integrations', label: 'Open Integrations', keywords: ['integrations', 'apps', 'pc agent', 'pair'], desktopApp: '', category: 'workspace', navTarget: 'integrations' },
   { id: 'nav-memory', label: 'Open Memory', keywords: ['memory', 'saved', 'recall'], desktopApp: '', category: 'workspace', navTarget: 'memory' },
@@ -315,6 +342,11 @@ export const Dashboard: React.FC<DashboardProps> = (p) => {
   const [newsItems, setNewsItems] = useState<NewsItem[]>([]);
   const [newsLoading, setNewsLoading] = useState<boolean>(false);
   const [newsError, setNewsError] = useState<string | null>(null);
+  const [feedView, setFeedView] = useState<'feed' | 'saved' | 'recent'>('feed');
+  const [expandedNewsId, setExpandedNewsId] = useState<string | null>(null);
+  const [savedFeedItems, setSavedFeedItems] = useState<SavedFeedEntry[]>([]);
+  const [recentInvestigations, setRecentInvestigations] = useState<RecentInvestigationEntry[]>([]);
+  const [savedUrls, setSavedUrls] = useState<Set<string>>(new Set());
   const [notifSummary, setNotifSummary] = useState<NotificationSummaryPayload | null>(null);
   const [leftDockOpen, setLeftDockOpen] = useState<boolean>(() => {
     try {
@@ -338,16 +370,36 @@ export const Dashboard: React.FC<DashboardProps> = (p) => {
     label?: string;
   } | null>(null);
   const [voiceDockOpen, setVoiceDockOpen] = useState(false);
-  const [replyDismissed, setReplyDismissed] = useState(false);
+  const [liveChatOpen, setLiveChatOpen] = useState(true);
+  const [liveChatExpanded, setLiveChatExpanded] = useState(false);
   const [disintegration, setDisintegration] = useState(0);
   const paletteInputRef = useRef<HTMLInputElement | null>(null);
+  const liveChatEndRef = useRef<HTMLDivElement | null>(null);
 
   const googleConnected = Boolean(getWorkspaceAccessToken());
 
-  // Reset reply dismissed state whenever a new assistant reply arrives
+  const activeThread = useMemo(
+    () => p.threads.find((t) => t.id === p.activeThreadId) ?? p.threads[0] ?? null,
+    [p.threads, p.activeThreadId],
+  );
+  const liveMessages = useMemo(
+    () => (activeThread?.messages ?? []).slice(-30),
+    [activeThread],
+  );
+  const lastLiveMsgContent = liveMessages[liveMessages.length - 1]?.content ?? '';
+
+  // Auto-open Live Chat when a new reply arrives or generation starts
   useEffect(() => {
-    if (p.lastAssistantReply) setReplyDismissed(false);
-  }, [p.lastAssistantReply]);
+    if (p.lastAssistantReply || p.isGenerating) {
+      setLiveChatOpen(true);
+    }
+  }, [p.lastAssistantReply, p.isGenerating]);
+
+  // Keep Live Chat scrolled to the latest message
+  useEffect(() => {
+    if (!liveChatOpen) return;
+    liveChatEndRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
+  }, [liveChatOpen, liveMessages.length, lastLiveMsgContent, p.isGenerating]);
 
   const toggleLeftDock = useCallback(() => {
     setLeftDockOpen((v) => {
@@ -430,6 +482,9 @@ export const Dashboard: React.FC<DashboardProps> = (p) => {
             source?: string;
             summary?: string;
             publishedAt: string | null;
+            classification?: string;
+            credibility?: string;
+            clusterSize?: number;
           }>).slice(0, 6).map((n) => ({
             id: n.id,
             title: n.title,
@@ -438,6 +493,9 @@ export const Dashboard: React.FC<DashboardProps> = (p) => {
             topic: 'world',
             publishedAt: n.publishedAt,
             summary: n.summary || '',
+            classification: n.classification,
+            credibility: n.credibility,
+            clusterSize: n.clusterSize,
           })) as NewsItem[],
         );
       }
@@ -448,9 +506,62 @@ export const Dashboard: React.FC<DashboardProps> = (p) => {
     }
   }, []);
 
+  const fetchResearchVaultPreview = useCallback(async () => {
+    try {
+      const res = await fetch('/api/v2/research/vault');
+      if (!res.ok) return;
+      const data = (await res.json()) as {
+        sources?: Array<{ id: string; title: string; url: string; publisherOrVenue: string; kind: string; publishedAt: string | null }>;
+        recentInvestigations?: Array<{ id: string; question: string; mode: string; citations?: unknown[]; createdAt: string }>;
+      };
+      const srcs = Array.isArray(data.sources) ? data.sources : [];
+      setSavedFeedItems(srcs.slice(0, 5));
+      setSavedUrls(new Set(srcs.map((s) => s.url.toLowerCase())));
+      setRecentInvestigations(
+        (Array.isArray(data.recentInvestigations) ? data.recentInvestigations : []).slice(0, 5).map((r) => ({
+          id: r.id,
+          question: r.question,
+          mode: r.mode,
+          citationsCount: Array.isArray(r.citations) ? r.citations.length : 0,
+          createdAt: r.createdAt,
+        })),
+      );
+    } catch {
+      // Non-fatal preview
+    }
+  }, []);
+
+  const saveFeedItem = useCallback(async (item: NewsItem) => {
+    try {
+      const res = await fetch('/api/v2/research/vault/sources', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          kind: 'article',
+          title: item.title,
+          url: item.link,
+          publisherOrVenue: item.source,
+          publishedAt: item.publishedAt,
+          summary: item.summary || '',
+          credibility: item.credibility,
+        }),
+      });
+      if (res.ok) {
+        setSavedUrls((prev) => new Set([...prev, item.link.toLowerCase()]));
+        void fetchResearchVaultPreview();
+      }
+    } catch {
+      // Ignore save failure silently
+    }
+  }, [fetchResearchVaultPreview]);
+
   useEffect(() => {
     void fetchNews(newsTopic, false);
   }, [newsTopic, fetchNews]);
+
+  useEffect(() => {
+    void fetchResearchVaultPreview();
+  }, [fetchResearchVaultPreview, feedView]);
 
   // Global Ctrl/Cmd + K command & app launcher palette
   useEffect(() => {
@@ -539,6 +650,7 @@ export const Dashboard: React.FC<DashboardProps> = (p) => {
         void launchApp(quickApp);
         return;
       }
+      setLiveChatOpen(true);
       p.onSendMessage(text);
     },
     [inputText, launchApp, p],
@@ -614,14 +726,39 @@ export const Dashboard: React.FC<DashboardProps> = (p) => {
   const cpuPct = typeof metrics?.cpuBusyPctEstimate === 'number' ? Math.max(0, Math.min(100, Math.round(metrics.cpuBusyPctEstimate))) : null;
   const ramPct = typeof metrics?.ramUsedPct === 'number' ? Math.max(0, Math.min(100, Math.round(metrics.ramUsedPct))) : null;
 
+  const isSleeping = p.sphereState === 'sleeping';
+  const stateAmbientPrimary =
+    isSleeping
+      ? 0.05
+      : p.sphereState === 'speaking'
+        ? 0.36
+        : p.sphereState === 'thinking' || p.sphereState === 'processing'
+          ? 0.34
+          : p.sphereState === 'listening'
+            ? 0.3
+            : p.sphereState === 'error'
+              ? 0.28
+              : 0.23;
+  const stateAmbientCore =
+    isSleeping
+      ? 0.03
+      : p.sphereState === 'speaking'
+        ? 0.28
+        : p.sphereState === 'thinking' || p.sphereState === 'processing'
+          ? 0.26
+          : p.sphereState === 'listening'
+            ? 0.22
+            : 0.16;
+  const audioGlowBoost = isSleeping ? 0 : Math.min(0.14, p.audioLevel * 0.24);
+
   return (
     <div className="relative h-full w-full overflow-hidden bg-[#050508] text-[#F4F3F8]">
-      {/* Layer 0: Subtle ambient radial studio lighting synced live to sphere palette */}
+      {/* Layer 0: Subtle ambient radial studio lighting synced live to sphere palette & state */}
       <div
         aria-hidden="true"
         className="pointer-events-none absolute inset-0 transition-all duration-700 ease-out"
         style={{
-          background: `radial-gradient(circle 680px at 50% 48%, ${hexToRgba(livePalette.primary, 0.17)}, transparent 70%), radial-gradient(circle 360px at 50% 50%, ${hexToRgba(livePalette.core, 0.11)}, transparent 72%)`,
+          background: `radial-gradient(circle ${isSleeping ? '520px' : '760px'} at 50% 42%, ${hexToRgba(livePalette.primary, stateAmbientPrimary + audioGlowBoost)}, transparent 70%), radial-gradient(circle ${isSleeping ? '260px' : '420px'} at 50% 42%, ${hexToRgba(livePalette.core, stateAmbientCore + audioGlowBoost * 0.8)}, transparent 72%)`,
         }}
       />
 
@@ -783,8 +920,19 @@ export const Dashboard: React.FC<DashboardProps> = (p) => {
                       Neural Core
                     </span>
                     <span
-                      className="h-2.5 w-2.5 rounded-full border border-white/25 transition-colors duration-500"
-                      style={{ backgroundColor: livePalette.primary }}
+                      className={`h-2.5 w-2.5 rounded-full border transition-all duration-500 ${
+                        isSleeping
+                          ? 'border-white/15 bg-zinc-600'
+                          : 'border-white/35'
+                      }`}
+                      style={
+                        isSleeping
+                          ? undefined
+                          : {
+                              backgroundColor: livePalette.primary,
+                              boxShadow: `0 0 10px ${hexToRgba(livePalette.primary, 0.85)}`,
+                            }
+                      }
                       title={`Active palette: ${livePalette.primary}`}
                     />
                   </div>
@@ -792,8 +940,12 @@ export const Dashboard: React.FC<DashboardProps> = (p) => {
                     <p className="text-[15px] font-semibold tracking-tight text-white">
                       {emotionProfile.label}
                     </p>
-                    <span className="text-[11px] font-medium capitalize text-[#A78BFA]">
-                      {p.liveTaskStatus?.stage || p.sphereState}
+                    <span
+                      className={`text-[11px] font-medium capitalize ${
+                        isSleeping ? 'text-[#7E7A90]' : 'text-[#C4B5FD]'
+                      }`}
+                    >
+                      {p.liveTaskStatus?.stage || (p.sphereState === 'idle' ? 'Awake' : p.sphereState)}
                     </span>
                   </div>
                   {secondaryProfile && (
@@ -810,6 +962,31 @@ export const Dashboard: React.FC<DashboardProps> = (p) => {
                       reducedMotion={Boolean(p.settings.reducedMotion)}
                     />
                   </div>
+                  {(p.onWakeVision || p.onSleepVision) && (
+                    <div className="mt-2.5 flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => (isSleeping ? p.onWakeVision?.() : p.onSleepVision?.())}
+                        className={`flex flex-1 items-center justify-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-[11px] font-medium transition ${
+                          isSleeping
+                            ? 'border-violet-400/45 bg-violet-500/20 text-violet-100 hover:bg-violet-500/30'
+                            : 'border-white/[0.1] bg-white/[0.04] text-[#C8C3DA] hover:border-white/[0.18] hover:text-white'
+                        }`}
+                      >
+                        {isSleeping ? (
+                          <>
+                            <Sparkles className="h-3.5 w-3.5 text-violet-300" />
+                            <span>Wake Sphere</span>
+                          </>
+                        ) : (
+                          <>
+                            <Moon className="h-3.5 w-3.5 text-[#9B97AD]" />
+                            <span>Sleep Sphere</span>
+                          </>
+                        )}
+                      </button>
+                    </div>
+                  )}
                 </section>
 
                 {/* B. System Monitor (honest metrics from /api/v2/pc/system/metrics) */}
@@ -957,13 +1134,6 @@ export const Dashboard: React.FC<DashboardProps> = (p) => {
                     <div className="flex items-center gap-2">
                       <button
                         type="button"
-                        onClick={() => p.onNavigate?.('research')}
-                        className="text-[10px] text-[#A78BFA] hover:text-[#C4B5FD]"
-                      >
-                        Research Hub
-                      </button>
-                      <button
-                        type="button"
                         onClick={() => void fetchNews(newsTopic, true)}
                         disabled={newsLoading}
                         title="Refresh live headlines"
@@ -974,48 +1144,171 @@ export const Dashboard: React.FC<DashboardProps> = (p) => {
                     </div>
                   </div>
 
-                  <div className="mt-2 flex flex-wrap gap-1">
-                    {NEWS_TOPICS.map((t) => (
+                  <div className="mt-2 flex items-center gap-1 border-b border-white/[0.06] pb-1.5">
+                    {(
+                      [
+                        { key: 'feed', label: 'Top Stories' },
+                        { key: 'saved', label: `Saved (${savedFeedItems.length})` },
+                        { key: 'recent', label: `Recent (${recentInvestigations.length})` },
+                      ] as const
+                    ).map((v) => (
                       <button
-                        key={t.key}
+                        key={v.key}
                         type="button"
-                        onClick={() => setNewsTopic(t.key)}
-                        className={`rounded-md px-1.5 py-0.5 text-[10px] font-medium transition ${
-                          newsTopic === t.key
-                            ? 'bg-violet-500/25 text-violet-200'
-                            : 'text-[#8E8A9E] hover:bg-white/[0.05] hover:text-[#E4E0F0]'
+                        onClick={() => setFeedView(v.key)}
+                        className={`rounded px-1.5 py-0.5 text-[10px] font-medium transition ${
+                          feedView === v.key
+                            ? 'bg-white/[0.1] text-white'
+                            : 'text-[#8E8A9E] hover:text-[#D5D0E6]'
                         }`}
                       >
-                        {t.label}
+                        {v.label}
                       </button>
                     ))}
                   </div>
 
-                  {newsError ? (
-                    <p className="mt-2 text-[11px] text-[#9E99B2]">{newsError}</p>
-                  ) : newsItems.length === 0 && !newsLoading ? (
-                    <p className="mt-2 text-[11px] text-[#7F7B91]">No headlines available right now.</p>
-                  ) : (
-                    <ul className="mt-2.5 space-y-2">
-                      {newsItems.slice(0, 5).map((item) => (
-                        <li key={item.id}>
-                          <a
-                            href={item.link}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            className="group block rounded-md px-1.5 py-1 transition hover:bg-white/[0.04]"
+                  {feedView === 'feed' && (
+                    <>
+                      <div className="mt-2 flex flex-wrap gap-1">
+                        {NEWS_TOPICS.map((t) => (
+                          <button
+                            key={t.key}
+                            type="button"
+                            onClick={() => setNewsTopic(t.key)}
+                            className={`rounded-md px-1.5 py-0.5 text-[10px] font-medium transition ${
+                              newsTopic === t.key
+                                ? 'bg-violet-500/25 text-violet-200'
+                                : 'text-[#8E8A9E] hover:bg-white/[0.05] hover:text-[#E4E0F0]'
+                            }`}
                           >
-                            <p className="line-clamp-2 text-[11px] font-medium leading-snug text-[#DDD8EA] group-hover:text-white">
-                              {item.title}
-                            </p>
-                            <p className="mt-0.5 text-[10px] text-[#7E7A90]">
-                              {item.source}
-                              {item.publishedAt ? ` · ${formatRelativeTime(item.publishedAt)}` : ''}
-                            </p>
-                          </a>
-                        </li>
-                      ))}
-                    </ul>
+                            {t.label}
+                          </button>
+                        ))}
+                      </div>
+
+                      {newsError ? (
+                        <p className="mt-2 text-[11px] text-[#9E99B2]">{newsError}</p>
+                      ) : newsItems.length === 0 && !newsLoading ? (
+                        <p className="mt-2 text-[11px] text-[#7F7B91]">No headlines available right now.</p>
+                      ) : (
+                        <ul className="mt-2.5 space-y-1.5">
+                          {newsItems.slice(0, 5).map((item) => {
+                            const expanded = expandedNewsId === item.id;
+                            const isSaved = savedUrls.has(item.link.toLowerCase());
+                            const classLabel =
+                              item.classification === 'breaking'
+                                ? 'Breaking'
+                                : item.classification === 'opinion'
+                                  ? 'Opinion'
+                                  : item.classification === 'confirmed'
+                                    ? 'Confirmed'
+                                    : item.classification === 'developing'
+                                      ? 'Developing'
+                                      : null;
+                            return (
+                              <li key={item.id} className="rounded-md border border-transparent transition hover:border-white/[0.06] hover:bg-white/[0.03]">
+                                <button
+                                  type="button"
+                                  onClick={() => setExpandedNewsId(expanded ? null : item.id)}
+                                  className="flex w-full items-start justify-between gap-1.5 px-1.5 py-1.5 text-left"
+                                >
+                                  <div className="min-w-0 flex-1">
+                                    <p className="line-clamp-2 text-[11px] font-medium leading-snug text-[#DDD8EA]">
+                                      {item.title}
+                                    </p>
+                                    <p className="mt-0.5 flex flex-wrap items-center gap-1 text-[10px] text-[#7E7A90]">
+                                      <span>{item.source}</span>
+                                      {item.publishedAt && <span>· {formatRelativeTime(item.publishedAt)}</span>}
+                                      {classLabel && (
+                                        <span className={item.classification === 'breaking' ? 'text-rose-300' : item.classification === 'opinion' ? 'text-amber-300' : 'text-emerald-300/80'}>
+                                          · {classLabel}
+                                        </span>
+                                      )}
+                                      {(item.clusterSize ?? 1) > 1 && <span>· {item.clusterSize} outlets</span>}
+                                    </p>
+                                  </div>
+                                  <ChevronDown className={`mt-0.5 h-3 w-3 shrink-0 text-[#7E7A90] transition ${expanded ? 'rotate-180' : ''}`} />
+                                </button>
+                                {expanded && (
+                                  <div className="border-t border-white/[0.06] px-2 pb-2 pt-1.5 text-[10px] text-[#B8B2CC]">
+                                    {item.summary && (
+                                      <p className="mb-1.5 leading-relaxed">{item.summary}</p>
+                                    )}
+                                    <div className="flex items-center justify-between gap-2">
+                                      <a
+                                        href={item.link}
+                                        target="_blank"
+                                        rel="noopener noreferrer"
+                                        className="inline-flex items-center gap-1 text-[#A78BFA] hover:text-[#C4B5FD]"
+                                      >
+                                        Original <ExternalLink className="h-2.5 w-2.5" />
+                                      </a>
+                                      <button
+                                        type="button"
+                                        onClick={() => void saveFeedItem(item)}
+                                        className="inline-flex items-center gap-1 text-[#9E99B2] hover:text-white"
+                                      >
+                                        {isSaved ? <BookmarkCheck className="h-3 w-3 text-emerald-300" /> : <Bookmark className="h-3 w-3" />}
+                                        {isSaved ? 'Saved' : 'Save'}
+                                      </button>
+                                    </div>
+                                  </div>
+                                )}
+                              </li>
+                            );
+                          })}
+                        </ul>
+                      )}
+                    </>
+                  )}
+
+                  {feedView === 'saved' && (
+                    savedFeedItems.length === 0 ? (
+                      <p className="mt-2.5 text-[11px] text-[#7F7B91]">No saved articles or papers yet. Save any headline or academic result.</p>
+                    ) : (
+                      <ul className="mt-2.5 space-y-1.5">
+                        {savedFeedItems.map((s) => (
+                          <li key={s.id}>
+                            <a
+                              href={s.url}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="block rounded-md px-1.5 py-1 transition hover:bg-white/[0.04]"
+                            >
+                              <p className="line-clamp-2 text-[11px] font-medium leading-snug text-[#DDD8EA]">{s.title}</p>
+                              <p className="mt-0.5 text-[10px] text-[#7E7A90]">
+                                {s.publisherOrVenue} · {s.kind === 'paper' ? 'Paper' : 'Saved'}
+                              </p>
+                            </a>
+                          </li>
+                        ))}
+                      </ul>
+                    )
+                  )}
+
+                  {feedView === 'recent' && (
+                    recentInvestigations.length === 0 ? (
+                      <p className="mt-2.5 text-[11px] text-[#7F7B91]">No recent searches yet. Ask VISION in chat for live news or web search.</p>
+                    ) : (
+                      <ul className="mt-2.5 space-y-1.5">
+                        {recentInvestigations.map((r) => (
+                          <li key={r.id}>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                p.onNavigate?.('chat');
+                              }}
+                              className="block w-full rounded-md px-1.5 py-1 text-left transition hover:bg-white/[0.04]"
+                            >
+                              <p className="line-clamp-2 text-[11px] font-medium leading-snug text-[#DDD8EA]">{r.question}</p>
+                              <p className="mt-0.5 text-[10px] text-[#7E7A90]">
+                                {r.mode === 'offline' ? 'Offline' : 'Live'} · {r.citationsCount} sources · {formatRelativeTime(r.createdAt)}
+                              </p>
+                            </button>
+                          </li>
+                        ))}
+                      </ul>
+                    )
                   )}
                 </section>
 
@@ -1101,21 +1394,53 @@ export const Dashboard: React.FC<DashboardProps> = (p) => {
           </div>
         </div>
 
-        {/* Bottom Centre Controls: Reply Overlay + Minimal Disintegration Slider + Command Bar */}
-        <footer className="pointer-events-auto mx-auto flex w-full max-w-[680px] flex-col items-center gap-2.5 px-4 pb-4">
-          {/* Assistant reply overlay (dismissible, never blocks full-screen sphere) */}
-          {p.replyVisible !== false && !replyDismissed && p.lastAssistantReply && (
-            <div className="relative max-h-36 w-full overflow-y-auto rounded-xl border border-white/[0.1] bg-[#09080F]/92 px-4 py-3 text-[13px] leading-relaxed text-[#ECE9F5]">
-              <div className="mb-1 flex items-center justify-between gap-2">
-                <span className="text-[10px] font-semibold uppercase tracking-[0.12em] text-[#A78BFA]">
-                  {emotionProfile.label}
-                </span>
-                <div className="flex items-center gap-1.5">
+        {/* Bottom Centre Controls: Live Chat + Minimal Disintegration Slider + Command Bar */}
+        <footer className="pointer-events-auto mx-auto flex w-full max-w-[680px] flex-col items-center gap-2 px-4 pb-4">
+          {/* Inline Live Chat panel inside Home (matte translucent, no backdrop-filter over WebGL) */}
+          {!focusMode && liveChatOpen && (liveMessages.length > 0 || p.isGenerating || p.conversationActive) ? (
+            <div className="flex w-full flex-col overflow-hidden rounded-2xl border border-white/[0.09] bg-[#09080F]/84">
+              <div className="flex items-center justify-between gap-2 border-b border-white/[0.07] px-3.5 py-2">
+                <div className="flex min-w-0 items-center gap-2">
+                  <span
+                    className={`h-2 w-2 shrink-0 rounded-full ${
+                      isSleeping
+                        ? 'bg-zinc-600'
+                        : p.isGenerating || p.sphereState === 'listening' || p.sphereState === 'speaking'
+                          ? 'animate-pulse'
+                          : ''
+                    }`}
+                    style={
+                      isSleeping
+                        ? undefined
+                        : {
+                            backgroundColor: livePalette.primary,
+                            boxShadow: `0 0 8px ${hexToRgba(livePalette.primary, 0.8)}`,
+                          }
+                    }
+                  />
+                  <span className="truncate text-[11px] font-semibold tracking-wide text-[#ECE9F5]">
+                    Live Chat
+                  </span>
+                  {activeThread?.title && (
+                    <span className="hidden truncate text-[11px] text-[#8E8A9E] sm:inline">
+                      · {activeThread.title}
+                    </span>
+                  )}
+                  <span className="shrink-0 font-mono text-[10px] uppercase tracking-wider text-[#A78BFA]">
+                    {p.isGenerating
+                      ? p.liveTaskStatus?.stage || 'Thinking'
+                      : p.sphereState === 'idle'
+                        ? 'Awake'
+                        : p.sphereState}
+                  </span>
+                </div>
+
+                <div className="flex shrink-0 items-center gap-1">
                   {isSpeaking && (
                     <button
                       type="button"
                       onClick={p.onInterruptSpeech}
-                      className="text-[#9B97AD] hover:text-white"
+                      className="rounded-md p-1 text-[#9B97AD] transition hover:bg-white/[0.07] hover:text-white"
                       title="Stop speaking"
                     >
                       <VolumeX className="h-3.5 w-3.5" />
@@ -1123,17 +1448,114 @@ export const Dashboard: React.FC<DashboardProps> = (p) => {
                   )}
                   <button
                     type="button"
-                    onClick={() => setReplyDismissed(true)}
-                    className="text-[#8E8A9E] hover:text-white"
-                    title="Dismiss reply"
+                    onClick={() => setLiveChatExpanded((v) => !v)}
+                    className="rounded-md p-1 text-[#9B97AD] transition hover:bg-white/[0.07] hover:text-white"
+                    title={liveChatExpanded ? 'Compact live chat' : 'Expand live chat'}
+                  >
+                    {liveChatExpanded ? (
+                      <ChevronDown className="h-3.5 w-3.5" />
+                    ) : (
+                      <ChevronUp className="h-3.5 w-3.5" />
+                    )}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={p.onToggleDrawer}
+                    className="rounded-md px-1.5 py-0.5 text-[10px] font-medium text-[#A8A3BA] transition hover:bg-white/[0.07] hover:text-white"
+                    title="Open full conversation history"
+                  >
+                    History
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setLiveChatOpen(false)}
+                    className="rounded-md p-1 text-[#8E8A9E] transition hover:bg-white/[0.07] hover:text-white"
+                    title="Hide live chat"
                   >
                     <X className="h-3.5 w-3.5" />
                   </button>
                 </div>
               </div>
-              <MessageMarkdown content={p.lastAssistantReply} />
+
+              <div
+                className={`flex flex-col gap-2 overflow-y-auto px-3.5 py-2.5 transition-[max-height] duration-200 ${
+                  liveChatExpanded ? 'max-h-[268px]' : 'max-h-[156px]'
+                }`}
+              >
+                {liveMessages.length === 0 && !p.isGenerating && (
+                  <p className="py-2 text-center text-[11px] text-[#8E8A9E]">
+                    {p.conversationActive
+                      ? 'Listening live — speak or type below to start chatting.'
+                      : 'Start a message or speak to chat live with VISION.'}
+                  </p>
+                )}
+
+                {liveMessages.map((msg) =>
+                  msg.role === 'user' ? (
+                    <div key={msg.id} className="flex justify-end">
+                      <div className="max-w-[82%] rounded-xl border border-violet-400/20 bg-violet-500/15 px-3 py-1.5 text-[12px] leading-relaxed text-[#F4F3F8]">
+                        <p className="whitespace-pre-wrap break-words">{msg.content}</p>
+                      </div>
+                    </div>
+                  ) : (
+                    <div key={msg.id} className="flex justify-start">
+                      <div
+                        className={`max-w-[90%] rounded-xl border px-3 py-2 text-[12px] leading-relaxed ${
+                          msg.isError
+                            ? 'border-red-400/25 bg-red-950/45 text-red-100'
+                            : 'border-white/[0.07] bg-white/[0.03] text-[#ECE9F5]'
+                        }`}
+                      >
+                        <div className="mb-0.5 flex items-center gap-1.5 text-[10px] font-semibold uppercase tracking-[0.1em] text-[#A78BFA]">
+                          <span>VISION</span>
+                          {msg.emotion && (
+                            <span className="font-normal normal-case tracking-normal text-[#8E8A9E]">
+                              · {msg.emotion}
+                            </span>
+                          )}
+                          {msg.viaVoice && (
+                            <Mic className="h-2.5 w-2.5 text-[#A78BFA]" />
+                          )}
+                        </div>
+                        <MessageMarkdown content={msg.content} />
+                        {(msg.sources?.length || msg.searchNotice) && (
+                          <ChatSourcesList
+                            sources={msg.sources}
+                            searchNotice={msg.searchNotice}
+                            compact
+                          />
+                        )}
+                      </div>
+                    </div>
+                  ),
+                )}
+
+                {p.isGenerating && (
+                  <div className="flex justify-start">
+                    <div className="inline-flex items-center gap-2 rounded-xl border border-white/[0.08] bg-white/[0.03] px-3 py-1.5 text-[11px] text-[#C8C3DA]">
+                      <span className="inline-flex gap-1">
+                        <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-violet-400" />
+                        <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-violet-400/70 [animation-delay:150ms]" />
+                        <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-violet-400/50 [animation-delay:300ms]" />
+                      </span>
+                      <span>{p.liveTaskStatus?.stage || 'Thinking...'}</span>
+                    </div>
+                  </div>
+                )}
+
+                <div ref={liveChatEndRef} />
+              </div>
             </div>
-          )}
+          ) : !focusMode && liveMessages.length > 0 ? (
+            <button
+              type="button"
+              onClick={() => setLiveChatOpen(true)}
+              className="flex items-center gap-1.5 rounded-full border border-white/[0.09] bg-[#09080F]/78 px-3 py-1 text-[11px] font-medium text-[#C8C3DA] transition hover:border-violet-400/40 hover:text-white"
+            >
+              <MessageSquare className="h-3 w-3 text-[#A78BFA]" />
+              <span>Show Live Chat ({liveMessages.length})</span>
+            </button>
+          ) : null}
 
           {/* Launch / Error Feedback */}
           {launchFeedback && (
@@ -1214,8 +1636,14 @@ export const Dashboard: React.FC<DashboardProps> = (p) => {
           >
             <button
               type="button"
-              onClick={p.onToggleMasterMic}
-              title={p.micActive ? 'Mute microphone' : 'Unmute microphone'}
+              onClick={() => {
+                if (!p.settings.masterMicEnabled || p.micActive) {
+                  p.onToggleMasterMic();
+                } else {
+                  p.onToggleConversationMic();
+                }
+              }}
+              title={p.micActive ? 'Mute microphone' : 'Turn microphone on'}
               className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-xl transition ${
                 p.micActive
                   ? 'bg-violet-500/20 text-violet-200 hover:bg-violet-500/30'
@@ -1256,6 +1684,21 @@ export const Dashboard: React.FC<DashboardProps> = (p) => {
             >
               <Maximize2 className="h-3.5 w-3.5" />
             </button>
+
+            {(p.onWakeVision || p.onSleepVision) && (
+              <button
+                type="button"
+                onClick={() => (isSleeping ? p.onWakeVision?.() : p.onSleepVision?.())}
+                title={isSleeping ? 'Wake sphere' : 'Sleep sphere'}
+                className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-xl transition lg:hidden ${
+                  isSleeping
+                    ? 'bg-violet-500/20 text-violet-200 hover:bg-violet-500/30'
+                    : 'bg-white/[0.04] text-[#9B97AD] hover:bg-white/[0.08] hover:text-white'
+                }`}
+              >
+                {isSleeping ? <Sparkles className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
+              </button>
+            )}
 
             <button
               type="button"

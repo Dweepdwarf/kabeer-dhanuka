@@ -21,12 +21,14 @@ import {
 import { getEmotionProfile } from '../controllers/EmotionController';
 import type { ConversationThread, PendingSensitiveMemory } from '../types/jarvis';
 import { MessageMarkdown } from './chat/MessageMarkdown';
+import { ChatSourcesList } from './chat/ChatSourcesList';
 import { ChatDropZone, ChatUploadButton, ChatUploadChips } from './education/ChatUploadBar';
 
 interface ChatInterfaceProps {
   threads: ConversationThread[];
   activeThreadId: string;
   isGenerating?: boolean;
+  liveStatusStage?: string | null;
   pendingSensitive?: PendingSensitiveMemory[];
   onApprovePending?: (index: number) => Promise<void>;
   onDismissPending?: (index: number) => void;
@@ -46,6 +48,7 @@ export const ChatInterface: React.FC<ChatInterfaceProps> = ({
   threads,
   activeThreadId,
   isGenerating = false,
+  liveStatusStage = null,
   pendingSensitive = [],
   onApprovePending,
   onDismissPending,
@@ -405,6 +408,12 @@ export const ChatInterface: React.FC<ChatInterfaceProps> = ({
                   ) : (
                     <div className="max-w-[86%] space-y-1.5">
                       <MessageMarkdown content={msg.content} />
+                      {(msg.sources?.length || msg.searchNotice) && (
+                        <ChatSourcesList
+                          sources={msg.sources}
+                          searchNotice={msg.searchNotice}
+                        />
+                      )}
                       <button
                         type="button"
                         onClick={() => {
@@ -553,7 +562,7 @@ export const ChatInterface: React.FC<ChatInterfaceProps> = ({
                 </div>
                 <div className="flex items-center gap-2 text-[13.5px] text-[#A8A8B3]">
                   <Loader2 className="h-3.5 w-3.5 animate-spin text-[#EF4444]" aria-hidden="true" />
-                  <span>Thinking…</span>
+                  <span>{liveStatusStage || 'Thinking…'}</span>
                 </div>
               </div>
             )}

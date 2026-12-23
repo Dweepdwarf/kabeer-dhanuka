@@ -11,6 +11,7 @@ interface ChatWorkspaceProps {
   threads: ConversationThread[];
   activeThreadId: string;
   isGenerating: boolean;
+  liveStatusStage?: string | null;
   pendingSensitive?: PendingSensitiveMemory[];
   onApprovePending?: (index: number) => Promise<void>;
   onDismissPending?: (index: number) => void;
@@ -35,6 +36,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
   threads,
   activeThreadId,
   isGenerating,
+  liveStatusStage,
   pendingSensitive = [],
   onApprovePending,
   onDismissPending,
@@ -97,6 +99,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
             threads={threads}
             activeThreadId={activeThreadId}
             isGenerating={isGenerating}
+            liveStatusStage={liveStatusStage}
             pendingSensitive={pendingSensitive}
             onApprovePending={onApprovePending}
             onDismissPending={onDismissPending}

@@ -1,7 +1,7 @@
 /**
  * Central credential storage contract for VISION.
  *
- * Manages encrypted external credentials across 6 groups (24 provider IDs):
+ * Manages encrypted external credentials across 6 groups (21 provider IDs):
  *   - Core AI & Voice: OpenRouter, NVIDIA Direct, ElevenLabs API Key, ElevenLabs Voice ID
  *   - Google & Meta, Communication, Media (Spotify), Productivity/Search, Windows Desktop Agent
  *
@@ -39,10 +39,6 @@ export type CredentialProviderId =
   | 'youtube_api'
   | 'github_token'
   | 'notion_token'
-  | 'brave_search'
-  | 'serper_api'
-  | 'tavily_api'
-  | 'exa_api'
   | 'pc_agent_url'
   | 'pc_agent_token'
   | 'playwright_host_url';
@@ -66,10 +62,6 @@ export const ALL_CREDENTIAL_PROVIDERS: readonly CredentialProviderId[] = [
   'youtube_api',
   'github_token',
   'notion_token',
-  'brave_search',
-  'serper_api',
-  'tavily_api',
-  'exa_api',
   'pc_agent_url',
   'pc_agent_token',
   'playwright_host_url',
@@ -299,50 +291,6 @@ export const CREDENTIAL_PROVIDER_CATALOG: readonly CredentialProviderMeta[] = [
     isSecret: true,
     supportsTest: true,
     minLength: 16,
-  },
-  {
-    id: 'brave_search',
-    label: 'Brave Search API Key',
-    group: 'productivity',
-    envVar: 'BRAVE_SEARCH_API_KEY',
-    description: 'Web research provider used by Education Mode and research tools.',
-    placeholder: 'BSA...',
-    isSecret: true,
-    supportsTest: false,
-    minLength: 10,
-  },
-  {
-    id: 'serper_api',
-    label: 'Serper API Key',
-    group: 'productivity',
-    envVar: 'SERPER_API_KEY',
-    description: 'Optional Google SERP search provider for web research.',
-    placeholder: 'serper key',
-    isSecret: true,
-    supportsTest: false,
-    minLength: 10,
-  },
-  {
-    id: 'tavily_api',
-    label: 'Tavily API Key',
-    group: 'productivity',
-    envVar: 'TAVILY_API_KEY',
-    description: 'Optional AI web research provider for citation-backed lookups.',
-    placeholder: 'tvly-...',
-    isSecret: true,
-    supportsTest: false,
-    minLength: 10,
-  },
-  {
-    id: 'exa_api',
-    label: 'Exa Search API Key',
-    group: 'productivity',
-    envVar: 'EXA_API_KEY',
-    description: 'Optional semantic neural web search provider for deep research.',
-    placeholder: 'exa key',
-    isSecret: true,
-    supportsTest: false,
-    minLength: 10,
   },
   // Windows Desktop Agent & Browser Automation
   {

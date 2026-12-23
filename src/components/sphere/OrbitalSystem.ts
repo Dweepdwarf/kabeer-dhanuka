@@ -99,10 +99,10 @@ const CORE_FRAGMENT_SHADER = /* glsl */ `
     col = mix(col, uCore, clamp(centerGlow * 0.82, 0.0, 1.0));
     col += uHighlight * (pow(ndv, 4.5) * (0.34 + uAudioLevel * 0.42) + rimGlow * 0.24) * clamp(uCoreGlow, 0.2, 1.8);
 
-    float pulse = 0.88 + 0.12 * sin(uTime * 1.8 * motion) + uAudioLevel * 0.34;
-    float alpha = (centerGlow * 0.52 + rimGlow * 0.34) * uDimFactor * uCoreOpacity;
+    float pulse = 0.9 + 0.14 * sin(uTime * 1.9 * motion) + uAudioLevel * 0.42;
+    float alpha = (centerGlow * 0.66 + rimGlow * 0.42) * uDimFactor * uCoreOpacity;
 
-    gl_FragColor = vec4(max(col * uCoreBrightness * pulse * uBrightness * 0.64, vec3(0.0)), clamp(alpha, 0.0, 0.9));
+    gl_FragColor = vec4(max(col * uCoreBrightness * pulse * uBrightness * 1.02, vec3(0.0)), clamp(alpha, 0.0, 0.96));
     #include <tonemapping_fragment>
     #include <colorspace_fragment>
   }
@@ -147,10 +147,10 @@ const VEIL_FRAGMENT_SHADER = /* glsl */ `
     float spec = pow(max(0.0, dot(reflect(-lightDir, vNormal), viewDir)), 28.0);
     float scan = pow(max(0.0, sin(vLocalPos.y * 3.8 - uTime * 2.2 * motion)), 8.0) * uWaveStrength;
 
-    vec3 col = mix(uPrimary, uHighlight, clamp(fresnel * 0.55 + spec * 0.9 + scan * 0.4, 0.0, 1.0));
-    float alpha = (fresnel * 0.24 + spec * 0.28 + scan * 0.1) * uDimFactor * uBrightness * uOpacity * clamp(uGlow, 0.2, 1.8);
+    vec3 col = mix(uPrimary, uHighlight, clamp(fresnel * 0.6 + spec * 0.95 + scan * 0.5, 0.0, 1.0));
+    float alpha = (fresnel * 0.34 + spec * 0.34 + scan * 0.16) * uDimFactor * uBrightness * uOpacity * clamp(uGlow, 0.2, 1.8);
 
-    gl_FragColor = vec4(max(col, vec3(0.0)), clamp(alpha, 0.0, 0.55));
+    gl_FragColor = vec4(max(col, vec3(0.0)), clamp(alpha, 0.0, 0.68));
     #include <tonemapping_fragment>
     #include <colorspace_fragment>
   }
@@ -183,8 +183,8 @@ const HALO_FRAGMENT_SHADER = /* glsl */ `
     vec3 viewDir = normalize(-vViewPos);
     float intensity = pow(max(0.0, 0.62 - dot(vNormal, viewDir)), 2.9);
     vec3 col = mix(uPrimary, uCore, clamp(intensity, 0.0, 1.0));
-    float alpha = intensity * 0.34 * uDimFactor * uOpacity * clamp(uGlow, 0.0, 1.8);
-    gl_FragColor = vec4(max(col * 0.58 * uBrightness, vec3(0.0)), clamp(alpha, 0.0, 0.78));
+    float alpha = intensity * 0.48 * uDimFactor * uOpacity * clamp(uGlow, 0.0, 1.8);
+    gl_FragColor = vec4(max(col * 0.95 * uBrightness, vec3(0.0)), clamp(alpha, 0.0, 0.86));
     #include <tonemapping_fragment>
     #include <colorspace_fragment>
   }
@@ -559,11 +559,11 @@ export function createOrbitalSystem(): OrbitalSystemHandle {
       );
       innerSingularityMat.color.copy(cLayer?.color ?? params.highlight);
       innerSingularityMat.opacity = THREE.MathUtils.clamp(
-        (0.26 + params.coreBrightness * 0.16 + params.audioLevel * 0.28) *
+        (0.36 + params.coreBrightness * 0.24 + params.audioLevel * 0.32) *
           effectiveDim *
           (cLayer?.opacity ?? 0.92),
         0.02,
-        0.82,
+        0.95,
       );
 
       // Fresnel environmental lighting veils
@@ -704,8 +704,8 @@ export function createOrbitalSystem(): OrbitalSystemHandle {
         wr.mat.color.copy(wLayer?.color ?? params.highlight);
         wr.mat.opacity =
           fade *
-          Math.max(0, params.waveStrength - 0.16) *
-          0.26 *
+          Math.max(0, params.waveStrength - 0.08) *
+          0.42 *
           effectiveDim *
           (wLayer?.opacity ?? 0.78) *
           (wLayer?.glow ?? 1) *

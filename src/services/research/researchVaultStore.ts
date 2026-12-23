@@ -267,10 +267,28 @@ export function formatCitation(source: SavedResearchSource, format: CitationForm
       return `[${index}] ${authors}, "${source.title}," ${source.publisherOrVenue}, ${year}. [Online]. Available: ${doiPart}`;
     case 'chicago':
       return `${authors}. "${source.title}." ${source.publisherOrVenue}. ${year}. ${doiPart}.`;
+    case 'harvard':
+      return `${authors} (${year}) '${source.title}', ${source.publisherOrVenue}. Available at: ${doiPart} (Accessed: ${accessed || 'n.d.'}).`;
     case 'bibtex': {
       const key = `${(source.authors?.[0] || source.publisherOrVenue).split(/\s+/).pop()?.replace(/[^a-z0-9]/gi, '') || 'ref'}${year === 'n.d.' ? '' : year}`;
       const type = source.kind === 'paper' ? 'article' : 'misc';
       return `@${type}{${key}_${index},\n  title = {${source.title}},\n  author = {${authors}},\n  ${source.kind === 'paper' ? 'journal' : 'howpublished'} = {${source.publisherOrVenue}},\n  year = {${year === 'n.d.' ? '' : year}},${source.doi ? `\n  doi = {${source.doi}},` : ''}\n  url = {${source.url}}\n}`;
+    }
+    case 'ris': {
+      const ty = source.kind === 'paper' ? 'JOUR' : source.kind === 'article' ? 'NEWS' : 'ELEC';
+      const lines = [`TY  - ${ty}`, `TI  - ${source.title}`];
+      if (source.authors && source.authors.length > 0) {
+        for (const a of source.authors) lines.push(`AU  - ${a}`);
+      } else {
+        lines.push(`AU  - ${source.publisherOrVenue}`);
+      }
+      lines.push(`JO  - ${source.publisherOrVenue}`);
+      if (year !== 'n.d.') lines.push(`PY  - ${year}`);
+      if (source.doi) lines.push(`DO  - ${source.doi}`);
+      lines.push(`UR  - ${source.url}`);
+      if (accessed) lines.push(`Y2  - ${accessed}`);
+      lines.push('ER  - ');
+      return lines.join('\n');
     }
   }
 }
@@ -281,5 +299,6 @@ export function exportCitationsBundle(sourceIds: string[], format: CitationForma
     sourceIds.length > 0
       ? v.sources.filter((s) => sourceIds.includes(s.id))
       : v.sources;
-  return targets.map((s, i) => formatCitation(s, format, i + 1)).join(format === 'bibtex' ? '\n\n' : '\n');
+  const sep = format === 'bibtex' || format === 'ris' ? '\n\n' : '\n';
+  return targets.map((s, i) => formatCitation(s, format, i + 1)).join(sep);
 }

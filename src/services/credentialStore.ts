@@ -245,14 +245,6 @@ export function getEnvFallbackSecret(provider: CredentialProviderId): string | n
       return clean(process.env.GITHUB_TOKEN);
     case 'notion_token':
       return clean(process.env.NOTION_TOKEN);
-    case 'brave_search':
-      return clean(process.env.BRAVE_SEARCH_API_KEY);
-    case 'serper_api':
-      return clean(process.env.SERPER_API_KEY);
-    case 'tavily_api':
-      return clean(process.env.TAVILY_API_KEY);
-    case 'exa_api':
-      return clean(process.env.EXA_API_KEY);
     case 'pc_agent_url':
       return clean(process.env.JARVIS_PC_AGENT_URL);
     case 'pc_agent_token':
@@ -892,4 +884,255 @@ export function clearPersistedNeonUrl(): boolean {
     return false;
   }
 }
+
+// --- Persistent AES-256-GCM FreeSearch API Credentials Store (per-scope, survives restarts) ---
+
+const FREESEARCH_CONFIG_FILE = path.join(DATA_DIR, 'freesearch-config.enc.json');
+
+export type StoredFreeSearchAuthScheme = 'x-api-key' | 'bearer' | 'custom';
+
+export type FreeSearchConnectionState =
+  | 'connected'
+  | 'invalid_api_key'
+  | 'invalid_url'
+  | 'service_unavailable'
+  | 'timeout'
+  | 'not_configured';
+
+interface EncryptedField {
+  iv: string;
+  tag: string;
+  ciphertext: string;
+}
+
+interface PersistedFreeSearchScopeEntry {
+  baseUrl: EncryptedField | null;
+  maskedUrl: string | null;
+  apiKey: EncryptedField | null;
+  maskedKey: string | null;
+  authScheme: StoredFreeSearchAuthScheme;
+  customHeaderName: string | null;
+  updatedAt: string;
+  lastVerifiedAt: string | null;
+  lastVerificationOk: boolean | null;
+  lastConnectionState: FreeSearchConnectionState | null;
+  lastVerificationMessage: string | null;
+  lastLatencyMs: number | null;
+  lastEngineCount: number | null;
+}
+
+interface PersistedFreeSearchFile {
+  version: 1;
+  salt: string;
+  scopes: Record<string, PersistedFreeSearchScopeEntry>;
+}
+
+export interface DecryptedFreeSearchConfig {
+  baseUrl: string | null;
+  apiKey: string | null;
+  authScheme: StoredFreeSearchAuthScheme;
+  customHeaderName: string | null;
+  maskedUrl: string | null;
+  maskedKey: string | null;
+  updatedAt: string;
+  lastVerifiedAt: string | null;
+  lastVerificationOk: boolean | null;
+  lastConnectionState: FreeSearchConnectionState | null;
+  lastVerificationMessage: string | null;
+  lastLatencyMs: number | null;
+  lastEngineCount: number | null;
+}
+
+export function maskServiceUrl(raw: string): string {
+  try {
+    const parsed = new URL(raw.trim());
+    const host = parsed.hostname;
+    const parts = host.split('.');
+    if (parts.length >= 2) {
+      const first = parts[0];
+      const maskedFirst = first.length <= 3 ? '•••' : `${first.slice(0, 3)}••••`;
+      return `${parsed.protocol}//${maskedFirst}.${parts.slice(1).join('.')}`;
+    }
+    return `${parsed.protocol}//••••`;
+  } catch {
+    return 'https://••••';
+  }
+}
+
+export function maskApiKeyStrict(raw: string): string {
+  const clean = raw.trim();
+  if (!clean) return '';
+  if (clean.length <= 6) return '••••••';
+  return `••••••••${clean.slice(-4)}`;
+}
+
+function loadFreeSearchFile(): PersistedFreeSearchFile {
+  try {
+    if (fs.existsSync(FREESEARCH_CONFIG_FILE)) {
+      const parsed = JSON.parse(fs.readFileSync(FREESEARCH_CONFIG_FILE, 'utf8')) as Partial<PersistedFreeSearchFile>;
+      if (parsed && parsed.version === 1 && typeof parsed.salt === 'string' && parsed.scopes && typeof parsed.scopes === 'object') {
+        return {
+          version: 1,
+          salt: parsed.salt,
+          scopes: parsed.scopes,
+        };
+      }
+    }
+  } catch {
+    // Reinitialize if unreadable
+  }
+  return {
+    version: 1,
+    salt: crypto.randomBytes(16).toString('hex'),
+    scopes: {},
+  };
+}
+
+function saveFreeSearchFile(file: PersistedFreeSearchFile): void {
+  writeFileSecure(FREESEARCH_CONFIG_FILE, JSON.stringify(file, null, 2));
+}
+
+function decryptField(field: EncryptedField | null | undefined, salt: string): string | null {
+  if (!field) return null;
+  return decryptSecret(
+    {
+      iv: field.iv,
+      tag: field.tag,
+      ciphertext: field.ciphertext,
+      mask: '',
+      updatedAt: '',
+      lastVerifiedAt: null,
+      lastVerificationOk: null,
+      lastError: null,
+    },
+    salt,
+  );
+}
+
+export function savePersistedFreeSearchConfig(
+  scopeKey: string,
+  patch: {
+    baseUrl?: string;
+    apiKey?: string;
+    authScheme?: StoredFreeSearchAuthScheme;
+    customHeaderName?: string | null;
+  },
+): PersistedFreeSearchScopeEntry {
+  const file = loadFreeSearchFile();
+  const existing = file.scopes[scopeKey];
+  const now = new Date().toISOString();
+
+  let baseUrlField = existing?.baseUrl ?? null;
+  let maskedUrl = existing?.maskedUrl ?? null;
+  if (typeof patch.baseUrl === 'string' && patch.baseUrl.trim()) {
+    const cleanUrl = patch.baseUrl.trim().replace(/\/+$/, '');
+    baseUrlField = encryptSecret(cleanUrl, file.salt);
+    maskedUrl = maskServiceUrl(cleanUrl);
+  }
+
+  let apiKeyField = existing?.apiKey ?? null;
+  let maskedKey = existing?.maskedKey ?? null;
+  if (typeof patch.apiKey === 'string' && patch.apiKey.trim()) {
+    const cleanKey = patch.apiKey.trim();
+    apiKeyField = encryptSecret(cleanKey, file.salt);
+    maskedKey = maskApiKeyStrict(cleanKey);
+  }
+
+  const authScheme: StoredFreeSearchAuthScheme =
+    patch.authScheme === 'bearer' || patch.authScheme === 'custom' || patch.authScheme === 'x-api-key'
+      ? patch.authScheme
+      : existing?.authScheme ?? 'x-api-key';
+
+  const customHeaderName =
+    authScheme === 'custom'
+      ? (typeof patch.customHeaderName === 'string' ? patch.customHeaderName.trim() : existing?.customHeaderName ?? null) || null
+      : null;
+
+  const updated: PersistedFreeSearchScopeEntry = {
+    baseUrl: baseUrlField,
+    maskedUrl,
+    apiKey: apiKeyField,
+    maskedKey,
+    authScheme,
+    customHeaderName,
+    updatedAt: now,
+    // Reset verification status whenever credentials/config change
+    lastVerifiedAt: null,
+    lastVerificationOk: null,
+    lastConnectionState: null,
+    lastVerificationMessage: null,
+    lastLatencyMs: null,
+    lastEngineCount: null,
+  };
+  file.scopes[scopeKey] = updated;
+  saveFreeSearchFile(file);
+  return updated;
+}
+
+export function loadPersistedFreeSearchConfig(scopeKey: string): DecryptedFreeSearchConfig | null {
+  const file = loadFreeSearchFile();
+  const entry = file.scopes[scopeKey];
+  if (!entry) return null;
+  return {
+    baseUrl: decryptField(entry.baseUrl, file.salt),
+    apiKey: decryptField(entry.apiKey, file.salt),
+    authScheme: entry.authScheme === 'bearer' || entry.authScheme === 'custom' ? entry.authScheme : 'x-api-key',
+    customHeaderName: entry.customHeaderName ?? null,
+    maskedUrl: entry.maskedUrl ?? null,
+    maskedKey: entry.maskedKey ?? null,
+    updatedAt: entry.updatedAt,
+    lastVerifiedAt: entry.lastVerifiedAt ?? null,
+    lastVerificationOk: entry.lastVerificationOk ?? null,
+    lastConnectionState: entry.lastConnectionState ?? null,
+    lastVerificationMessage: entry.lastVerificationMessage ?? null,
+    lastLatencyMs: typeof entry.lastLatencyMs === 'number' ? entry.lastLatencyMs : null,
+    lastEngineCount: typeof entry.lastEngineCount === 'number' ? entry.lastEngineCount : null,
+  };
+}
+
+export function recordFreeSearchVerification(
+  scopeKey: string,
+  result: {
+    ok: boolean;
+    connectionState: FreeSearchConnectionState;
+    message: string;
+    latencyMs: number | null;
+    engineCount: number | null;
+  },
+): void {
+  const file = loadFreeSearchFile();
+  const entry = file.scopes[scopeKey];
+  if (!entry) return;
+  entry.lastVerifiedAt = new Date().toISOString();
+  entry.lastVerificationOk = result.ok;
+  entry.lastConnectionState = result.connectionState;
+  entry.lastVerificationMessage = result.message.slice(0, 260);
+  entry.lastLatencyMs = typeof result.latencyMs === 'number' ? result.latencyMs : null;
+  entry.lastEngineCount = typeof result.engineCount === 'number' ? result.engineCount : null;
+  saveFreeSearchFile(file);
+}
+
+export function deletePersistedFreeSearchConfig(scopeKey: string): boolean {
+  const file = loadFreeSearchFile();
+  if (!file.scopes[scopeKey]) return false;
+  delete file.scopes[scopeKey];
+  saveFreeSearchFile(file);
+  return true;
+}
+
+export function deletePersistedFreeSearchApiKeyOnly(scopeKey: string): boolean {
+  const file = loadFreeSearchFile();
+  const entry = file.scopes[scopeKey];
+  if (!entry) return false;
+  entry.apiKey = null;
+  entry.maskedKey = null;
+  entry.lastVerifiedAt = null;
+  entry.lastVerificationOk = null;
+  entry.lastConnectionState = null;
+  entry.lastVerificationMessage = null;
+  entry.updatedAt = new Date().toISOString();
+  saveFreeSearchFile(file);
+  return true;
+}
+
 
