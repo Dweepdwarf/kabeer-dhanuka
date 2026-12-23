@@ -38,15 +38,43 @@ const NEWS_SOURCES: NewsSourceSpec[] = [
   { name: 'BBC World', url: 'https://feeds.bbci.co.uk/news/world/rss.xml', category: 'world' },
   { name: 'Al Jazeera', url: 'https://www.aljazeera.com/xml/rss/all.xml', category: 'breaking' },
   { name: 'NPR World', url: 'https://feeds.npr.org/1004/rss.xml', category: 'world' },
-  // India
-  { name: 'The Hindu National', url: 'https://www.thehindu.com/news/national/feeder/default.rss', category: 'india' },
-  { name: 'Times of India', url: 'https://timesofindia.indiatimes.com/rssfeedstopstories.cms', category: 'india' },
+  // India — National (prioritizing credible Indian & international India desks)
+  { name: 'The Hindu', url: 'https://www.thehindu.com/news/national/feeder/default.rss', category: 'india' },
+  { name: 'The Indian Express', url: 'https://indianexpress.com/section/india/feed/', category: 'india' },
+  { name: 'Hindustan Times', url: 'https://www.hindustantimes.com/feeds/rss/india-news/rssfeed.xml', category: 'india' },
+  { name: 'NDTV India', url: 'https://feeds.feedburner.com/ndtvnews-india-news', category: 'india' },
+  { name: 'BBC News India', url: 'https://feeds.bbci.co.uk/news/world/asia/india/rss.xml', category: 'india' },
   {
-    name: 'Google News — India',
-    url: 'https://news.google.com/rss/headlines/section/topic/NATION.en_in?hl=en-IN&gl=IN&ceid=IN:en',
+    name: 'Reuters India',
+    url: 'https://news.google.com/rss/search?q=site:reuters.com+India&hl=en-IN&gl=IN&ceid=IN:en',
+    category: 'india',
+  },
+  {
+    name: 'The Economic Times',
+    url: 'https://economictimes.indiatimes.com/news/india/rssfeeds/81582957.cms',
+    category: 'india',
+  },
+  {
+    name: 'Mint',
+    url: 'https://www.livemint.com/rss/news',
     category: 'india',
   },
   // Assam & Northeast India
+  {
+    name: 'The Assam Tribune',
+    url: 'https://news.google.com/rss/search?q=site:assamtribune.com+Assam&hl=en-IN&gl=IN&ceid=IN:en',
+    category: 'assam',
+  },
+  {
+    name: 'EastMojo Northeast',
+    url: 'https://news.google.com/rss/search?q=site:eastmojo.com+Assam+OR+Northeast&hl=en-IN&gl=IN&ceid=IN:en',
+    category: 'assam',
+  },
+  {
+    name: 'The Sentinel Assam',
+    url: 'https://news.google.com/rss/search?q=site:sentinelassam.com+Assam&hl=en-IN&gl=IN&ceid=IN:en',
+    category: 'assam',
+  },
   {
     name: 'Google News — Assam & Northeast',
     url: 'https://news.google.com/rss/search?q=Assam+OR+%22Northeast+India%22+OR+Guwahati&hl=en-IN&gl=IN&ceid=IN:en',
@@ -113,7 +141,42 @@ const NEWS_SOURCES: NewsSourceSpec[] = [
   // Cybersecurity
   { name: 'The Hacker News', url: 'https://feeds.feedburner.com/TheHackersNews', category: 'cybersecurity' },
   { name: 'Krebs on Security', url: 'https://krebsonsecurity.com/feed/', category: 'cybersecurity' },
+  // Sports
+  {
+    name: 'Google News — Sports India',
+    url: 'https://news.google.com/rss/headlines/section/topic/SPORTS.en_in?hl=en-IN&gl=IN&ceid=IN:en',
+    category: 'sports',
+  },
+  { name: 'ESPN / The Hindu Sport', url: 'https://www.thehindu.com/sport/feeder/default.rss', category: 'sports' },
+  // Entertainment
+  {
+    name: 'Google News — Entertainment India',
+    url: 'https://news.google.com/rss/headlines/section/topic/ENTERTAINMENT.en_in?hl=en-IN&gl=IN&ceid=IN:en',
+    category: 'entertainment',
+  },
+  { name: 'The Hindu Entertainment', url: 'https://www.thehindu.com/entertainment/feeder/default.rss', category: 'entertainment' },
 ];
+
+export const NEWS_CATEGORY_LABELS: Record<NewsCategory, string> = {
+  breaking: 'Top Stories',
+  world: 'International',
+  india: 'National (India)',
+  assam: 'Assam & Northeast',
+  politics: 'Politics & Government',
+  ai_tech: 'Science & Technology',
+  science: 'Science & Research',
+  education: 'Education',
+  psychology: 'Psychology & Health',
+  economics: 'Business & Economy',
+  environment: 'Environment & Climate',
+  health: 'Health & Medicine',
+  business: 'Business & Economy',
+  space: 'Space & Science',
+  cybersecurity: 'Cybersecurity',
+  sports: 'Sports',
+  entertainment: 'Entertainment',
+  custom: 'Topic Brief',
+};
 
 const newsCache = new TtlCache<NewsIntelResponse>(8 * 60 * 1000, 80);
 
@@ -329,6 +392,8 @@ const VALID_CATEGORIES = new Set<NewsCategory>([
   'business',
   'space',
   'cybersecurity',
+  'sports',
+  'entertainment',
   'custom',
 ]);
 

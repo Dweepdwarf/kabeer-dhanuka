@@ -131,6 +131,84 @@ export const MessageMarkdown: React.FC<MessageMarkdownProps> = ({ content, compa
         continue;
       }
 
+      // Horizontal rule
+      if (/^([-*_]){3,}$/.test(trimmed)) {
+        blocks.push(<hr key={`${baseKey}-hr-${i}`} className="my-2 border-white/[0.08]" />);
+        i += 1;
+        continue;
+      }
+
+      // Blockquote
+      if (/^>\s?/.test(trimmed)) {
+        const quoteLines: string[] = [];
+        while (i < lines.length && /^>\s?/.test(lines[i].trim())) {
+          quoteLines.push(lines[i].trim().replace(/^>\s?/, ''));
+          i += 1;
+        }
+        blocks.push(
+          <blockquote
+            key={`${baseKey}-bq-${i}`}
+            className="my-1.5 border-l-2 border-violet-400/45 bg-white/[0.02] px-3 py-1.5 text-[#CFCBD9]"
+          >
+            {renderInline(quoteLines.join(' '), `${baseKey}-bqi-${i}`)}
+          </blockquote>,
+        );
+        continue;
+      }
+
+      // Markdown pipe table (header row + separator row + body rows)
+      if (
+        trimmed.includes('|') &&
+        i + 1 < lines.length &&
+        /^\s*\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)+\|?\s*$/.test(lines[i + 1])
+      ) {
+        const parseRow = (rowLine: string): string[] =>
+          rowLine
+            .trim()
+            .replace(/^\|/, '')
+            .replace(/\|$/, '')
+            .split('|')
+            .map((cell) => cell.trim());
+
+        const headers = parseRow(trimmed);
+        i += 2; // skip header + separator
+        const bodyRows: string[][] = [];
+        while (i < lines.length && lines[i].trim().includes('|') && lines[i].trim().length > 1) {
+          bodyRows.push(parseRow(lines[i]));
+          i += 1;
+        }
+        blocks.push(
+          <div
+            key={`${baseKey}-tbl-${i}`}
+            className="my-2 overflow-x-auto rounded-lg border border-white/[0.08] bg-white/[0.02]"
+          >
+            <table className="w-full min-w-[360px] border-collapse text-left text-[12px]">
+              <thead className="border-b border-white/[0.08] bg-white/[0.03]">
+                <tr>
+                  {headers.map((h, hi) => (
+                    <th key={hi} className="px-3 py-2 font-semibold text-[#F4F4F7]">
+                      {renderInline(h, `${baseKey}-th-${i}-${hi}`)}
+                    </th>
+                  ))}
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-white/[0.05]">
+                {bodyRows.map((row, ri) => (
+                  <tr key={ri} className="hover:bg-white/[0.02]">
+                    {headers.map((_, ci) => (
+                      <td key={ci} className="px-3 py-2 align-top text-[#D8D8E0]">
+                        {renderInline(row[ci] ?? '', `${baseKey}-td-${i}-${ri}-${ci}`)}
+                      </td>
+                    ))}
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>,
+        );
+        continue;
+      }
+
       // Headings
       const headingMatch = trimmed.match(/^(#{1,3})\s+(.*)$/);
       if (headingMatch) {
@@ -193,7 +271,12 @@ export const MessageMarkdown: React.FC<MessageMarkdownProps> = ({ content, compa
       while (
         i < lines.length &&
         lines[i].trim() &&
-        !/^(#{1,3}\s+|[-*•]\s+|\d+\.\s+)/.test(lines[i].trim())
+        !/^(#{1,3}\s+|[-*•]\s+|\d+\.\s+|>\s?|([-*_]){3,}$)/.test(lines[i].trim()) &&
+        !(
+          lines[i].trim().includes('|') &&
+          i + 1 < lines.length &&
+          /^\s*\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)+\|?\s*$/.test(lines[i + 1])
+        )
       ) {
         paraLines.push(lines[i]);
         i += 1;

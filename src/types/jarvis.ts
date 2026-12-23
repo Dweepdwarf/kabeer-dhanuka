@@ -416,6 +416,161 @@ export interface ChatSourceItem {
   publishedAt?: string | null;
   sourceEngine?: string;
   recency?: 'recent' | 'older' | 'undated';
+  credibility?: string;
+}
+
+export type UnifiedIntentCategory =
+  | 'general_conversation'
+  | 'live_web_search'
+  | 'breaking_news'
+  | 'regional_news'
+  | 'shopping'
+  | 'academic_research'
+  | 'scientific_research'
+  | 'education'
+  | 'fact_check'
+  | 'technology'
+  | 'comparison'
+  | 'travel_local'
+  | 'finance'
+  | 'entertainment'
+  | 'visual_search'
+  | 'document_research';
+
+export interface ChatDiscoveryLink {
+  id: string;
+  name: string;
+  url: string;
+  note?: string;
+}
+
+export interface ChatNewsCard {
+  id: string;
+  title: string;
+  url: string;
+  publisher: string;
+  publishedAt: string | null;
+  recency: 'recent' | 'older' | 'undated';
+  summary: string;
+  category: string;
+  categoryLabel: string;
+  classification?: string;
+  clusterSize?: number;
+  imageUrl?: string | null;
+}
+
+export interface ChatProductCard {
+  id: string;
+  title: string;
+  url: string;
+  retailer: string;
+  brand?: string | null;
+  imageUrl?: string | null;
+  snippet: string;
+  priceInr: number | null;
+  priceDisplay: string;
+  priceVerified: boolean;
+  rating?: number | null;
+  reviewCount?: number | null;
+  color?: string | null;
+  material?: string | null;
+  style?: string | null;
+  size?: string | null;
+  withinBudget: boolean | null;
+  sourceEngine: string;
+}
+
+export interface ChatPaperCard {
+  id: string;
+  title: string;
+  authors: string[];
+  year: number | null;
+  publishedAt: string | null;
+  venue: string;
+  source: string;
+  abstract: string | null;
+  doi: string | null;
+  citationCount: number | null;
+  openAccess: boolean;
+  url: string;
+  pdfUrl: string | null;
+  publicationType: 'peer_reviewed' | 'preprint' | 'review' | 'meta_analysis' | 'other';
+  peerReviewed: boolean;
+}
+
+export interface ChatComparisonData {
+  title: string;
+  columns: string[];
+  rows: Array<{ aspect: string; values: string[] }>;
+  prosCons?: Array<{ name: string; pros: string[]; cons: string[] }>;
+  recommendation?: string;
+}
+
+export interface ChatDeepResearchMeta {
+  question: string;
+  subtopics: string[];
+  stages: Array<{ step: string; detail: string; count?: number }>;
+  confidence: 'high' | 'moderate' | 'low' | 'insufficient';
+  sourceCount: number;
+  uniqueDomains: number;
+  peerReviewedCount: number;
+  preprintCount: number;
+  disagreements: string[];
+  limitations: string[];
+}
+
+export interface ChatPaperDetailCard {
+  title: string;
+  authors: string[];
+  year: number | null;
+  venue: string;
+  doi: string | null;
+  url: string;
+  pdfUrl: string | null;
+  publicationType: string;
+  peerReviewed: boolean;
+  accessLevel: string;
+  accessNote: string;
+  researchQuestion: string;
+  methodology: string;
+  keyFindings: string[];
+  limitations: string[];
+  plainLanguageExplanation: string;
+}
+
+export interface ChatRichResult {
+  intent: UnifiedIntentCategory;
+  modeLabel?: string;
+  deepResearch?: ChatDeepResearchMeta;
+  news?: {
+    label: string;
+    items: ChatNewsCard[];
+    categories: Array<{ id: string; label: string; count: number }>;
+    sourcesChecked: string[];
+  };
+  shopping?: {
+    query: string;
+    budgetInr: number | null;
+    merchantsQueried: string[];
+    blockedMerchants: string[];
+    products: ChatProductCard[];
+    retailerLinks: ChatDiscoveryLink[];
+    honestyNote: string;
+  };
+  academic?: {
+    query: string;
+    yearFrom?: number | null;
+    yearTo?: number | null;
+    discipline?: string | null;
+    papers: ChatPaperCard[];
+    discoveryLinks: ChatDiscoveryLink[];
+    sourcesQueried: string[];
+    peerReviewedCount: number;
+    preprintCount: number;
+    reviewCount: number;
+  };
+  comparison?: ChatComparisonData;
+  paperDetail?: ChatPaperDetailCard;
 }
 
 export interface ChatMessage {
@@ -442,6 +597,7 @@ export interface ChatMessage {
   transparency?: TransparencyBlock;
   sources?: ChatSourceItem[];
   searchNotice?: string | null;
+  richResult?: ChatRichResult | null;
 }
 
 export interface ConversationThread {

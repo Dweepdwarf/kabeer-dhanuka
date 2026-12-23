@@ -1232,6 +1232,7 @@ export async function searchFreeSearch(options: {
   maxResults?: number;
   timeRange?: 'day' | 'week' | 'month' | 'year' | '';
   mode?: string;
+  engines?: string;
   instantAnswer?: boolean;
   forceRefresh?: boolean;
   scopeKey?: string;
@@ -1243,6 +1244,7 @@ export async function searchFreeSearch(options: {
   const maxResults = Math.max(1, Math.min(options.maxResults ?? 10, 20));
   const timeRange = options.timeRange || '';
   const mode = options.mode || '';
+  const engines = (options.engines || '').trim();
 
   if (!query) {
     return {
@@ -1258,7 +1260,7 @@ export async function searchFreeSearch(options: {
     };
   }
 
-  const cacheKey = `${scope}|${region}|${category}|${maxResults}|${timeRange}|${mode}|${query.toLowerCase()}`;
+  const cacheKey = `${scope}|${region}|${category}|${maxResults}|${timeRange}|${mode}|${engines}|${query.toLowerCase()}`;
   if (!options.forceRefresh) {
     const hit = searchCache.get(cacheKey);
     if (hit) {
@@ -1273,6 +1275,7 @@ export async function searchFreeSearch(options: {
   params.set('max_results', String(maxResults));
   if (timeRange) params.set('time_range', timeRange);
   if (mode) params.set('mode', mode);
+  if (engines) params.set('engines', engines);
   if (options.instantAnswer !== undefined) params.set('instant_answer', String(Boolean(options.instantAnswer)));
 
   const res = await fetchFreeSearch(

@@ -22,6 +22,7 @@ import { getEmotionProfile } from '../controllers/EmotionController';
 import type { ConversationThread, PendingSensitiveMemory } from '../types/jarvis';
 import { MessageMarkdown } from './chat/MessageMarkdown';
 import { ChatSourcesList } from './chat/ChatSourcesList';
+import { RichResultCards } from './chat/RichResultCards';
 import { ChatDropZone, ChatUploadButton, ChatUploadChips } from './education/ChatUploadBar';
 
 interface ChatInterfaceProps {
@@ -37,6 +38,7 @@ interface ChatInterfaceProps {
   onRenameThread?: (id: string, title: string) => void;
   onDeleteThread: (id: string) => void;
   onSendMessage: (text: string) => void;
+  onFollowUpPrompt?: (prompt: string) => void;
   onStopGeneration?: () => void;
   onRegenerateLast?: () => void;
   onOpenSettings?: () => void;
@@ -57,6 +59,7 @@ export const ChatInterface: React.FC<ChatInterfaceProps> = ({
   onRenameThread,
   onDeleteThread,
   onSendMessage,
+  onFollowUpPrompt,
   onStopGeneration,
   onRegenerateLast,
   onOpenSettings,
@@ -406,31 +409,47 @@ export const ChatInterface: React.FC<ChatInterfaceProps> = ({
                       <span>{msg.content}</span>
                     </div>
                   ) : (
-                    <div className="max-w-[86%] space-y-1.5">
-                      <MessageMarkdown content={msg.content} />
-                      {(msg.sources?.length || msg.searchNotice) && (
-                        <ChatSourcesList
-                          sources={msg.sources}
-                          searchNotice={msg.searchNotice}
-                        />
-                      )}
-                      <button
-                        type="button"
-                        onClick={() => {
-                          void navigator.clipboard?.writeText(msg.content);
-                          setCopiedId(msg.id);
-                          window.setTimeout(() => setCopiedId((c) => (c === msg.id ? null : c)), 1500);
-                        }}
-                        className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] text-[#6A6A76] transition hover:bg-white/[0.05] hover:text-[#E4E4EA]"
-                      >
-                        {copiedId === msg.id ? (
-                          <Check className="h-3 w-3 text-emerald-400" />
-                        ) : (
-                          <Copy className="h-3 w-3" />
-                        )}
-                        <span>{copiedId === msg.id ? 'Copied' : 'Copy'}</span>
-                      </button>
-                    </div>
+                    (() => {
+                      const hasFullRichCards = Boolean(
+                        msg.richResult?.news ||
+                        msg.richResult?.shopping ||
+                        msg.richResult?.academic ||
+                        msg.richResult?.paperDetail,
+                      );
+                      return (
+                        <div className="max-w-[92%] space-y-2">
+                          <MessageMarkdown content={msg.content} />
+                          {msg.richResult && (
+                            <RichResultCards
+                              richResult={msg.richResult}
+                              onFollowUpPrompt={onFollowUpPrompt ?? onSendMessage}
+                            />
+                          )}
+                          {((!hasFullRichCards && msg.sources?.length) || msg.searchNotice) && (
+                            <ChatSourcesList
+                              sources={hasFullRichCards ? undefined : msg.sources}
+                              searchNotice={msg.searchNotice}
+                            />
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => {
+                              void navigator.clipboard?.writeText(msg.content);
+                              setCopiedId(msg.id);
+                              window.setTimeout(() => setCopiedId((c) => (c === msg.id ? null : c)), 1500);
+                            }}
+                            className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] text-[#6A6A76] transition hover:bg-white/[0.05] hover:text-[#E4E4EA]"
+                          >
+                            {copiedId === msg.id ? (
+                              <Check className="h-3 w-3 text-emerald-400" />
+                            ) : (
+                              <Copy className="h-3 w-3" />
+                            )}
+                            <span>{copiedId === msg.id ? 'Copied' : 'Copy'}</span>
+                          </button>
+                        </div>
+                      );
+                    })()
                   )}
                   {!isUser &&
                     !msg.isError &&

@@ -24,6 +24,7 @@ import { getEmotionProfile } from '../../controllers/EmotionController';
 import type { ChatMessage, ConversationThread, PendingSensitiveMemory } from '../../types/jarvis';
 import { MessageMarkdown } from './MessageMarkdown';
 import { ChatSourcesList } from './ChatSourcesList';
+import { RichResultCards } from './RichResultCards';
 import { sanitizeForSpeech } from '../../services/responseSanitizer';
 import { ChatDropZone, ChatUploadButton, ChatUploadChips } from '../education/ChatUploadBar';
 
@@ -662,16 +663,33 @@ export const ConversationDrawer: React.FC<ConversationDrawerProps> = ({
                         <span>{msg.content}</span>
                       </div>
                     ) : (
-                      <div className="w-full max-w-[96%] text-[#DFDFE6]">
-                        <MessageMarkdown content={msg.content} compact />
-                        {(msg.sources?.length || msg.searchNotice) && (
-                          <ChatSourcesList
-                            sources={msg.sources}
-                            searchNotice={msg.searchNotice}
-                            compact
-                          />
-                        )}
-                      </div>
+                      (() => {
+                        const hasFullRichCards = Boolean(
+                          msg.richResult?.news ||
+                          msg.richResult?.shopping ||
+                          msg.richResult?.academic ||
+                          msg.richResult?.paperDetail,
+                        );
+                        return (
+                          <div className="w-full max-w-[96%] space-y-2 text-[#DFDFE6]">
+                            <MessageMarkdown content={msg.content} compact />
+                            {msg.richResult && (
+                              <RichResultCards
+                                richResult={msg.richResult}
+                                compact
+                                onFollowUpPrompt={onSendMessage}
+                              />
+                            )}
+                            {((!hasFullRichCards && msg.sources?.length) || msg.searchNotice) && (
+                              <ChatSourcesList
+                                sources={hasFullRichCards ? undefined : msg.sources}
+                                searchNotice={msg.searchNotice}
+                                compact
+                              />
+                            )}
+                          </div>
+                        );
+                      })()
                     )}
 
                     {/* Message action bar (subtle on hover / always visible on last assistant reply) */}

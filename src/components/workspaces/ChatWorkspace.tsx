@@ -20,6 +20,7 @@ interface ChatWorkspaceProps {
   onRenameThread?: (id: string, title: string) => void;
   onDeleteThread: (id: string) => void;
   onSendMessage: (text: string) => void;
+  onFollowUpPrompt?: (prompt: string) => void;
   onStopGeneration?: () => void;
   onRegenerateLast?: () => void;
   onOpenSettings?: () => void;
@@ -45,6 +46,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
   onRenameThread,
   onDeleteThread,
   onSendMessage,
+  onFollowUpPrompt,
   onStopGeneration,
   onRegenerateLast,
   onOpenSettings,
@@ -108,6 +110,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
             onRenameThread={onRenameThread}
             onDeleteThread={onDeleteThread}
             onSendMessage={onSendMessage}
+            onFollowUpPrompt={onFollowUpPrompt}
             onStopGeneration={onStopGeneration}
             onRegenerateLast={onRegenerateLast}
             onOpenSettings={onOpenSettings}

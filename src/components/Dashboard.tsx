@@ -55,6 +55,7 @@ import { EmotionalWaves } from './sphere/EmotionalWaves';
 import { ConversationDrawer } from './chat/ConversationDrawer';
 import { MessageMarkdown } from './chat/MessageMarkdown';
 import { ChatSourcesList } from './chat/ChatSourcesList';
+import { RichResultCards } from './chat/RichResultCards';
 import { VoiceInterface } from './VoiceInterface';
 
 interface SystemMetricsPayload {
@@ -1518,13 +1519,30 @@ export const Dashboard: React.FC<DashboardProps> = (p) => {
                           )}
                         </div>
                         <MessageMarkdown content={msg.content} />
-                        {(msg.sources?.length || msg.searchNotice) && (
-                          <ChatSourcesList
-                            sources={msg.sources}
-                            searchNotice={msg.searchNotice}
-                            compact
-                          />
+                        {msg.richResult && (
+                          <div className="mt-2">
+                            <RichResultCards
+                              richResult={msg.richResult}
+                              compact
+                              onFollowUpPrompt={p.onSendMessage}
+                            />
+                          </div>
                         )}
+                        {(() => {
+                          const hasFullRichCards = Boolean(
+                            msg.richResult?.news ||
+                            msg.richResult?.shopping ||
+                            msg.richResult?.academic ||
+                            msg.richResult?.paperDetail,
+                          );
+                          return ((!hasFullRichCards && msg.sources?.length) || msg.searchNotice) ? (
+                            <ChatSourcesList
+                              sources={hasFullRichCards ? undefined : msg.sources}
+                              searchNotice={msg.searchNotice}
+                              compact
+                            />
+                          ) : null;
+                        })()}
                       </div>
                     </div>
                   ),

@@ -35,6 +35,64 @@ import {
 import { recordCacheHit, recordProviderOutcome } from './providerHealthService.ts';
 
 const academicCache = new TtlCache<AcademicSearchResponse>(10 * 60 * 1000, 100);
+let openAlexCooldownUntil = 0;
+
+export function parseAcademicFiltersFromPrompt(raw: string): {
+  yearFrom?: number;
+  yearTo?: number;
+  discipline?: string;
+  openAccessOnly?: boolean;
+  studyType?: PublicationType;
+} {
+  const text = raw || '';
+  const low = text.toLowerCase();
+  const out: {
+    yearFrom?: number;
+    yearTo?: number;
+    discipline?: string;
+    openAccessOnly?: boolean;
+    studyType?: PublicationType;
+  } = {};
+
+  const rangeMatch = /\b(19\d{2}|20\d{2})\s*(?:[-–—]|to|through|and)\s*(19\d{2}|20\d{2})\b/i.exec(text);
+  if (rangeMatch) {
+    const a = Number(rangeMatch[1]);
+    const b = Number(rangeMatch[2]);
+    if (a <= b) {
+      out.yearFrom = a;
+      out.yearTo = b;
+    }
+  } else {
+    const sinceMatch = /\b(?:since|from|after)\s+(19\d{2}|20\d{2})\b/i.exec(text);
+    const inYearMatch = /\bin\s+(20\d{2})\b/i.exec(text);
+    if (sinceMatch) out.yearFrom = Number(sinceMatch[1]);
+    else if (inYearMatch) {
+      out.yearFrom = Number(inYearMatch[1]);
+      out.yearTo = Number(inYearMatch[1]);
+    } else if (/\b(latest|recent|new)\b/i.test(text) && !/\bclassic|foundational\b/i.test(text)) {
+      const yr = new Date().getUTCFullYear();
+      out.yearFrom = yr - 2;
+      out.yearTo = yr;
+    }
+  }
+
+  const disciplines = [
+    'psychology', 'cognitive science', 'neuroscience', 'sociology', 'economics',
+    'political science', 'biology', 'medicine', 'psychiatry', 'education',
+    'computer science', 'machine learning', 'artificial intelligence', 'physics',
+  ];
+  for (const d of disciplines) {
+    if (low.includes(d)) {
+      out.discipline = d;
+      break;
+    }
+  }
+  if (/\b(open[- ]access|free version|free pdf)\b/i.test(low)) out.openAccessOnly = true;
+  if (/\bmeta[- ]analysis\b/i.test(low)) out.studyType = 'meta_analysis';
+  else if (/\bsystematic review\b/i.test(low)) out.studyType = 'review';
+  else if (/\bpeer[- ]reviewed\b/i.test(low)) out.studyType = 'peer_reviewed';
+  return out;
+}
 
 function reconstructOpenAlexAbstract(inverted?: Record<string, number[]> | null): string | null {
   if (!inverted || typeof inverted !== 'object') return null;
@@ -133,6 +191,9 @@ export function getExternalDiscoveryLinks(query: string, doi?: string | null): E
 }
 
 async function queryOpenAlex(q: AcademicSearchQuery, limit: number): Promise<AcademicPaper[]> {
+  if (Date.now() < openAlexCooldownUntil) {
+    throw new Error('OpenAlex rate-limited (cooldown active)');
+  }
   const filters: string[] = [];
   if (q.yearFrom) filters.push(`publication_year:>=${q.yearFrom}`);
   if (q.yearTo) filters.push(`publication_year:<=${q.yearTo}`);
@@ -160,9 +221,15 @@ async function queryOpenAlex(q: AcademicSearchQuery, limit: number): Promise<Aca
   if (useSearch) params.set('search', textQuery);
   if (filters.length) params.set('filter', filters.join(','));
 
-  const res = await fetchWithRetry(`https://api.openalex.org/works?${params.toString()}`, {
-    headers: { 'User-Agent': 'JARVIS-Global-Search/1.0 (mailto:vision-research@example.com)' },
-  });
+  const res = await fetchWithRetry(
+    `https://api.openalex.org/works?${params.toString()}`,
+    { headers: { 'User-Agent': 'JARVIS-Global-Search/1.0 (mailto:vision-research@example.com)' } },
+    { timeoutMs: 6500, retries: 0 },
+  );
+  if (res.status === 429) {
+    openAlexCooldownUntil = Date.now() + 5 * 60 * 1000;
+    throw new Error('OpenAlex HTTP 429');
+  }
   if (!res.ok) throw new Error(`OpenAlex HTTP ${res.status}`);
   const data = (await res.json()) as {
     results?: Array<{
@@ -738,12 +805,24 @@ export async function searchAcademicPapers(
     };
   }
 
+  const disciplineLow = `${q.discipline || ''} ${query}`.toLowerCase();
+  const isLifeOrSocialScience =
+    /\b(psycholog|cognitive|neurosci|mental health|adolescent|social media|sociolog|econom|politic|biolog|medic|clinical|health|therapy|sleep|depression|anxiety|behavior|behaviour|education)\b/.test(
+      disciplineLow,
+    );
+  const isCsOrMath =
+    /\b(computer science|llm|transformer|machine learning|neural network|deep learning|algorithm|physics|quantum|math)\b/.test(
+      disciplineLow,
+    );
+
   const sources: AcademicSourceId[] =
     q.sources && q.sources.length > 0
       ? q.sources
       : q.doi
         ? ['crossref', 'openalex', 'europe_pmc']
-        : ['openalex', 'arxiv', 'crossref', 'pubmed', 'europe_pmc'];
+        : isLifeOrSocialScience && !isCsOrMath
+          ? ['pubmed', 'europe_pmc', 'crossref', 'openalex', 'doaj', 'semantic_scholar']
+          : ['openalex', 'crossref', 'arxiv', 'pubmed', 'europe_pmc', 'semantic_scholar'];
 
   const limit = Math.max(4, Math.min(q.limit ?? 18, 30));
   const cacheKey = JSON.stringify({ query: query.toLowerCase(), sources, yearFrom: q.yearFrom, yearTo: q.yearTo, oa: q.openAccessOnly, sort: q.sort, st: q.studyType });
@@ -799,23 +878,57 @@ export async function searchAcademicPapers(
     papers = papers.filter((p) => p.publicationType === q.studyType);
   }
 
+  // Favor peer-reviewed / meta-analysis / systematic review records before preprints, then recency or citations
+  const typeWeight = (p: AcademicPaper) => {
+    if (p.publicationType === 'meta_analysis') return 5;
+    if (p.publicationType === 'review') return 4;
+    if (p.peerReviewed) return 3;
+    if (p.publicationType === 'other') return 1;
+    return 0;
+  };
+
   if (q.sort === 'citations') {
     papers.sort((a, b) => (b.citationCount ?? -1) - (a.citationCount ?? -1));
   } else if (q.sort === 'newest') {
-    papers.sort((a, b) => (b.year ?? 0) - (a.year ?? 0));
+    papers.sort((a, b) => {
+      const yDiff = (b.year ?? 0) - (a.year ?? 0);
+      if (yDiff !== 0) return yDiff;
+      return typeWeight(b) - typeWeight(a);
+    });
+  } else {
+    papers.sort((a, b) => {
+      const tDiff = typeWeight(b) - typeWeight(a);
+      if (tDiff !== 0) return tDiff;
+      const absDiff = (b.abstract ? 1 : 0) - (a.abstract ? 1 : 0);
+      if (absDiff !== 0) return absDiff;
+      return (b.year ?? 0) - (a.year ?? 0);
+    });
+  }
+
+  const finalPapers = papers.slice(0, limit);
+
+  // Enrich top PubMed papers lacking abstracts so cards & syntheses have genuine findings
+  const pmMissing = finalPapers.filter((p) => p.id.startsWith('pm-') && !p.abstract).slice(0, 4);
+  if (pmMissing.length > 0) {
+    await Promise.all(
+      pmMissing.map(async (paper) => {
+        const abs = await fetchPubMedAbstract(paper.id.slice(3));
+        if (abs) paper.abstract = abs;
+      }),
+    );
   }
 
   const payload: AcademicSearchResponse = {
-    ok: papers.length > 0 || errors.length === 0,
+    ok: finalPapers.length > 0 || errors.length === 0,
     query,
-    papers: papers.slice(0, limit),
+    papers: finalPapers,
     sourcesQueried: sources,
     discoveryLinks: getExternalDiscoveryLinks(q.query || query, q.doi),
     errors,
     cached: false,
     accessedAt,
   };
-  if (papers.length > 0) academicCache.set(cacheKey, payload);
+  if (finalPapers.length > 0) academicCache.set(cacheKey, payload);
   return payload;
 }
 

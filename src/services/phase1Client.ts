@@ -1,4 +1,5 @@
 import { authFetch } from '../lib/firebase';
+import type { ChatRichResult } from '../types/jarvis';
 import type { EncryptedVaultBundle, VaultStatusSummary } from './encryptedVault';
 import { createStreamingReplyFilter, extractCleanAssistantReply } from './responseSanitizer';
 
@@ -134,6 +135,7 @@ export interface StreamMetaEvent {
     recency?: 'recent' | 'older' | 'undated';
   }>;
   searchNotice?: string | null;
+  richResult?: ChatRichResult | null;
 }
 
 export interface StreamSearchEvent {
@@ -154,6 +156,7 @@ export interface StreamSearchEvent {
     sourceEngine?: string;
     recency?: 'recent' | 'older' | 'undated';
   }>;
+  richResult?: ChatRichResult | null;
 }
 
 export interface StreamRetryEvent {
@@ -532,6 +535,7 @@ export async function rotateVaultV2(input: {
 export async function streamChatV2(
   input: {
     message: string;
+    conversationId?: string;
     history?: Array<{ role: 'user' | 'assistant'; content: string }>;
     isPrivate?: boolean;
     privateApproved?: boolean;
@@ -567,6 +571,7 @@ export async function streamChatV2(
     method: 'POST',
     body: JSON.stringify({
       message: input.message,
+      ...(input.conversationId ? { conversationId: input.conversationId } : {}),
       history: input.history,
       isPrivate: input.isPrivate,
       privateApproved: input.privateApproved,

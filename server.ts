@@ -197,16 +197,9 @@ import {
   validateCustomHeaderName,
   validateFreeSearchBaseUrl,
 } from './src/services/research/freeSearchProvider.ts';
-import {
-  buildLiveSearchSystemBlock,
-  buildSearchUnavailableSystemBlock,
-  detectChatSearchIntent,
-  newsItemsToChatSources,
-  papersToChatSources,
-  shouldRunLiveSearch,
-  toLiveChatSources,
-  type LiveChatSource,
-} from './src/services/research/liveSearchContext.ts';
+import { type LiveChatSource } from './src/services/research/liveSearchContext.ts';
+import { runIntelligenceTurn } from './src/services/research/intelligenceEngine.ts';
+import type { ChatRichResult } from './src/types/jarvis.ts';
 import {
   getHealthSummaryMeta,
   getProviderHealthList,
@@ -5227,342 +5220,25 @@ async function startServer() {
       return;
     }
 
-    // Unified live search grounding inside main chat (news, web, academic, shopping, URL reading)
+    // Unified Intelligence Engine 2.0 (16-category intent routing, follow-up context, news, shopping, academic & deep research)
     let liveSources: LiveChatSource[] = [];
     let liveSearchNotice: string | null = null;
+    let liveRichResult: ChatRichResult | null = null;
     let liveSearchSystemBlock = '';
-    if (
-      !offlineState.effectiveOffline &&
-      !isPrivate &&
-      privacyEval.level !== 'private' &&
-      shouldRunLiveSearch(message) &&
-      !hasMedia
-    ) {
+    if (!offlineState.effectiveOffline && !isPrivate && privacyEval.level !== 'private') {
       const chatScopeKey = getScopeFromReq(req);
-      const intent = detectChatSearchIntent(message);
-      const fsStatus = getFreeSearchPublicStatus(chatScopeKey);
-
-      if (intent.bareCommand) {
-        if (fsStatus.configured) {
-          liveSearchSystemBlock = `\n\nLIVE SEARCH STATUS: FreeSearch API is configured (${fsStatus.authScheme}). The user said "${message}" without specifying a topic. Briefly confirm live search is ready and ask what topic or news they would like to search for. Do not pretend a search ran.`;
-        } else {
-          liveSearchNotice =
-            fsStatus.lastErrorMessage ||
-            'FreeSearch API is not configured yet. Add your Service URL and API key in Settings → Secrets.';
-          liveSearchSystemBlock = buildSearchUnavailableSystemBlock(liveSearchNotice, message);
-          sendEvent('search', {
-            status: 'unavailable',
-            provider: 'freesearch',
-            count: 0,
-            sources: [],
-            errorCode: fsStatus.connectionState || 'not_configured',
-            notice: liveSearchNotice,
-          });
-        }
-      } else {
-        const searchStage =
-          intent.kind === 'news'
-            ? 'Searching live news...'
-            : intent.kind === 'academic'
-              ? 'Searching academic sources...'
-              : intent.kind === 'read_page'
-                ? 'Reading sources...'
-                : 'Searching the web...';
-
-        sendEvent('search', {
-          status: intent.kind === 'read_page' ? 'reading' : 'searching',
-          stage: searchStage,
-          intentKind: intent.kind,
-          query: intent.query.slice(0, 140),
-        });
-
-        try {
-          if (intent.kind === 'read_page' && intent.url) {
-            const page = await readWebpageSafely(intent.url, chatScopeKey);
-            if (page.ok && page.content.length > 40) {
-              sendEvent('search', {
-                status: 'verifying',
-                stage: 'Verifying information...',
-                count: 1,
-              });
-              liveSources = [
-                {
-                  title: page.title || page.domain,
-                  url: page.url,
-                  domain: page.domain,
-                  snippet: page.excerpt || page.content.slice(0, 260),
-                  publishedAt: page.publishedAt,
-                  sourceEngine: 'Page Reader',
-                  recency: page.publishedAt ? 'recent' : 'undated',
-                },
-              ];
-              liveSearchSystemBlock = buildLiveSearchSystemBlock({
-                query: intent.url,
-                intentKind: 'read_page',
-                providerUsed: 'Safe Webpage Reader',
-                results: liveSources,
-                extractedExcerpt: { url: page.url, title: page.title, content: page.content },
-              });
-              sendEvent('search', {
-                status: 'done',
-                stage: 'Reading sources...',
-                provider: 'reader',
-                count: 1,
-                sources: liveSources,
-                notice: null,
-              });
-            } else {
-              liveSearchNotice = page.error || 'Could not read that URL.';
-              liveSearchSystemBlock = buildSearchUnavailableSystemBlock(liveSearchNotice, intent.url);
-              sendEvent('search', {
-                status: 'unavailable',
-                count: 0,
-                sources: [],
-                errorCode: 'service_unavailable',
-                notice: liveSearchNotice,
-              });
-            }
-          } else if (intent.kind === 'news') {
-            const fsConfigured = isFreeSearchConfigured(chatScopeKey);
-            let fsNewsError: string | null = null;
-            let fsNewsErrorCode: string | null = null;
-            let fsNewsItems: typeof liveSources = [];
-
-            if (fsConfigured) {
-              const fsNews = await searchFreeSearchNews({
-                query: intent.query.slice(0, 200),
-                category: intent.newsCategory || 'breaking',
-                region: intent.newsCategory === 'world' ? 'wt-wt' : 'in-en',
-                maxResults: 8,
-                timeRange: 'week',
-                scopeKey: chatScopeKey,
-              });
-              if (fsNews.ok && fsNews.items.length > 0) {
-                fsNewsItems = newsItemsToChatSources(fsNews.items);
-              } else {
-                fsNewsError = fsNews.error || 'FreeSearch /news returned no results.';
-                fsNewsErrorCode = fsNews.errorCode || 'no_results';
-              }
-            }
-
-            if (fsNewsItems.length > 0) {
-              sendEvent('search', {
-                status: 'verifying',
-                stage: 'Verifying information...',
-                count: fsNewsItems.length,
-              });
-              liveSources = fsNewsItems;
-              liveSearchSystemBlock = buildLiveSearchSystemBlock({
-                query: intent.query,
-                intentKind: 'news',
-                providerUsed: 'FreeSearch API (/news)',
-                results: liveSources,
-              });
-              sendEvent('search', {
-                status: 'done',
-                provider: 'freesearch',
-                count: liveSources.length,
-                sources: liveSources,
-                notice: null,
-              });
-            } else {
-              // Fallback to official live RSS news feeds while reporting real FreeSearch status honestly
-              const rssRes = await fetchNewsIntelligence({
-                category: intent.newsCategory || 'breaking',
-                customTopic: intent.newsCategory === 'custom' ? intent.query : undefined,
-              }).catch(() => null);
-
-              if (rssRes && rssRes.items.length > 0) {
-                sendEvent('search', {
-                  status: 'verifying',
-                  stage: 'Verifying information...',
-                  count: Math.min(rssRes.items.length, 8),
-                });
-                liveSources = newsItemsToChatSources(rssRes.items);
-                liveSearchNotice = fsConfigured
-                  ? `FreeSearch /news issue (${fsNewsErrorCode || 'unavailable'}: ${fsNewsError}); showing live news from public RSS feeds.`
-                  : 'FreeSearch API is not configured (Settings → Secrets); showing live news from public RSS feeds.';
-                liveSearchSystemBlock = buildLiveSearchSystemBlock({
-                  query: intent.query,
-                  intentKind: 'news',
-                  providerUsed: 'Public News RSS Feeds',
-                  results: liveSources,
-                  searchNotice: liveSearchNotice,
-                });
-                sendEvent('search', {
-                  status: 'done',
-                  provider: 'public_news',
-                  count: liveSources.length,
-                  sources: liveSources,
-                  notice: liveSearchNotice,
-                });
-              } else {
-                liveSearchNotice = fsConfigured
-                  ? fsNewsError || 'Live news retrieval failed from both FreeSearch and public feeds.'
-                  : 'FreeSearch API is not configured in Settings → Secrets, and public news feeds returned no articles.';
-                liveSearchSystemBlock = buildSearchUnavailableSystemBlock(liveSearchNotice, intent.query);
-                sendEvent('search', {
-                  status: 'unavailable',
-                  provider: 'freesearch',
-                  count: 0,
-                  sources: [],
-                  errorCode: fsNewsErrorCode || fsStatus.connectionState || 'service_unavailable',
-                  notice: liveSearchNotice,
-                });
-              }
-            }
-          } else if (intent.kind === 'academic') {
-            const acadRes = await searchAcademicPapers({
-              query: intent.query.slice(0, 200),
-              openAccessOnly: intent.openAccessOnly,
-              limit: 6,
-            }).catch(() => null);
-            if (acadRes && acadRes.papers.length > 0) {
-              sendEvent('search', {
-                status: 'verifying',
-                stage: 'Verifying information...',
-                count: acadRes.papers.length,
-              });
-              liveSources = papersToChatSources(acadRes.papers);
-              liveSearchSystemBlock = buildLiveSearchSystemBlock({
-                query: intent.query,
-                intentKind: 'academic',
-                providerUsed: 'OpenAlex / arXiv / Crossref / PubMed',
-                results: liveSources,
-              });
-              sendEvent('search', {
-                status: 'done',
-                provider: 'academic',
-                count: liveSources.length,
-                sources: liveSources,
-                notice: null,
-              });
-            } else {
-              const webFallback = await performWebSearch({
-                query: intent.query.slice(0, 200),
-                category: 'science',
-                region: 'in-en',
-                limit: 6,
-                scopeKey: chatScopeKey,
-              });
-              if (webFallback.ok && webFallback.results.length > 0) {
-                sendEvent('search', {
-                  status: 'verifying',
-                  stage: 'Verifying information...',
-                  count: webFallback.results.length,
-                });
-                liveSources = toLiveChatSources(webFallback.results);
-                liveSearchSystemBlock = buildLiveSearchSystemBlock({
-                  query: intent.query,
-                  intentKind: 'academic',
-                  providerUsed: webFallback.providerUsed === 'freesearch' ? 'FreeSearch API' : 'Open Public Search APIs',
-                  results: liveSources,
-                });
-                sendEvent('search', {
-                  status: 'done',
-                  provider: webFallback.providerUsed,
-                  count: liveSources.length,
-                  sources: liveSources,
-                  notice: null,
-                });
-              } else {
-                liveSearchNotice = webFallback.errors[0] || 'No academic papers or web sources were found for this query.';
-                liveSearchSystemBlock = buildSearchUnavailableSystemBlock(liveSearchNotice, intent.query);
-                sendEvent('search', {
-                  status: 'unavailable',
-                  count: 0,
-                  sources: [],
-                  errorCode: webFallback.errorCode || 'no_results',
-                  notice: liveSearchNotice,
-                });
-              }
-            }
-          } else {
-            // General web search, current events, fact checking, product research
-            const searchRes = await performWebSearch({
-              query: intent.query.slice(0, 220),
-              category: intent.searchCategory,
-              region: 'in-en',
-              limit: 6,
-              instantAnswer: true,
-              scopeKey: chatScopeKey,
-            });
-            if (searchRes.ok && searchRes.results.length > 0) {
-              liveSources = toLiveChatSources(searchRes.results);
-              let extractedExcerpt: { url: string; title: string; content: string } | null = null;
-              if (/\b(explain|summari[sz]e|research|deep dive|compare|read|details|fact[- ]?check|verify)\b/i.test(message)) {
-                const topUrl = searchRes.results[0]?.url;
-                if (topUrl) {
-                  sendEvent('search', {
-                    status: 'reading',
-                    stage: 'Reading sources...',
-                    count: liveSources.length,
-                  });
-                  const page = await readWebpageSafely(topUrl, chatScopeKey).catch(() => null);
-                  if (page?.ok && page.content.length > 100) {
-                    extractedExcerpt = { url: page.url, title: page.title, content: page.content };
-                  }
-                }
-              }
-              sendEvent('search', {
-                status: 'verifying',
-                stage: 'Verifying information...',
-                count: liveSources.length,
-              });
-              liveSearchNotice =
-                searchRes.providerUsed === 'freesearch'
-                  ? null
-                  : searchRes.freeSearchConfigured && searchRes.errors.length
-                    ? `FreeSearch unavailable (${searchRes.errorCode || 'error'}: ${searchRes.errors[0]}); answered using open public sources.`
-                    : !searchRes.freeSearchConfigured
-                      ? 'FreeSearch API is not configured (Settings → Secrets); answered using open public sources.'
-                      : null;
-              liveSearchSystemBlock = buildLiveSearchSystemBlock({
-                query: intent.query,
-                intentKind: intent.kind,
-                providerUsed: searchRes.providerUsed === 'freesearch' ? 'FreeSearch API' : 'Open Public Search APIs',
-                results: liveSources,
-                extractedExcerpt,
-                instantAnswer: searchRes.instantAnswer,
-                searchNotice: liveSearchNotice,
-              });
-              sendEvent('search', {
-                status: 'done',
-                provider: searchRes.providerUsed,
-                count: liveSources.length,
-                sources: liveSources,
-                notice: liveSearchNotice,
-              });
-            } else {
-              liveSearchNotice =
-                searchRes.errors[0] ||
-                (fsStatus.configured
-                  ? 'FreeSearch returned no results for this query.'
-                  : 'FreeSearch API is not configured yet (Settings → Secrets), and public search APIs returned no results.');
-              liveSearchSystemBlock = buildSearchUnavailableSystemBlock(liveSearchNotice, intent.query);
-              sendEvent('search', {
-                status: 'unavailable',
-                provider: searchRes.providerUsed,
-                count: 0,
-                sources: [],
-                errorCode: searchRes.errorCode || 'no_results',
-                notice: liveSearchNotice,
-              });
-            }
-          }
-        } catch (err) {
-          const safeReason = err instanceof Error ? err.message.slice(0, 180) : 'network error';
-          liveSearchNotice = `Live web search failed (${safeReason}).`;
-          liveSearchSystemBlock = buildSearchUnavailableSystemBlock(liveSearchNotice, intent.query);
-          sendEvent('search', {
-            status: 'unavailable',
-            count: 0,
-            sources: [],
-            errorCode: 'network_error',
-            notice: liveSearchNotice,
-          });
-        }
-      }
+      const intel = await runIntelligenceTurn({
+        message,
+        scopeKey: chatScopeKey,
+        conversationId,
+        hasMedia,
+        hasDocuments: false,
+        onProgress: (ev) => sendEvent('search', ev),
+      });
+      liveSources = intel.sources;
+      liveSearchNotice = intel.searchNotice;
+      liveRichResult = intel.richResult;
+      liveSearchSystemBlock = intel.systemBlock;
     }
 
     const effectiveSystemPrompt = liveSearchSystemBlock
@@ -5750,6 +5426,7 @@ async function startServer() {
         cognitiveMeta,
         ...(liveSources.length > 0 ? { sources: liveSources } : {}),
         ...(liveSearchNotice ? { searchNotice: liveSearchNotice } : {}),
+        ...(liveRichResult ? { richResult: liveRichResult } : {}),
       });
       void listDiscoveredModels;
       void multiProviderOrchestrator;
@@ -7278,12 +6955,16 @@ async function startServer() {
       query?: string;
       budgetInr?: number | null;
       region?: 'IN' | 'GLOBAL';
+      merchants?: string[];
+      filters?: Record<string, unknown>;
       limit?: number;
     };
     const data = await discoverProducts({
       query: typeof body.query === 'string' ? body.query : '',
       budgetInr: typeof body.budgetInr === 'number' && Number.isFinite(body.budgetInr) ? body.budgetInr : null,
       region: body.region === 'GLOBAL' ? 'GLOBAL' : 'IN',
+      merchants: Array.isArray(body.merchants) ? body.merchants.filter((m): m is string => typeof m === 'string') : undefined,
+      filters: body.filters && typeof body.filters === 'object' ? (body.filters as Parameters<typeof discoverProducts>[0]['filters']) : undefined,
       limit: typeof body.limit === 'number' ? body.limit : 10,
       scopeKey,
     });

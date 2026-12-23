@@ -128,6 +128,8 @@ export type NewsCategory =
   | 'business'
   | 'space'
   | 'cybersecurity'
+  | 'sports'
+  | 'entertainment'
   | 'custom';
 
 export type ReportClassification = 'breaking' | 'developing' | 'opinion' | 'confirmed' | 'editorial' | 'unverified';
@@ -371,14 +373,33 @@ export interface ShoppingProduct {
   title: string;
   url: string;
   retailer: string;
+  brand?: string | null;
+  imageUrl?: string | null;
   snippet: string;
   priceInr: number | null;
   priceDisplay: string;
   priceVerified: boolean;
+  rating?: number | null;
+  reviewCount?: number | null;
+  color?: string | null;
+  material?: string | null;
+  style?: string | null;
+  size?: string | null;
   availabilityNote: string;
   withinBudget: boolean | null;
   sourceEngine: string;
   accessedAt: string;
+}
+
+export interface ShoppingFilters {
+  budgetInr?: number | null;
+  merchant?: string | null;
+  brand?: string | null;
+  size?: string | null;
+  color?: string | null;
+  material?: string | null;
+  style?: string | null;
+  minRating?: number | null;
 }
 
 export interface ShoppingSearchResponse {
@@ -388,6 +409,9 @@ export interface ShoppingSearchResponse {
   region: 'IN' | 'GLOBAL';
   products: ShoppingProduct[];
   retailerSearchLinks: ExternalDiscoveryLink[];
+  merchantsQueried?: string[];
+  blockedMerchants?: string[];
+  appliedFilters?: ShoppingFilters;
   honestyNote: string;
   providerUsed: 'freesearch' | 'public' | 'links_only';
   freeSearchConfigured: boolean;

@@ -1517,6 +1517,7 @@ export default function App() {
           let gotFirstV2Token = false;
           let liveSearchSources: NonNullable<ChatMessage['sources']> = [];
           let liveSearchNotice: string | null = null;
+          let liveRichResult: ChatMessage['richResult'] = null;
 
           const flushDraftToUi = (finalState?: 'idle' | 'thinking') => {
             if (flushRafId !== null) {
@@ -1532,6 +1533,7 @@ export default function App() {
                 const searchFields = {
                   ...(liveSearchSources.length > 0 ? { sources: liveSearchSources } : {}),
                   ...(liveSearchNotice ? { searchNotice: liveSearchNotice } : {}),
+                  ...(liveRichResult ? { richResult: liveRichResult } : {}),
                 };
                 if (!exists) {
                   return {
@@ -1578,6 +1580,7 @@ export default function App() {
             v2Res = await streamChatV2(
             {
               message: text,
+              conversationId: targetThreadId,
               history: history.slice(-6),
               viaVoice: options?.viaVoice === true,
               language: options?.language,
@@ -1658,6 +1661,9 @@ export default function App() {
                   if (Array.isArray(searchMeta.sources) && searchMeta.sources.length > 0) {
                     liveSearchSources = searchMeta.sources;
                   }
+                  if (searchMeta.richResult) {
+                    liveRichResult = searchMeta.richResult;
+                  }
                   if (typeof searchMeta.notice === 'string' && searchMeta.notice.trim()) {
                     liveSearchNotice = searchMeta.notice;
                   }
@@ -1728,6 +1734,9 @@ export default function App() {
           if (requestId !== requestIdRef.current) return null;
           if (Array.isArray(v2Res.doneMeta?.sources) && v2Res.doneMeta.sources.length > 0) {
             liveSearchSources = v2Res.doneMeta.sources;
+          }
+          if (v2Res.doneMeta?.richResult) {
+            liveRichResult = v2Res.doneMeta.richResult;
           }
           if (typeof v2Res.doneMeta?.searchNotice === 'string' && v2Res.doneMeta.searchNotice.trim()) {
             liveSearchNotice = v2Res.doneMeta.searchNotice;
@@ -3070,6 +3079,7 @@ export default function App() {
             onRenameThread={handleRenameThread}
             onDeleteThread={handleDeleteThread}
             onSendMessage={handleSendMessage}
+            onFollowUpPrompt={(prompt) => void handleSendMessage(prompt)}
             onStopGeneration={handleCancelActiveTask}
             onRegenerateLast={handleRegenerateLast}
             onOpenSettings={() => {

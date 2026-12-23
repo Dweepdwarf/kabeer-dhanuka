@@ -74,41 +74,101 @@ const QUERY_STOPWORDS = new Set([
   'these', 'those', 'latest', 'new', 'news', 'today', 'find', 'search', 'web', 'online',
   'info', 'information', 'tell', 'show', 'give', 'best', 'top', 'current', 'recent',
   'update', 'updates', 'developments', 'development', 'more', 'some', 'any', 'very',
+  'site', 'com', 'org', 'net', 'www', 'http', 'https', 'buy', 'price', 'specs',
 ]);
 
-export function filterAndRankWebResults(query: string, results: WebSearchResult[], limit: number): WebSearchResult[] {
+export function extractSiteConstraint(query: string): string | null {
+  const m = /\bsite:([a-z0-9.-]+\.[a-z]{2,})/i.exec(query || '');
+  return m ? m[1].toLowerCase().replace(/^www\./, '') : null;
+}
+
+function recencyBonus(publishedAt: string | null | undefined): number {
+  if (!publishedAt) return 0;
+  const ts = Date.parse(publishedAt);
+  if (!Number.isFinite(ts)) return 0;
+  const ageDays = (Date.now() - ts) / 86_400_000;
+  if (ageDays < 0 || ageDays > 3650) return 0;
+  if (ageDays <= 3) return 4;
+  if (ageDays <= 14) return 2.5;
+  if (ageDays <= 90) return 1.2;
+  if (ageDays <= 365) return 0.4;
+  return -0.5;
+}
+
+export function filterAndRankWebResults(
+  query: string,
+  results: WebSearchResult[],
+  limit: number,
+  options?: { category?: SearchCategory; preferRecent?: boolean },
+): WebSearchResult[] {
   if (results.length === 0) return [];
-  const rawTokens = query
+  const siteConstraint = extractSiteConstraint(query);
+  const queryWithoutSite = query.replace(/\bsite:[^\s]+/gi, ' ').trim();
+  const rawTokens = queryWithoutSite
     .toLowerCase()
     .split(/[^a-z0-9]+/)
     .filter((t) => t.length >= 2);
   const keywords = Array.from(new Set(rawTokens.filter((t) => !QUERY_STOPWORDS.has(t))));
-  if (keywords.length === 0) return results.slice(0, limit);
 
-  const scored = results.map((item, idx) => {
+  // If a site: constraint is present, strictly keep matching hostnames only
+  const domainFiltered = siteConstraint
+    ? results.filter((item) => {
+        const host = (item.domain || '').toLowerCase().replace(/^www\./, '');
+        return host === siteConstraint || host.endsWith(`.${siteConstraint}`);
+      })
+    : options?.category === 'shopping'
+      ? results.filter((item) => {
+          const host = (item.domain || '').toLowerCase();
+          return !host.includes('wikipedia.org') && !host.includes('wikimedia.org');
+        })
+      : results;
+
+  if (domainFiltered.length === 0) return [];
+  if (keywords.length === 0) return domainFiltered.slice(0, limit);
+
+  const scored = domainFiltered.map((item, idx) => {
     const titleLow = (item.title || '').toLowerCase();
     const snippetLow = (item.snippet || '').toLowerCase();
     const urlLow = (item.url || '').toLowerCase();
     let matchCount = 0;
-    let score = 0;
+    let kwScore = 0;
     for (const kw of keywords) {
-      const re = new RegExp(`\\b${kw.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`, 'i');
+      const escaped = kw.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      // Allow simple singular/plural suffix matching (e.g. sweater / sweaters)
+      const re = new RegExp(`\\b${escaped}s?\\b`, 'i');
       const inTitle = re.test(titleLow);
       const inSnippet = re.test(snippetLow);
       const inUrl = re.test(urlLow);
       if (inTitle || inSnippet || inUrl) {
         matchCount += 1;
-        score += (inTitle ? 4 : 0) + (inSnippet ? 2 : 0) + (inUrl ? 1 : 0);
+        kwScore += (inTitle ? 4.5 : 0) + (inSnippet ? 2.2 : 0) + (inUrl ? 1.2 : 0);
       }
     }
-    return { item, idx, matchCount, score };
+    const credScore = credibilityRank(item.credibility) * 0.7;
+    const recScore = options?.preferRecent ? recencyBonus(item.publishedAt) * 1.3 : recencyBonus(item.publishedAt) * 0.35;
+    // Slightly boost Brave/Google/DDG/Wikipedia over noisy datacenter-poisoned Bing when tied
+    const engLow = (item.sourceEngine || '').toLowerCase();
+    const engBonus =
+      engLow.includes('brave') || engLow.includes('google') || engLow.includes('duckduckgo')
+        ? 0.9
+        : engLow.includes('wikipedia') && options?.category !== 'shopping'
+          ? 0.5
+          : engLow.includes('bing')
+            ? -0.35
+            : 0;
+    return { item, idx, matchCount, score: kwScore + credScore + recScore + engBonus };
   });
 
+  // For site-constrained shopping queries, allow a single domain hit if title/url matches at least one keyword
   const relevant = scored.filter((s) => s.matchCount > 0);
   if (relevant.length === 0) {
     return [];
   }
   relevant.sort((a, b) => {
+    if (b.matchCount !== a.matchCount && keywords.length >= 2) {
+      // Favor results covering more distinct query keywords
+      if (Math.abs(b.score - a.score) < 3) return b.matchCount - a.matchCount;
+    }
     if (b.score !== a.score) return b.score - a.score;
     return a.idx - b.idx;
   });
@@ -429,6 +489,8 @@ export async function performWebSearch(options: {
   region?: string;
   timeRange?: 'day' | 'week' | 'month' | 'year' | '';
   mode?: string;
+  engines?: string;
+  preferRecent?: boolean;
   instantAnswer?: boolean;
   limit?: number;
   forceRefresh?: boolean;
@@ -461,7 +523,7 @@ export async function performWebSearch(options: {
     };
   }
 
-  const cacheKey = `${scope}|${preferred}|${region}|${category}|${limit}|${options.timeRange || ''}|${options.mode || ''}|${query.toLowerCase()}`;
+  const cacheKey = `${scope}|${preferred}|${region}|${category}|${limit}|${options.timeRange || ''}|${options.mode || ''}|${options.engines || ''}|${options.preferRecent ? '1' : '0'}|${query.toLowerCase()}`;
   if (!options.forceRefresh) {
     const hit = searchCache.get(cacheKey);
     if (hit) {
@@ -486,6 +548,7 @@ export async function performWebSearch(options: {
       maxResults: fsFetchLimit,
       timeRange: options.timeRange,
       mode: options.mode,
+      engines: options.engines,
       instantAnswer: options.instantAnswer,
       forceRefresh: options.forceRefresh,
       scopeKey: scope,
@@ -494,7 +557,10 @@ export async function performWebSearch(options: {
     freeSearchErrorCode = fsRes.errorCode;
     if (fsRes.error) errors.push(fsRes.error);
     if (fsRes.ok && (fsRes.results.length > 0 || fsRes.instantAnswer)) {
-      const relevantResults = filterAndRankWebResults(query, fsRes.results, limit);
+      const relevantResults = filterAndRankWebResults(query, fsRes.results, limit, {
+        category,
+        preferRecent: options.preferRecent,
+      });
       if (relevantResults.length > 0 || fsRes.instantAnswer) {
         const payload: WebSearchResponse = {
           ok: true,

@@ -9,11 +9,13 @@ import {
 import {
   classifyReportType,
   clusterDuplicateStories,
+  NEWS_CATEGORY_LABELS,
   parseNewsRssXml,
 } from './newsIntelligenceService.ts';
 import {
   classifyPublicationType,
   getExternalDiscoveryLinks,
+  parseAcademicFiltersFromPrompt,
   parseArxivAtomXml,
 } from './academicResearchService.ts';
 import { formatCitation } from './researchVaultStore.ts';
@@ -48,12 +50,22 @@ import {
   shouldRunLiveSearch,
 } from './liveSearchContext.ts';
 import {
+  applyShoppingFilters,
   buildIndianRetailerLinks,
+  cleanShoppingQuery,
+  detectRequestedMerchants,
   extractPriceInrFromSnippet,
+  extractRatingFromSnippet,
+  isApparelQuery,
   parseBudgetInr,
 } from './shoppingDiscoveryService.ts';
 import { verifyEvidenceBundle } from './sourceVerificationService.ts';
-import { filterAndRankWebResults } from './webSearchService.ts';
+import { extractSiteConstraint, filterAndRankWebResults } from './webSearchService.ts';
+import {
+  classifyIntelligenceIntent,
+  clearConversationContext,
+  saveConversationContext,
+} from './intelligenceEngine.ts';
 
 test('validateExternalHttpUrl allows public https/http and blocks SSRF targets', () => {
   assert.equal(validateExternalHttpUrl('https://arxiv.org/abs/2401.00001'), 'https://arxiv.org/abs/2401.00001');
@@ -570,4 +582,275 @@ test('filterAndRankWebResults drops off-topic FreeSearch hits and keeps relevant
   assert.equal(filtered.length, 2);
   assert.equal(filtered[0].title, 'Claude (AI)');
   assert.equal(filtered[1].title, 'Mistral AI');
+});
+
+test('extractSiteConstraint and filterAndRankWebResults strictly enforce site: domain and suppress Wikipedia for shopping', () => {
+  assert.equal(extractSiteConstraint('wool sweater site:amazon.in'), 'amazon.in');
+  assert.equal(extractSiteConstraint('site:www.flipkart.com winter jacket'), 'flipkart.com');
+  assert.equal(extractSiteConstraint('latest AI research'), null);
+
+  const mk = (id: string, title: string, url: string, snippet: string) => ({
+    id,
+    title,
+    url,
+    domain: new URL(url).hostname,
+    snippet,
+    publishedAt: null,
+    accessedAt: '2026-12-23T00:00:00Z',
+    provider: 'freesearch' as const,
+    category: 'shopping' as const,
+    credibility: 'general_web' as const,
+    evidenceTier: 'search_snippet' as const,
+  });
+
+  const siteMixed = [
+    mk('1', 'French Forum Post', 'https://www.routard.com/forums/thailand', 'Sweater travel advice'),
+    mk('2', 'Winter Wool Sweater', 'https://www.amazon.in/dp/B0TEST123', 'Wool sweater under Rs. 1299'),
+    mk('3', 'Sweater (Wikipedia)', 'https://en.wikipedia.org/wiki/Sweater', 'A sweater is a knitted garment.'),
+  ];
+  const strictAmazon = filterAndRankWebResults('wool sweater site:amazon.in', siteMixed, 6, { category: 'shopping' });
+  assert.equal(strictAmazon.length, 1);
+  assert.equal(strictAmazon[0].domain, 'www.amazon.in');
+
+  const noWikiShopping = filterAndRankWebResults('wool sweater', siteMixed, 6, { category: 'shopping' });
+  assert.ok(!noWikiShopping.some((r) => r.domain.includes('wikipedia.org')));
+});
+
+test('shopping v2 helpers detect apparel, merchants, ratings, clean queries, and apply filters', () => {
+  assert.equal(isApparelQuery('five sweaters under ₹1,500'), true);
+  assert.equal(isApparelQuery('laptop under 50k'), false);
+
+  const merchants = detectRequestedMerchants('Find me five sweaters under ₹1,500 on Amazon and Flipkart');
+  assert.deepEqual(merchants.map((m) => m.id), ['amazon', 'flipkart']);
+
+  assert.equal(cleanShoppingQuery('Find me five sweaters under ₹1,500 on Amazon and Flipkart'), 'sweaters');
+  assert.deepEqual(extractRatingFromSnippet('Rated 4.3 out of 5 stars from 1,240 reviews'), { rating: 4.3, reviewCount: 1240 });
+  assert.deepEqual(extractRatingFromSnippet('No rating info available'), { rating: null, reviewCount: null });
+
+  const sampleProducts = [
+    {
+      id: 'p1',
+      title: 'Monte Carlo Black Wool Sweater',
+      retailer: 'Amazon India',
+      brand: 'Monte Carlo',
+      url: 'https://www.amazon.in/dp/1',
+      priceInr: 1299,
+      priceDisplay: '₹1,299',
+      priceVerified: false as const,
+      availabilityNote: 'Check retailer for live stock',
+      withinBudget: true,
+      rating: 4.4,
+      color: 'Black',
+      material: 'Wool',
+      style: 'Crew neck',
+      snippet: 'Black wool crew neck sweater',
+      sourceEngine: 'brave',
+      accessedAt: '2026-12-23T00:00:00Z',
+    },
+    {
+      id: 'p2',
+      title: 'Allen Solly Cotton Cardigan',
+      retailer: 'Flipkart',
+      brand: 'Allen Solly',
+      url: 'https://www.flipkart.com/p/2',
+      priceInr: 1899,
+      priceDisplay: '₹1,899',
+      priceVerified: false as const,
+      availabilityNote: 'Check retailer for live stock',
+      withinBudget: false,
+      rating: 3.9,
+      color: 'Navy',
+      material: 'Cotton',
+      style: 'Cardigan',
+      snippet: 'Navy cotton cardigan',
+      sourceEngine: 'brave',
+      accessedAt: '2026-12-23T00:00:00Z',
+    },
+  ];
+  assert.equal(applyShoppingFilters(sampleProducts, { budgetInr: 1500 }).length, 1);
+  assert.equal(applyShoppingFilters(sampleProducts, { merchant: 'Amazon' }).length, 1);
+  assert.equal(applyShoppingFilters(sampleProducts, { minRating: 4.0 }).length, 1);
+  assert.equal(applyShoppingFilters(sampleProducts, { material: 'wool' }).length, 1);
+});
+
+test('parseAcademicFiltersFromPrompt extracts year ranges, discipline, open-access, and study type', () => {
+  const psych = parseAcademicFiltersFromPrompt('Show me the latest psychology research from 2025–2026');
+  assert.equal(psych.yearFrom, 2025);
+  assert.equal(psych.yearTo, 2026);
+  assert.equal(psych.discipline, 'psychology');
+
+  const meta = parseAcademicFiltersFromPrompt('Find open-access meta-analysis on neuroscience since 2023');
+  assert.equal(meta.yearFrom, 2023);
+  assert.equal(meta.discipline, 'neuroscience');
+  assert.equal(meta.openAccessOnly, true);
+  assert.equal(meta.studyType, 'meta_analysis');
+});
+
+test('NEWS_CATEGORY_LABELS includes Indian, Assam, sports, and entertainment categories', () => {
+  assert.ok(NEWS_CATEGORY_LABELS.india);
+  assert.ok(NEWS_CATEGORY_LABELS.assam);
+  assert.ok(NEWS_CATEGORY_LABELS.sports);
+  assert.ok(NEWS_CATEGORY_LABELS.entertainment);
+});
+
+test('classifyIntelligenceIntent classifies all key scenarios and conversational follow-ups accurately', () => {
+  const scope = `intel_test_${Date.now()}`;
+  const convId = 'conv-1';
+  try {
+    const indianNews = classifyIntelligenceIntent("Tell me today's Indian news.");
+    assert.equal(indianNews.intent, 'regional_news');
+    assert.equal(indianNews.shouldSearch, true);
+    assert.ok(indianNews.newsCategories.includes('india'));
+
+    const assamNews = classifyIntelligenceIntent("What's happening in Assam?");
+    assert.equal(assamNews.intent, 'regional_news');
+    assert.equal(assamNews.shouldSearch, true);
+    assert.ok(assamNews.newsCategories.includes('assam'));
+
+    const shopping = classifyIntelligenceIntent('Find me five sweaters under ₹1,500 on Amazon and Flipkart.');
+    assert.equal(shopping.intent, 'shopping');
+    assert.equal(shopping.shouldSearch, true);
+    assert.equal(shopping.budgetInr, 1500);
+    assert.deepEqual(shopping.merchants, ['amazon', 'flipkart']);
+
+    const psych = classifyIntelligenceIntent('Show me the latest psychology research from 2025–2026.');
+    assert.ok(psych.intent === 'academic_research' || psych.intent === 'scientific_research');
+    assert.equal(psych.shouldSearch, true);
+    assert.equal(psych.yearFrom, 2025);
+    assert.equal(psych.yearTo, 2026);
+
+    const compareResearch = classifyIntelligenceIntent('Compare recent research on social media and adolescent mental health.');
+    assert.equal(compareResearch.shouldSearch, true);
+    assert.equal(compareResearch.deepResearch, true);
+
+    const aiTech = classifyIntelligenceIntent('Search the latest developments in artificial intelligence.');
+    assert.ok(aiTech.intent === 'technology' || aiTech.intent === 'live_web_search');
+    assert.equal(aiTech.shouldSearch, true);
+
+    const casual = classifyIntelligenceIntent('Hi there, how are you?');
+    assert.equal(casual.intent, 'general_conversation');
+    assert.equal(casual.shouldSearch, false);
+
+    const sampleShopProducts = [
+      {
+        id: 'p1',
+        title: 'Sweater One',
+        retailer: 'Amazon India',
+        url: 'https://www.amazon.in/dp/1',
+        priceInr: 1200,
+        priceDisplay: '₹1,200',
+        priceVerified: false as const,
+        availabilityNote: 'Check retailer for live stock',
+        withinBudget: true,
+        snippet: 'Warm sweater',
+        sourceEngine: 'brave',
+        accessedAt: '2026-12-23T00:00:00Z',
+      },
+      {
+        id: 'p2',
+        title: 'Sweater Two',
+        retailer: 'Flipkart',
+        url: 'https://www.flipkart.com/p/2',
+        priceInr: 1400,
+        priceDisplay: '₹1,400',
+        priceVerified: false as const,
+        availabilityNote: 'Check retailer for live stock',
+        withinBudget: true,
+        snippet: 'Cotton sweater',
+        sourceEngine: 'brave',
+        accessedAt: '2026-12-23T00:00:00Z',
+      },
+    ];
+
+    saveConversationContext(scope, convId, {
+      intent: 'shopping',
+      query: 'sweaters',
+      budgetInr: 1500,
+      merchants: ['amazon', 'flipkart'],
+      products: sampleShopProducts,
+      papers: [],
+      newsItems: [],
+      sources: [],
+    });
+
+    const shopCtx = {
+      updatedAt: Date.now(),
+      intent: 'shopping' as const,
+      query: 'sweaters',
+      budgetInr: 1500,
+      merchants: ['amazon', 'flipkart'],
+      products: sampleShopProducts,
+      papers: [],
+      newsItems: [],
+      sources: [],
+    };
+
+    const cheaper = classifyIntelligenceIntent('Find cheaper ones', { priorContext: shopCtx });
+    assert.equal(cheaper.followUp, 'cheaper');
+    assert.equal(cheaper.intent, 'shopping');
+    assert.ok(cheaper.budgetInr !== null && cheaper.budgetInr < 1500);
+
+    const onlyAmazon = classifyIntelligenceIntent('Only from Amazon', { priorContext: shopCtx });
+    assert.equal(onlyAmazon.followUp, 'merchant_filter');
+    assert.deepEqual(onlyAmazon.merchants, ['amazon']);
+
+    const compareFirstTwo = classifyIntelligenceIntent('Compare the first two', { priorContext: shopCtx });
+    assert.equal(compareFirstTwo.followUp, 'compare_items');
+
+    const paperCtx = {
+      updatedAt: Date.now(),
+      intent: 'academic_research' as const,
+      query: 'psychology',
+      budgetInr: null,
+      merchants: [],
+      products: [],
+      papers: [
+        {
+          id: 'paper-1',
+          title: 'First Study',
+          authors: ['A. Author'],
+          publishedAt: '2025-01-01',
+          year: 2025,
+          venue: 'Journal A',
+          source: 'pubmed' as const,
+          abstract: 'First abstract.',
+          doi: null,
+          citationCount: null,
+          openAccess: true,
+          url: 'https://pubmed.ncbi.nlm.nih.gov/1/',
+          pdfUrl: null,
+          publicationType: 'peer_reviewed' as const,
+          peerReviewed: true,
+          concepts: [],
+          accessedAt: '2026-12-23T00:00:00Z',
+        },
+        {
+          id: 'paper-2',
+          title: 'Second Study',
+          authors: ['B. Author'],
+          publishedAt: '2026-01-01',
+          year: 2026,
+          venue: 'Journal B',
+          source: 'pubmed' as const,
+          abstract: 'Second abstract.',
+          doi: null,
+          citationCount: null,
+          openAccess: true,
+          url: 'https://pubmed.ncbi.nlm.nih.gov/2/',
+          pdfUrl: null,
+          publicationType: 'meta_analysis' as const,
+          peerReviewed: true,
+          concepts: [],
+          accessedAt: '2026-12-23T00:00:00Z',
+        },
+      ],
+      newsItems: [],
+      sources: [],
+    };
+    const explainSecond = classifyIntelligenceIntent('Explain the second paper', { priorContext: paperCtx });
+    assert.equal(explainSecond.followUp, 'explain_item');
+    assert.equal(explainSecond.targetItemIndex, 1);
+  } finally {
+    clearConversationContext(scope, convId);
+  }
 });
