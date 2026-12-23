@@ -24,6 +24,7 @@ import {
   type P3Device,
   type P3Memory,
 } from '../../db/phase3Store.ts';
+import { getActiveNeonUrl } from '../../db/index.ts';
 import { getUnlockedSecret, getVaultStatus, rotateVaultKey } from '../encryptedVault.ts';
 
 export interface IMemorySyncAdapter {
@@ -331,7 +332,12 @@ export interface SyncRunSummary {
 const lastSyncCursorByUser = new Map<string, number>();
 
 export function resolveActiveSyncAdapter(): IMemorySyncAdapter {
-  const neonUrl = (getUnlockedSecret('neonDatabaseUrl') || process.env.NEON_DATABASE_URL || '').trim();
+  const neonUrl = (
+    getActiveNeonUrl() ||
+    getUnlockedSecret('neonDatabaseUrl') ||
+    process.env.NEON_DATABASE_URL ||
+    ''
+  ).trim();
   if (neonUrl && /^postgres(?:ql)?:\/\//i.test(neonUrl)) {
     return new NeonMemorySyncAdapter(neonUrl);
   }

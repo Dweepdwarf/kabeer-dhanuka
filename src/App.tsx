@@ -1,22 +1,16 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  Activity,
-  Compass,
-  Cpu,
   Database,
-  Eye,
   GraduationCap,
   Home,
   LogIn,
   LogOut,
   Menu,
   MessageSquare,
-  Orbit,
   PanelLeftClose,
   PanelLeftOpen,
   PlugZap,
   Settings,
-  Wrench,
   X,
 } from 'lucide-react';
 import { onAuthStateChanged, type User } from 'firebase/auth';
@@ -26,11 +20,7 @@ import { FloatingAssistant } from './components/FloatingAssistant';
 import { MemoryPanel } from './components/MemoryPanel';
 import { SettingsPanel, type SettingsTab } from './components/SettingsPanel';
 import { SetupWizard } from './components/SetupWizard';
-import { LiveVisionPanel } from './components/vision/LiveVisionPanel';
-import { HologramViewport } from './components/spatial/HologramViewport';
-import { ARViewport } from './components/spatial/ARViewport';
 import { ChatWorkspace } from './components/workspaces/ChatWorkspace';
-import { SpatialWorkspace } from './components/workspaces/SpatialWorkspace';
 import { AutomationWorkspace } from './components/workspaces/AutomationWorkspace';
 import { IntegrationsCentrePanel } from './components/settings/IntegrationsCentrePanel';
 import { classifyEducationIntent } from './services/education/educationIntent';
@@ -40,23 +30,6 @@ import {
   refreshEducationState,
 } from './services/education/educationClient';
 import type { EducationWorkspaceTab } from './types/education';
-import { AtomicSphere } from './components/sphere/AtomicSphere';
-import { visionOrchestrator, type VisionState } from './services/vision/VisionOrchestrator';
-import { spatialStore, type SpatialState } from './services/spatial/spatialStore';
-import {
-  isLikelySpatialRequest,
-  parseSpatialCommand,
-  type SpatialCommandAction,
-} from './services/spatial/spatialCommandParser';
-import { SpatialGestureBridge } from './services/spatial/spatialGestureBridge';
-import {
-  matchSphereControlVoiceCommand,
-  sphereControlService,
-  type SphereControlState,
-} from './services/spatial/sphereControlService';
-import { matchObjectToHologram } from './services/spatial/objectToHologram';
-import { HOLOGRAM_PRESETS, type HologramPresetId } from './services/spatial/hologramModels';
-import type { SpatialManipulationState } from './types/vision';
 import { getEmotionProfile } from './controllers/EmotionController';
 import {
   DEFAULT_SETTINGS,
@@ -104,8 +77,6 @@ import { voiceOrchestrator } from './services/voiceOrchestrator';
 import {
   detectLocalEmotionSignal,
   extractCleanAssistantReply,
-  isVisualFollowUp,
-  isVisualQuery,
   sanitizeConversationHistory,
 } from './services/responseSanitizer';
 import {
@@ -179,20 +150,13 @@ const NAV_ITEMS: Array<{
   key: NavSection;
   label: string;
   icon: React.ComponentType<{ className?: string }>;
-  badge?: string;
 }> = [
   { key: 'home', label: 'Home', icon: Home },
   { key: 'chat', label: 'Chat', icon: MessageSquare },
-  { key: 'education', label: 'Education', icon: GraduationCap, badge: 'Auto' },
-  { key: 'vision', label: 'Vision', icon: Eye },
-  { key: 'spatial', label: 'Spatial', icon: Orbit },
-  { key: 'automation', label: 'Automation', icon: Cpu },
+  { key: 'education', label: 'Education', icon: GraduationCap },
   { key: 'integrations', label: 'Integrations', icon: PlugZap },
   { key: 'memory', label: 'Memory', icon: Database },
-  { key: 'research', label: 'Research', icon: Compass },
-  { key: 'tools', label: 'Tools', icon: Wrench },
   { key: 'settings', label: 'Settings', icon: Settings },
-  { key: 'diagnostics', label: 'Diagnostics', icon: Activity },
 ];
 
 function loadInitialSettings(): JarvisSettings {
@@ -248,6 +212,7 @@ export default function App() {
 
   const [settings, setSettings] = useState<JarvisSettings>(loadInitialSettings);
   const [emotion, setEmotion] = useState<EmotionKey>(() => loadInitialSettings().defaultEmotion);
+  const [secondaryEmotion, setSecondaryEmotion] = useState<EmotionKey | null>(null);
   const [sphereState, setSphereState] = useState<SphereState>('idle');
   const [audioLevel, setAudioLevel] = useState(0);
 
@@ -305,16 +270,11 @@ export default function App() {
   const [gestures, setGestures] = useState<GestureBinding[]>(INITIAL_GESTURES);
   const [wizardOpen, setWizardOpen] = useState(false);
   const [settingsInitialTab, setSettingsInitialTab] = useState<SettingsTab | undefined>(undefined);
-  const [visionState, setVisionState] = useState<VisionState>(() => visionOrchestrator.getState());
-  const [spatialState, setSpatialState] = useState<SpatialState>(() => spatialStore.getState());
   const [educationOpen, setEducationOpen] = useState(false);
   const [educationTab, setEducationTab] = useState<EducationWorkspaceTab>('dashboard');
   const [educationSubjectId, setEducationSubjectId] = useState<string | null>(null);
   const [educationPendingPrompt, setEducationPendingPrompt] = useState<string | null>(null);
   const [educationNotice, setEducationNotice] = useState<string | null>(null);
-  const [sphereControl, setSphereControl] = useState<SphereControlState>(() => sphereControlService.getState());
-  const [spatialManipulation, setSpatialManipulation] = useState<SpatialManipulationState | null>(null);
-  const gestureBridgeRef = useRef<SpatialGestureBridge>(new SpatialGestureBridge(300));
   const [liveTaskStatus, setLiveTaskStatus] = useState<{
     stage: string;
     brainName?: string;
@@ -329,8 +289,6 @@ export default function App() {
     fallbackUsed?: boolean;
     failoverReason?: string | null;
   } | null>(null);
-
-  useEffect(() => visionOrchestrator.subscribe(setVisionState), []);
 
   const threadsRef = useRef<ConversationThread[]>(threads);
   const activeThreadIdRef = useRef<string>(activeThreadId);
@@ -559,60 +517,11 @@ export default function App() {
     void refreshOpenRouterStatus();
   }, [refreshOpenRouterStatus]);
 
-  // Subscribe to persistent SpatialStore and isolated Exclusive Sphere Control
-  useEffect(() => {
-    const unsubSpatial = spatialStore.subscribe(setSpatialState);
-    const unsubSphere = sphereControlService.subscribe(setSphereControl);
-    return () => {
-      unsubSpatial();
-      unsubSphere();
-    };
-  }, []);
-
-  // Process REAL MediaPipe hand landmarks from visionOrchestrator through SpatialGestureBridge.
-  // Strict separation:
-  //  - In Hologram mode: routes to hologram workspace when handControlsEnabled is true.
-  //  - In Exclusive Sphere Control mode: routes EXCLUSIVELY to sphereControlService.
-  //  - When Exclusive Sphere Control is FALSE: normal hand movements NEVER move the sphere.
-  useEffect(() => {
-    const wantHologram = spatialState.mode === 'hologram' && spatialState.settings.handControlsEnabled;
-    const wantSphere = sphereControl.active;
-    if (!wantHologram && !wantSphere) {
-      setSpatialManipulation(null);
-      gestureBridgeRef.current.reset();
-      return;
-    }
-    const hands = visionState.snapshot.hands;
-    const ts = visionState.snapshot.timestampMs || Date.now();
-    const out = gestureBridgeRef.current.process(hands, ts, {
-      enabled: wantHologram || wantSphere,
-      sensitivity: spatialState.settings.handSensitivity,
-      calibration: spatialState.settings.calibration,
-    });
-    if (wantSphere) {
-      sphereControlService.applyManipulation(out.manipulation, ts);
-      // Exclusive routing: do not leak hand manipulation into hologram workspace while controlling sphere
-      setSpatialManipulation(null);
-    } else {
-      setSpatialManipulation(out.manipulation);
-    }
-  }, [
-    visionState.snapshot.hands,
-    visionState.snapshot.timestampMs,
-    spatialState.mode,
-    spatialState.settings.handControlsEnabled,
-    spatialState.settings.handSensitivity,
-    spatialState.settings.calibration,
-    sphereControl.active,
-  ]);
-
   // Escape exits compact floating mode; Ctrl+Shift+Escape triggers global kill switch
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.ctrlKey && e.shiftKey && e.key === 'Escape') {
         e.preventDefault();
-        visionOrchestrator.stopAll();
-        spatialStore.emergencyShutdown();
         void fetch('/api/v2/pc/kill-switch/engage', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
@@ -1018,291 +927,6 @@ export default function App() {
         return { reply: sphereReply, userEmotion: 'neutral', jarvisEmotion: emotionRef.current };
       }
 
-      // Instant local handling for Spatial Hologram / AR voice & text commands
-      const applySpatialAction = (act: SpatialCommandAction, conceptText?: string) => {
-        const cur = spatialStore.getState();
-        switch (act.type) {
-          case 'enter_hologram':
-            spatialStore.setMode('hologram', 'Hologram Mode activated');
-            break;
-          case 'enter_ar':
-            spatialStore.setMode('ar', 'AR Mode activated');
-            break;
-          case 'exit_spatial':
-            spatialStore.setMode('off');
-            break;
-          case 'emergency_shutdown':
-            visionOrchestrator.stopAll();
-            spatialStore.emergencyShutdown();
-            break;
-          case 'show_preset':
-            spatialStore.clearCustomGltf();
-            spatialStore.updateObject({
-              preset: act.preset,
-              exploded: Boolean(act.explode),
-              selectedPart: null,
-              hiddenParts: [],
-            });
-            spatialStore.setConceptSummary({
-              title: act.conceptTitle || act.preset.replace(/_/g, ' '),
-              explanation: conceptText || `Interactive 3D visualization loaded for ${act.preset.replace(/_/g, ' ')}. Toggle Explode to inspect internal layers.`,
-              preset: act.preset,
-            });
-            if (cur.mode === 'off') spatialStore.setMode('hologram');
-            break;
-          case 'rotate':
-            spatialStore.updateObject({
-              rotXOffset: cur.object.rotXOffset + (act.dx ?? 0),
-              rotYOffset: cur.object.rotYOffset + (act.dy ?? 0),
-            });
-            break;
-          case 'zoom':
-            spatialStore.updateObject({
-              zoom:
-                act.direction === 'reset'
-                  ? 1.0
-                  : cur.object.zoom + (act.direction === 'in' ? 1 : -1) * (act.amount ?? 0.25),
-            });
-            break;
-          case 'move':
-            spatialStore.updateObject({
-              posX: cur.object.posX + (act.dx ?? 0),
-              posY: cur.object.posY + (act.dy ?? 0),
-            });
-            break;
-          case 'explode':
-            spatialStore.updateObject({ exploded: act.value });
-            break;
-          case 'reset_object':
-            spatialStore.resetObject();
-            break;
-          case 'pause':
-            spatialStore.updateObject({ paused: act.value });
-            break;
-          case 'set_material':
-            spatialStore.updateSettings({ materialMode: act.material });
-            break;
-          case 'set_lighting':
-            spatialStore.updateSettings({ lightingPreset: act.lighting });
-            break;
-          case 'toggle_grid':
-            spatialStore.updateSettings({
-              gridVisible: act.value !== undefined ? act.value : !cur.settings.gridVisible,
-            });
-            break;
-          case 'toggle_panel':
-            spatialStore.togglePanelKind(act.kind, act.visible);
-            break;
-          case 'hide_all_panels':
-            cur.panels.forEach((p) => {
-              if (p.visible) spatialStore.dismissPanel(p.id);
-            });
-            break;
-          case 'set_hand_controls':
-            spatialStore.updateSettings({ handControlsEnabled: act.enabled });
-            break;
-          case 'start_vision_camera':
-            visionOrchestrator.setPreviewVisible(false);
-            void visionOrchestrator.startCamera(visionOrchestrator.getState().settings.camera.primaryDeviceId || undefined);
-            break;
-          case 'stop_vision_camera':
-            visionOrchestrator.stopAll();
-            break;
-          case 'pause_perception':
-            visionOrchestrator.pauseCamera();
-            break;
-          case 'resume_perception':
-            visionOrchestrator.resumeCamera();
-            break;
-          case 'set_camera_preview':
-            visionOrchestrator.setPreviewVisible(act.visible);
-            break;
-          case 'highlight_part': {
-            const presetMeta = HOLOGRAM_PRESETS.find((p) => p.id === cur.object.preset);
-            const q = act.query.toLowerCase();
-            const matchPart = presetMeta?.parts.find(
-              (pt) =>
-                pt.id.toLowerCase().includes(q) ||
-                pt.label.toLowerCase().includes(q) ||
-                pt.description.toLowerCase().includes(q),
-            );
-            if (matchPart) {
-              spatialStore.updateObject({ selectedPart: matchPart.id, exploded: true });
-              spatialStore.setNotice(`Highlighted: ${matchPart.label}`);
-              if (cur.mode === 'off') spatialStore.setMode('hologram');
-            } else {
-              spatialStore.setNotice(`No part matching "${act.query}" on current model.`);
-            }
-            break;
-          }
-          case 'hologram_from_detected': {
-            const vsSnap = visionOrchestrator.getState().snapshot;
-            const candidate = vsSnap.animals[0]?.species || vsSnap.objects[0]?.label || '';
-            const mapped = candidate ? matchObjectToHologram(candidate) : null;
-            if (mapped) {
-              spatialStore.clearCustomGltf();
-              spatialStore.updateObject({
-                preset: mapped.preset,
-                exploded: false,
-                selectedPart: null,
-                hiddenParts: [],
-              });
-              spatialStore.setConceptSummary({
-                title: `${mapped.title} (from ${mapped.detectedLabel})`,
-                explanation: mapped.explanation,
-                preset: mapped.preset,
-              });
-              spatialStore.setMode('hologram', `Matched "${candidate}" -> ${mapped.title}`);
-            } else {
-              spatialStore.setNotice('No matching detected object in camera view. Start VISION Camera first.');
-            }
-            break;
-          }
-        }
-      };
-
-      // Strictly isolated Exclusive Sphere Hand-Control Mode voice activation / release
-      const sphereCtrlCmd = matchSphereControlVoiceCommand(text);
-      if (sphereCtrlCmd.matched && sphereCtrlCmd.action) {
-        if (sphereCtrlCmd.action === 'activate') {
-          sphereControlService.activate();
-          if (visionOrchestrator.getState().status !== 'active') {
-            void visionOrchestrator.startCamera(visionOrchestrator.getState().settings.camera.primaryDeviceId || undefined);
-          }
-        } else {
-          // Release sphere control ONLY — leaves background camera perception running uninterrupted!
-          sphereControlService.release();
-        }
-        const replyText = sphereCtrlCmd.reply || 'Sphere control updated.';
-        const nowTime = formatTimeShort();
-        const targetId = activeThreadIdRef.current;
-        setLastAssistantReply(replyText);
-        setThreads((prev) =>
-          prev.map((t) =>
-            t.id === targetId
-              ? {
-                  ...t,
-                  updatedAt: 'Just now',
-                  preview: replyText,
-                  messages: [
-                    ...t.messages,
-                    { id: createId('msg'), role: 'user', content: text, timestamp: nowTime, viaVoice: options?.viaVoice },
-                    { id: createId('msg'), role: 'assistant', content: replyText, timestamp: nowTime, emotion: emotionRef.current, source: 'local', viaVoice: options?.viaVoice },
-                  ],
-                }
-              : t,
-          ),
-        );
-        return { reply: replyText, userEmotion: 'neutral', jarvisEmotion: emotionRef.current };
-      }
-
-      const spatialCmd = parseSpatialCommand(text);
-      if (spatialCmd.matched && spatialCmd.action) {
-        applySpatialAction(spatialCmd.action);
-        const replyText = spatialCmd.reply || 'Spatial command executed.';
-        const nowTime = formatTimeShort();
-        const targetId = activeThreadIdRef.current;
-        setLastAssistantReply(replyText);
-        setThreads((prev) =>
-          prev.map((t) =>
-            t.id === targetId
-              ? {
-                  ...t,
-                  updatedAt: 'Just now',
-                  preview: replyText,
-                  messages: [
-                    ...t.messages,
-                    { id: createId('msg'), role: 'user', content: text, timestamp: nowTime, viaVoice: options?.viaVoice },
-                    { id: createId('msg'), role: 'assistant', content: replyText, timestamp: nowTime, emotion: emotionRef.current, source: 'local', viaVoice: options?.viaVoice },
-                  ],
-                }
-              : t,
-          ),
-        );
-        return { reply: replyText, userEmotion: 'neutral', jarvisEmotion: emotionRef.current };
-      }
-
-      // Ambiguous natural-language spatial request -> ask Nemotron via /api/v2/spatial/interpret
-      if (isLikelySpatialRequest(text) && isOnline) {
-        try {
-          const sr = await fetch('/api/v2/spatial/interpret', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ command: text }),
-            signal: AbortSignal.timeout(7000),
-          });
-          if (sr.ok) {
-            const sj = await sr.json();
-            if (sj?.rateLimited === true) {
-              const targetId = activeThreadIdRef.current;
-              const busyMsg =
-                'Nemotron is temporarily busy. Retrying shortly.';
-              lastFailedTurnRef.current = {
-                text,
-                options: {
-                  viaVoice: options?.viaVoice,
-                  language: options?.language,
-                  keepVoiceActive: options?.keepVoiceActive,
-                },
-                threadId: targetId,
-              };
-              setChatError(busyMsg);
-              setChatErrorCode('RATE_LIMITED');
-              setChatErrorRetryable(true);
-              setSphereState('error');
-              setVoiceCaption('Nemotron is temporarily busy · Tap Retry when ready');
-              return null;
-            }
-            const r = sj?.result;
-            if (r && typeof r.action === 'string' && r.action !== 'none') {
-              if (r.action === 'show_preset' && r.preset) {
-                applySpatialAction(
-                  {
-                    type: 'show_preset',
-                    preset: r.preset as HologramPresetId,
-                    explode: Boolean(r.explode),
-                    conceptTitle: typeof r.conceptTitle === 'string' ? r.conceptTitle : undefined,
-                  },
-                  typeof r.explanation === 'string' ? r.explanation : undefined,
-                );
-              } else if (r.action === 'enter_hologram' || r.action === 'enter_ar' || r.action === 'exit_spatial' || r.action === 'reset_object') {
-                applySpatialAction({ type: r.action });
-              } else if (r.action === 'explode') {
-                applySpatialAction({ type: 'explode', value: r.explode !== false });
-              }
-              const replyText =
-                typeof r.spokenReply === 'string' && r.spokenReply.trim()
-                  ? r.spokenReply.trim()
-                  : typeof r.explanation === 'string' && r.explanation.trim()
-                    ? r.explanation.trim()
-                    : 'Updated spatial workspace.';
-              const nowTime = formatTimeShort();
-              const targetId = activeThreadIdRef.current;
-              setLastAssistantReply(replyText);
-              setThreads((prev) =>
-                prev.map((t) =>
-                  t.id === targetId
-                    ? {
-                        ...t,
-                        updatedAt: 'Just now',
-                        preview: replyText,
-                        messages: [
-                          ...t.messages,
-                          { id: createId('msg'), role: 'user', content: text, timestamp: nowTime, viaVoice: options?.viaVoice },
-                          { id: createId('msg'), role: 'assistant', content: replyText, timestamp: nowTime, emotion: emotionRef.current, source: 'openrouter', viaVoice: options?.viaVoice },
-                        ],
-                      }
-                    : t,
-                ),
-              );
-              return { reply: replyText, userEmotion: 'neutral', jarvisEmotion: emotionRef.current };
-            }
-          }
-        } catch {
-          // Gracefully continue to standard chat flow
-        }
-      }
-
       // Instant client-side UI actions for safe Multi-Brain voice & text commands
       const voiceUiCmd = interpretVoiceControlCommand(text);
       if (voiceUiCmd.matched && voiceUiCmd.uiAction && !voiceUiCmd.requiresConfirmation) {
@@ -1323,14 +947,10 @@ export default function App() {
         } else if (action.type === 'stop_speaking') {
           voiceOrchestrator.stopSpeaking();
           setSphereState('idle');
-        } else if (action.type === 'take_screenshot' || action.type === 'open_vision' || action.type === 'analyze_camera' || action.type === 'start_camera') {
-          setSettingsInitialTab('camera-vision');
+        } else if (action.type === 'take_screenshot' || action.type === 'open_vision' || action.type === 'analyze_camera' || action.type === 'start_camera' || action.type === 'stop_camera') {
+          // Camera/vision module removed — keep handler safe as a no-op navigation to settings
+          setSettingsInitialTab('appearance');
           setSection('settings');
-          if (action.type === 'start_camera') {
-            void visionOrchestrator.startCamera();
-          }
-        } else if (action.type === 'stop_camera') {
-          visionOrchestrator.stopAll();
         } else if (action.type === 'open_settings_models') {
           setSettingsInitialTab('models');
           setSection('settings');
@@ -1564,74 +1184,14 @@ export default function App() {
 
         // Unified fast low-latency V2 pipeline for both text & voice turns
         {
-          const isExplicitVisual = isVisualQuery(text);
-          const hasRecentVisual = visionOrchestrator.hasRecentVisualContext(180_000);
-          const isFollowUpVisual = isVisualFollowUp(text, hasRecentVisual);
-          const shouldCheckVision = isExplicitVisual || isFollowUpVisual;
-          const visionCtx = shouldCheckVision
-            ? visionOrchestrator.captureVisionContextForChat({
-                maxWidth: 640,
-                quality: 0.72,
-                skipIfFreshMs: 1500,
-              })
-            : null;
-
-          // Honest instant reply when user asks to see something right now while camera is OFF
-          if (
-            isExplicitVisual &&
-            visionCtx &&
-            visionCtx.cameraState !== 'active' &&
-            !isFollowUpVisual
-          ) {
-            const camReply =
-              visionCtx.cameraState === 'paused'
-                ? 'Your camera is paused right now. Resume Live Vision so I can see what you’re showing me.'
-                : visionCtx.cameraState === 'error'
-                  ? 'I couldn’t access your camera just now. Check camera permissions in Settings → Vision & Spatial Interface and try again.'
-                  : 'Your camera isn’t active right now. Turn on Live Vision so I can see what you’re showing me.';
-            const assistantMsgId = draftAssistantId ?? createId('msg');
-            setLastAssistantReply(camReply);
-            setThreads((prev) =>
-              prev.map((t) =>
-                t.id === targetThreadId
-                  ? {
-                      ...t,
-                      updatedAt: 'Just now',
-                      preview: camReply,
-                      messages: [
-                        ...t.messages,
-                        {
-                          id: assistantMsgId,
-                          role: 'assistant' as const,
-                          content: camReply,
-                          timestamp: formatTimeShort(),
-                          emotion: 'calmness',
-                          source: 'local' as const,
-                          viaVoice: options?.viaVoice,
-                        },
-                      ],
-                    }
-                  : t,
-              ),
-            );
-            setLiveTaskStatus(null);
-            setActiveBrainCue(null);
-            if (!options?.keepVoiceActive) {
-              setSphereState('idle');
-              setVoiceCaption('');
-            }
-            if (settings.chimeEnabled && !options?.viaVoice) {
-              playSubtleChime('reply');
-            }
-            return {
-              reply: camReply,
-              userEmotion: 'curiosity',
-              jarvisEmotion: 'calmness',
-            };
-          }
-
           const localEmo = detectLocalEmotionSignal(text, emotionRef.current);
-          const hasAttachedFrame = Boolean(visionCtx?.imageDataUrl);
+          // Shift sphere emotion & color immediately on user input (live feedback while thinking)
+          if (settings.autoExpressiveTransitions && !settings.sphereAppearance?.locked) {
+            if (localEmo.sphereExpression && localEmo.sphereExpression !== emotionRef.current) {
+              setEmotion(localEmo.sphereExpression);
+            }
+            setSecondaryEmotion(localEmo.secondaryEmotions[0] ?? null);
+          }
           const assistantMsgId = draftAssistantId ?? createId('msg');
           let v2RouteBrain = 'fast_chat';
           let v2RouteTask = 'chat';
@@ -1699,21 +1259,6 @@ export default function App() {
               detectedUserEmotion: localEmo.userEmotion,
               conversationalIntention: localEmo.jarvisEmotion,
               sphereExpression: localEmo.sphereExpression,
-              cameraState: visionCtx?.cameraState,
-              localVisionContext: visionCtx?.localContext || undefined,
-              visualContextAgeMs: visionCtx?.visualContextAgeMs ?? null,
-              activeDetectors: visionCtx?.activeDetectors,
-              attachments: hasAttachedFrame
-                ? [
-                    {
-                      kind: 'image',
-                      dataUrlOrUrl: visionCtx!.imageDataUrl!,
-                      mimeType: 'image/jpeg',
-                      label: 'live-camera-frame',
-                    },
-                  ]
-                : undefined,
-              privateApproved: hasAttachedFrame ? true : undefined,
               signal: controller.signal,
             },
             {
@@ -1727,13 +1272,9 @@ export default function App() {
                 }
                 // Keep brain name strictly out of the Home UI (shown in Settings only)
                 setLiveTaskStatus({
-                  stage: hasAttachedFrame
-                    ? 'Looking at camera'
-                    : meta.fastPath
-                      ? 'Fast path'
-                      : 'Responding',
+                  stage: meta.fastPath ? 'Fast path' : 'Responding',
                 });
-                setActiveBrainCue(hasAttachedFrame ? 'vision' : null);
+                setActiveBrainCue(null);
 
                 if (meta.action) {
                   if (meta.action.type === 'sphere_color' && meta.action.colors?.length) {
@@ -1841,9 +1382,12 @@ export default function App() {
           // Update sphere expression internally from separated emotion metadata (never shown in chat)
           const doneEmo = v2Res.doneMeta?.emotionState;
           const nextUserEmo = (doneEmo?.detectedUserEmotion || localEmo.userEmotion) as EmotionKey;
-          const nextJarvisEmo = (doneEmo?.conversationalIntention || localEmo.jarvisEmotion) as EmotionKey;
-          if (settings.autoExpressiveTransitions && nextJarvisEmo && nextJarvisEmo !== emotionRef.current) {
-            setEmotion(nextJarvisEmo);
+          const nextJarvisEmo = (doneEmo?.sphereExpression || doneEmo?.conversationalIntention || localEmo.sphereExpression || localEmo.jarvisEmotion) as EmotionKey;
+          if (settings.autoExpressiveTransitions && !settings.sphereAppearance?.locked) {
+            if (nextJarvisEmo && nextJarvisEmo !== emotionRef.current) {
+              setEmotion(nextJarvisEmo);
+            }
+            setSecondaryEmotion(localEmo.secondaryEmotions[0] ?? null);
           }
 
           if (!options?.keepVoiceActive) {
@@ -2539,18 +2083,18 @@ export default function App() {
     }
   }, [stopVoiceSession]);
 
-  // Event-driven sync of workspace/camera/mic/standby state to the Cognitive Core (zero polling)
+  // Event-driven sync of workspace/mic/standby state to the Cognitive Core (zero polling)
   useEffect(() => {
     const timer = window.setTimeout(() => {
       void cognitiveClient.syncContext({
         workspace: section,
-        cameraState: visionState.status === 'active' ? 'active' : 'inactive',
+        cameraState: 'inactive',
         micActive,
         inStandby: wakeStandbyActive && !micActive,
       });
     }, 350);
     return () => window.clearTimeout(timer);
-  }, [section, visionState.status, micActive, wakeStandbyActive]);
+  }, [section, micActive, wakeStandbyActive]);
 
   const handlePositionSaved = useCallback(
     (pos: FloatingPosition) => {
@@ -2589,10 +2133,7 @@ export default function App() {
         >
           <button
             type="button"
-            onClick={() => {
-              if (spatialState.mode !== 'off') spatialStore.setMode('off');
-              setSection('home');
-            }}
+            onClick={() => setSection('home')}
             className="flex min-w-0 items-center gap-3 text-left"
           >
             {/* 4-point crimson star mark */}
@@ -2621,7 +2162,7 @@ export default function App() {
                   VISION
                 </div>
                 <div className="mt-1 truncate text-[10px] text-[#A29BB8]">
-                  Your Spatial AI Assistant
+                  Personal AI Assistant
                 </div>
               </div>
             )}
@@ -2668,34 +2209,18 @@ export default function App() {
                 key={item.key}
                 type="button"
                 onClick={() => {
-                  if (item.key === 'spatial') {
-                    if (spatialState.mode === 'off') {
-                      spatialStore.setMode('hologram', 'Spatial Studio opened');
-                    }
-                    setSection('spatial');
+                  if (item.key === 'education') {
+                    setEducationTab('dashboard');
+                    setEducationOpen(true);
+                    setSection('education');
+                  } else if (item.key === 'chat') {
+                    setEducationOpen(false);
+                    setSection('chat');
+                  } else if (item.key === 'settings') {
+                    setSettingsInitialTab('appearance');
+                    setSection('settings');
                   } else {
-                    if (spatialState.mode !== 'off') {
-                      spatialStore.setMode('off');
-                    }
-                    if (item.key === 'education') {
-                      setEducationTab('dashboard');
-                      setEducationOpen(true);
-                      setSection('education');
-                    } else if (item.key === 'chat') {
-                      setEducationOpen(false);
-                      setSection('chat');
-                    } else if (item.key === 'research') {
-                      setEducationOpen(false);
-                      setSection('research');
-                    } else if (item.key === 'diagnostics') {
-                      setSettingsInitialTab('performance');
-                      setSection('diagnostics');
-                    } else if (item.key === 'settings') {
-                      setSettingsInitialTab('appearance');
-                      setSection('settings');
-                    } else {
-                      setSection(item.key);
-                    }
+                    setSection(item.key);
                   }
                 }}
                 title={settings.sidebarCollapsed ? item.label : undefined}
@@ -2715,14 +2240,7 @@ export default function App() {
                   }`}
                 />
                 {!settings.sidebarCollapsed && (
-                  <>
-                    <span className="flex-1 text-left truncate">{item.label}</span>
-                    {item.badge && (
-                      <span className="rounded-md bg-violet-500/20 px-1.5 py-0.5 text-[10px] font-medium text-violet-300">
-                        {item.badge}
-                      </span>
-                    )}
-                  </>
+                  <span className="flex-1 text-left truncate">{item.label}</span>
                 )}
               </button>
             );
@@ -2859,12 +2377,11 @@ export default function App() {
                   key={item.key}
                   type="button"
                   onClick={() => {
-                    if (item.key === 'spatial') {
-                      if (spatialState.mode === 'off') {
-                        spatialStore.setMode('hologram', 'Spatial Studio opened');
-                      }
-                    } else if (spatialState.mode !== 'off') {
-                      spatialStore.setMode('off');
+                    if (item.key === 'education') {
+                      setEducationTab('dashboard');
+                      setEducationOpen(true);
+                    } else if (item.key === 'chat') {
+                      setEducationOpen(false);
                     }
                     setSection(item.key);
                     setMobileMenuOpen(false);
@@ -2912,6 +2429,7 @@ export default function App() {
         {section === 'home' && (
           <Dashboard
             emotion={emotion}
+            secondaryEmotion={secondaryEmotion}
             sphereState={sphereState}
             audioLevel={audioLevel}
             settings={settings}
@@ -2930,10 +2448,7 @@ export default function App() {
             voiceCaption={voiceCaption}
             openRouterConfigured={openRouterConfigured}
             isOnline={isOnline}
-            cameraActive={visionState.status === 'active'}
-            cameraStateLabel={visionState.continuousState}
             userDisplayName={authUser?.displayName || authUser?.email || null}
-            visionSignal={visionState.sphereSignal}
             brainCue={null}
             liveTaskStatus={liveTaskStatus ? { stage: liveTaskStatus.stage } : null}
             activeProviderInfo={activeProviderInfo}
@@ -2967,14 +2482,12 @@ export default function App() {
             onInterruptSpeech={handleInterruptSpeech}
             onEnterFloatingMode={handleEnterFloatingMode}
             onNavigate={(next) => {
-              if (next === 'spatial' && spatialState.mode === 'off') {
-                spatialStore.setMode('hologram', 'Spatial Studio opened');
-              } else if (next !== 'spatial' && spatialState.mode !== 'off') {
-                spatialStore.setMode('off');
-              }
               if (next === 'diagnostics') {
                 setSettingsInitialTab('performance');
-              } else if (next === 'education') {
+                setSection('settings');
+                return;
+              }
+              if (next === 'education') {
                 setEducationTab('dashboard');
                 setEducationOpen(true);
               } else if (next === 'chat' || next === 'research') {
@@ -2984,24 +2497,7 @@ export default function App() {
             }}
             onOpenDiagnostics={() => {
               setSettingsInitialTab('performance');
-              setSection('diagnostics');
-            }}
-            onToggleCamera={() => {
-              if (visionState.status === 'active') {
-                visionOrchestrator.stopAll();
-              } else {
-                void visionOrchestrator.startCamera(
-                  visionState.settings.camera.primaryDeviceId || undefined,
-                );
-              }
-            }}
-            onOpenHologram={() => {
-              spatialStore.setMode('hologram', 'Hologram Mode activated');
-              setSection('spatial');
-            }}
-            onOpenAr={() => {
-              spatialStore.setMode('ar', 'AR Mode activated');
-              setSection('spatial');
+              setSection('settings');
             }}
             onOpenEducation={(nextTab = 'dashboard', subjId = null) => {
               setEducationTab(nextTab);
@@ -3056,43 +2552,6 @@ export default function App() {
             educationSubjectId={educationSubjectId}
             educationPendingPrompt={educationPendingPrompt}
             onConsumeEducationPrompt={() => setEducationPendingPrompt(null)}
-          />
-        )}
-
-        {section === 'vision' && (
-          <LiveVisionPanel
-            onSaveSummaryToMemory={(summary) => {
-              void handleAddMemory({
-                category: 'reference',
-                title: 'Visual observation',
-                content: summary,
-                sourceLabel: 'Live Vision',
-              });
-            }}
-            onOpenVisionSettings={() => {
-              setSettingsInitialTab('vision');
-              setSection('settings');
-            }}
-          />
-        )}
-
-        {section === 'spatial' && (
-          <SpatialWorkspace
-            spatial={spatialState}
-            spatialManipulation={spatialManipulation}
-            visionSnapshot={visionState.snapshot}
-            cameraStream={visionState.primaryStream}
-            cameraActive={visionState.status === 'active'}
-            onStartCamera={async () => {
-              await visionOrchestrator.startCamera(
-                visionState.settings.camera.primaryDeviceId || undefined,
-              );
-            }}
-            onStopCamera={() => visionOrchestrator.stopAll()}
-            onEmergencyShutdown={() => {
-              visionOrchestrator.stopAll();
-              spatialStore.emergencyShutdown();
-            }}
           />
         )}
 
@@ -3184,130 +2643,6 @@ export default function App() {
           onTriggerVoice={() => void handleToggleConversationMic()}
           onPositionSaved={handlePositionSaved}
         />
-      )}
-
-      {/* Fullscreen Spatial Overlay only when triggered outside Spatial Studio */}
-      {section !== 'spatial' && spatialState.mode === 'hologram' && (
-        <>
-          <HologramViewport
-            spatial={spatialState}
-            spatialManipulation={spatialManipulation}
-            visionSnapshot={visionState.snapshot}
-            cameraActive={visionState.status === 'active'}
-            onToggleCamera={() => {
-              if (visionState.status === 'active') {
-                visionOrchestrator.stopAll();
-              } else {
-                void visionOrchestrator.startCamera(visionState.settings.camera.primaryDeviceId || undefined);
-              }
-            }}
-            onOpenAr={() => spatialStore.setMode('ar', 'Switched to AR Mode')}
-            onEmergencyShutdown={() => {
-              visionOrchestrator.stopAll();
-              spatialStore.emergencyShutdown();
-            }}
-            onClose={() => spatialStore.setMode('off')}
-          />
-          {/* Smoothly docked crimson particle AtomicSphere companion */}
-          <div
-            title="VISION Core — Click to exit Hologram Mode"
-            onClick={() => spatialStore.setMode('off')}
-            className="fixed bottom-4 left-4 z-50 h-20 w-20 cursor-pointer overflow-hidden rounded-full border border-red-500/35 bg-[#050507]/85 shadow-[0_8px_28px_rgba(220,38,38,0.22)] transition-transform hover:scale-105"
-          >
-            <AtomicSphere
-              emotion={emotion}
-              state={sphereState}
-              sizeMultiplier={0.95}
-              animationSpeed={settings.animationSpeed}
-              brightness={settings.sphereBrightness}
-              sphereOpacity={settings.sphereOpacity}
-              energyPulse={settings.sphereEnergyPulse}
-              colorMode={settings.sphereColorMode}
-              customPalette={settings.sphereCustomPalette}
-              appearance={settings.sphereAppearance}
-              particleQuality="low"
-              reducedMotion={settings.reducedMotion}
-              audioLevel={audioLevel}
-              interactive={false}
-              visionSignal={visionState.sphereSignal}
-              variant="compact"
-            />
-          </div>
-        </>
-      )}
-
-      {/* Separate WebXR / Camera-Overlay AR Mode when triggered outside Spatial Studio */}
-      {section !== 'spatial' && spatialState.mode === 'ar' && (
-        <ARViewport
-          spatial={spatialState}
-          cameraStream={visionState.primaryStream}
-          cameraActive={visionState.status === 'active'}
-          onStartCamera={async () => {
-            await visionOrchestrator.startCamera(visionState.settings.camera.primaryDeviceId || undefined);
-          }}
-          onStopCamera={() => visionOrchestrator.stopAll()}
-          onBackToHologram={() => spatialStore.setMode('hologram', 'Returned to Hologram Mode')}
-          onEmergencyShutdown={() => {
-            visionOrchestrator.stopAll();
-            spatialStore.emergencyShutdown();
-          }}
-          onClose={() => spatialStore.setMode('off')}
-        />
-      )}
-
-      {/* Subtle non-pulsating background perception / exclusive sphere control HUD badges */}
-      {(visionState.continuousState !== 'OFF' || sphereControl.active) && (
-        <div className="fixed right-4 top-3 z-[60] flex items-center gap-2 pointer-events-auto">
-          {visionState.continuousState !== 'OFF' && (
-            <button
-              type="button"
-              onClick={() => visionOrchestrator.setPreviewVisible(!visionState.settings.camera.previewVisible)}
-              className="rounded border border-red-500/40 bg-[#0b0708]/95 px-2.5 py-1 font-mono text-[10px] uppercase tracking-wider text-red-100 hover:border-red-400"
-              title="Toggle hidden camera preview (perception continues regardless)"
-            >
-              CAM: {visionState.continuousState}
-              {visionState.snapshot.objects.length > 0 ? ` · ${visionState.snapshot.objects.length} obj` : ''}
-              {visionState.snapshot.animals.length > 0 ? ` · ${visionState.snapshot.animals.length} ani` : ''}
-            </button>
-          )}
-          {sphereControl.active && (
-            <button
-              type="button"
-              onClick={() => sphereControlService.release()}
-              className="rounded border border-red-500/70 bg-red-950/90 px-2.5 py-1 font-mono text-[10px] uppercase tracking-wider text-white hover:bg-red-900"
-              title="Click or say 'Jarvis, release sphere control.' to return control"
-            >
-              SPHERE HAND CONTROL
-            </button>
-          )}
-        </div>
-      )}
-
-      {/* Optional toggleable Camera Preview (HIDDEN by default while background perception runs) */}
-      {visionState.status === 'active' && visionState.settings.camera.previewVisible && (
-        <div className="fixed bottom-4 right-4 z-[65] w-64 overflow-hidden rounded-xl border border-red-500/35 bg-black/95 shadow-2xl">
-          <div className="flex items-center justify-between border-b border-white/[0.08] px-2.5 py-1.5 text-[10px] font-mono text-zinc-300">
-            <span>VISION CAMERA ({visionState.continuousState})</span>
-            <button
-              type="button"
-              onClick={() => visionOrchestrator.setPreviewVisible(false)}
-              className="text-zinc-400 hover:text-white"
-            >
-              Hide
-            </button>
-          </div>
-          <video
-            autoPlay
-            muted
-            playsInline
-            ref={(el) => {
-              if (el && el.srcObject !== visionState.primaryStream) {
-                el.srcObject = visionState.primaryStream;
-              }
-            }}
-            className={`aspect-video w-full object-cover ${visionState.settings.camera.mirror ? 'scale-x-[-1]' : ''}`}
-          />
-        </div>
       )}
 
       {/* Optional First-Time Setup Wizard */}

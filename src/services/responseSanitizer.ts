@@ -79,6 +79,29 @@ export function stripThinkTags(raw: string): string {
     .replace(/<think>[\s\S]*$/gi, '');
 }
 
+/**
+ * Strips robotic AI-slop filler openers & trailing boilerplate from natural prose
+ * while leaving code blocks, quotes, and authentic conversational phrasing untouched.
+ */
+const ROBOTIC_OPENER_REGEX =
+  /^(?:(?:certainly|of course|absolutely|sure thing|great question|excellent question|good question|that's a great question|i'd be happy to help(?: you(?: with that)?)?|i would be happy to help(?: you(?: with that)?)?|i'm happy to help(?: with that)?|happy to help|as an ai(?: language model)?,?\s*(?:i\s+(?:can't|cannot|don't)\s+[^.!?\n]+[.!?])?)[!.,:—-]*\s+)+/i;
+
+const ROBOTIC_CLOSER_REGEX =
+  /\n+(?:let me know if (?:you (?:have any (?:other |more )?questions|need anything else|want me to [^.!?\n]+))|i hope this helps|feel free to ask if [^.!?\n]+)[!.]?\s*$/i;
+
+export function stripAiFillerSlop(raw: string): string {
+  if (!raw || raw.startsWith('```') || raw.startsWith('{')) return raw;
+  let text = raw.replace(ROBOTIC_OPENER_REGEX, '').trimStart();
+  if (text.length > 60 && !text.trimEnd().endsWith('```')) {
+    text = text.replace(ROBOTIC_CLOSER_REGEX, '');
+  }
+  if (text.length > 0 && raw.trimStart() !== text) {
+    // Preserve clean capitalization when an opener was trimmed
+    text = text[0].toUpperCase() + text.slice(1);
+  }
+  return text || raw;
+}
+
 function unescapeJsonStringFragment(raw: string): string {
   let out = '';
   for (let i = 0; i < raw.length; i++) {
@@ -375,8 +398,8 @@ export function extractCleanAssistantReply(raw: string | undefined | null): Clea
     return { reply: NATURAL_FALLBACK_REPLY, metadata: meta, wasStructured: true, malformed: true };
   }
 
-  // Case 4: Plain natural conversational reply
-  return { reply: cleaned, wasStructured: false, malformed: false };
+  // Case 4: Plain natural conversational reply (trimmed of robotic AI-slop openers/closers)
+  return { reply: stripAiFillerSlop(cleaned), wasStructured: false, malformed: false };
 }
 
 /**
@@ -626,131 +649,224 @@ export function detectLocalEmotionSignal(
     };
   }
 
-  // Sarcasm / frustration check before positive keywords
+  // 1. Sarcasm masking frustration (must run before positive keywords)
   if (
     /\b(oh (great|fantastic|wonderful)|love it when|just great)\b.*\b(crash|bug|error|broken|fail|outage|again|down)\b/i.test(lower) ||
-    /\b(frustrat|annoy|stuck|broken|not working|keeps failing|hate this|ugh|damn)\b/i.test(lower)
+    /\b(frustrat|annoy|stuck|broken|not working|keeps failing|keeps crashing|hate this|ugh|damn|wtf|fed up|driving me crazy|sick of)\b/i.test(lower)
   ) {
     return {
       userEmotion: 'frustration',
-      secondaryEmotions: ['anger'],
+      secondaryEmotions: /\b(angry|furious|hate|wtf)\b/i.test(lower) ? ['anger'] : ['determination'],
       jarvisEmotion: 'calmness',
       sphereExpression: 'calmness',
-      confidence: 0.78,
-      reason: 'Detected frustration or sarcasm around an issue.',
+      confidence: 0.8,
+      reason: 'Detected frustration or sarcasm around an issue; staying calm and practical.',
     };
   }
 
-  if (/\b(sad|depress|lonely|miss |heartbreak|crying|upset|hurt|down today)\b/i.test(lower)) {
+  // 2. Sadness / emotional heaviness (English + Hinglish cues)
+  if (/\b(sad|depress|lonely|miss |heartbreak|crying|upset|hurt|down today|feel empty|lost someone|grief|hopeless|bura lag|dukhi|akela)\b/i.test(lower)) {
     return {
       userEmotion: 'sadness',
-      secondaryEmotions: [],
+      secondaryEmotions: /\b(tired|exhausted|drained|heavy)\b/i.test(lower) ? ['concern'] : [],
       jarvisEmotion: 'empathy',
       sphereExpression: 'empathy',
-      confidence: 0.82,
-      reason: 'Detected distress or sadness cues; responding with empathy.',
+      confidence: 0.84,
+      reason: 'Detected distress or sadness cues; responding gently with empathy.',
     };
   }
 
-  if (/\b(scared|afraid|anxious|anxiety|worried|nervous|panic|terrified)\b/i.test(lower)) {
+  // 3. Fear / anxiety / overwhelm
+  if (/\b(scared|afraid|anxious|anxiety|worried|nervous|panic|terrified|overwhelm|stressed|stressing|dread|tension|dar lag|pareshan)\b/i.test(lower)) {
     return {
       userEmotion: 'fear',
       secondaryEmotions: ['concern'],
       jarvisEmotion: 'concern',
       sphereExpression: 'concern',
-      confidence: 0.78,
-      reason: 'Detected worry or anxiety; shifting to reassuring concern.',
+      confidence: 0.8,
+      reason: 'Detected worry, stress, or overwhelm; shifting to grounding reassurance.',
     };
   }
 
-  if (/\b(angry|furious|mad at|pissed|outraged)\b/i.test(lower)) {
+  // 4. Anger / injustice
+  if (/\b(angry|furious|mad at|pissed|outraged|unfair|betrayed|infuriat|gussa)\b/i.test(lower)) {
     return {
       userEmotion: 'anger',
-      secondaryEmotions: [],
+      secondaryEmotions: ['frustration'],
       jarvisEmotion: 'calmness',
       sphereExpression: 'calmness',
       confidence: 0.8,
-      reason: 'Detected anger; responding with calm composure.',
+      reason: 'Detected anger; responding with calm, non-defensive composure.',
     };
   }
 
-  if (/\b(excited|can't wait|awesome|amazing|yay|woohoo|stoked|so pumped|finally worked)\b/i.test(lower)) {
+  // 5. Disgust / ethical aversion
+  if (/\b(disgust|gross|repuls|toxic|unethical|scammy|sickening|revolting)\b/i.test(lower)) {
+    return {
+      userEmotion: 'disgust',
+      secondaryEmotions: ['analytical'],
+      jarvisEmotion: 'calmness',
+      sphereExpression: 'calmness',
+      confidence: 0.72,
+      reason: 'Detected strong aversion or ethical boundary.',
+    };
+  }
+
+  // 6. Surprise
+  if (/\b(whoa|wait what|no way|seriously\?|unbelievable|didn't expect|plot twist|shocked|mind blown|astonish)\b/i.test(lower)) {
+    return {
+      userEmotion: 'surprise',
+      secondaryEmotions: ['curiosity'],
+      jarvisEmotion: 'surprise',
+      sphereExpression: 'surprise',
+      confidence: 0.78,
+      reason: 'Detected surprise or unexpected outcome.',
+    };
+  }
+
+  // 7. Pride / milestone accomplishment
+  if (/\b(proud of|we did it|i did it|shipped it|nailed it|aced|finally built|passed the|got the job|got accepted|pulled it off)\b/i.test(lower)) {
+    return {
+      userEmotion: 'pride',
+      secondaryEmotions: ['happiness'],
+      jarvisEmotion: 'pride',
+      sphereExpression: 'pride',
+      confidence: 0.82,
+      reason: 'Detected meaningful accomplishment or milestone.',
+    };
+  }
+
+  // 8. Excitement / momentum
+  if (/\b(excited|can't wait|awesome|amazing|yay|woohoo|stoked|so pumped|finally worked|let's go|hyped|mazza|zabardast)\b/i.test(lower)) {
     return {
       userEmotion: 'excitement',
       secondaryEmotions: ['happiness'],
       jarvisEmotion: 'excitement',
       sphereExpression: 'excitement',
       confidence: 0.8,
-      reason: 'Detected upbeat enthusiasm.',
+      reason: 'Detected upbeat enthusiasm and momentum.',
     };
   }
 
-  if (/\b(happy|glad|great day|feeling good|thank you|thanks|love this|appreciate)\b/i.test(lower)) {
+  // 9. Happiness / gratitude / relief
+  if (/\b(happy|glad|great day|feeling good|thank you|thanks|love this|appreciate|relieved|phew|khush|shukriya|dhanyavaad)\b/i.test(lower)) {
     return {
       userEmotion: 'happiness',
-      secondaryEmotions: [],
+      secondaryEmotions: /\b(relieved|phew|calm)\b/i.test(lower) ? ['calmness'] : [],
       jarvisEmotion: 'happiness',
       sphereExpression: 'happiness',
-      confidence: 0.72,
-      reason: 'Detected positive sentiment or gratitude.',
+      confidence: 0.74,
+      reason: 'Detected positive sentiment, relief, or gratitude.',
     };
   }
 
-  if (/\b(confused|don't understand|makes no sense|huh|lost me|what do you mean)\b/i.test(lower)) {
+  // 10. Confusion / ambiguity
+  if (/\b(confused|don't understand|makes no sense|huh|lost me|what do you mean|unclear|samajh nahi)\b/i.test(lower)) {
     return {
       userEmotion: 'confusion',
       secondaryEmotions: ['curiosity'],
       jarvisEmotion: 'curiosity',
       sphereExpression: 'curiosity',
-      confidence: 0.75,
-      reason: 'Detected confusion; adopting curious explanatory posture.',
+      confidence: 0.76,
+      reason: 'Detected confusion; adopting patient, clarifying posture.',
     };
   }
 
-  if (/\b(haha|lol|lmao|funny|joke|kidding)\b/i.test(lower)) {
+  // 11. Amusement / playfulness
+  if (/\b(haha|lol|lmao|rofl|funny|joke|kidding|pun intended|hehe)\b/i.test(lower)) {
     return {
       userEmotion: 'amusement',
       secondaryEmotions: ['playfulness'],
       jarvisEmotion: 'playfulness',
       sphereExpression: 'playfulness',
-      confidence: 0.74,
+      confidence: 0.75,
       reason: 'Detected humor or lighthearted tone.',
     };
   }
 
-  if (/\b(tired|sleepy|exhausted|goodnight|good night|heading to bed)\b/i.test(lower)) {
+  // 12. Fatigue / wind-down
+  if (/\b(tired|sleepy|exhausted|drained|goodnight|good night|heading to bed|burnt? out|thak gaya|thak gayi|neend)\b/i.test(lower)) {
     return {
       userEmotion: 'sleepiness',
-      secondaryEmotions: [],
+      secondaryEmotions: ['calmness'],
       jarvisEmotion: 'calmness',
       sphereExpression: 'sleepiness',
-      confidence: 0.76,
-      reason: 'Detected fatigue cues.',
+      confidence: 0.78,
+      reason: 'Detected fatigue or wind-down cues.',
     };
   }
 
+  // 13. Concern / risk check
+  if (/\b(is this safe|risk|deadline|might break|worried about|what if it fails|backup|security)\b/i.test(lower)) {
+    return {
+      userEmotion: 'concern',
+      secondaryEmotions: ['analytical'],
+      jarvisEmotion: 'concern',
+      sphereExpression: 'concern',
+      confidence: 0.68,
+      reason: 'Detected risk-awareness or cautious planning.',
+    };
+  }
+
+  // 14. Determination / push through
+  if (/\b(let's fix|won't give up|push through|lock in|focus mode|let's build|let's ship|make it work|get it done)\b/i.test(lower)) {
+    return {
+      userEmotion: 'determination',
+      secondaryEmotions: ['focus'],
+      jarvisEmotion: 'determination',
+      sphereExpression: 'determination',
+      confidence: 0.72,
+      reason: 'Detected resolute, action-oriented intent.',
+    };
+  }
+
+  // 15. Analytical / engineering / reasoning
   if (
-    isVisualQuery(lower) ||
-    /\b(debug|algorithm|architecture|code|equation|compare|analyze|analyse|prove|benchmark|why|how does)\b/i.test(lower)
+    /\b(debug|algorithm|architecture|code|equation|compare|analyze|analyse|prove|benchmark|trade-?off|optimi[sz]e|refactor|typescript|python|sql|api|error|stack trace)\b/i.test(lower)
   ) {
     return {
       userEmotion: 'curiosity',
-      secondaryEmotions: [],
+      secondaryEmotions: ['focus'],
       jarvisEmotion: 'analytical',
       sphereExpression: 'analytical',
-      confidence: 0.68,
-      reason: 'Analytical or visual inspection query.',
+      confidence: 0.72,
+      reason: 'Analytical or technical problem-solving query.',
     };
   }
 
-  if (lower.endsWith('?')) {
+  // 16. Deep contemplation / open decision
+  if (/\b(should i|what should|think through|decide|pros and cons|perspective|advice|meaning of|reflect)\b/i.test(lower)) {
+    return {
+      userEmotion: 'curiosity',
+      secondaryEmotions: ['empathy'],
+      jarvisEmotion: 'thinking',
+      sphereExpression: 'thinking',
+      confidence: 0.66,
+      reason: 'Thoughtful decision or reflective question.',
+    };
+  }
+
+  // 17. Direct focus commands / short task execution
+  if (/\b(quick|briefly|tldr|tl;dr|just give me|step by step|summarize|summarise|fix this|rewrite)\b/i.test(lower)) {
+    return {
+      userEmotion: 'neutral',
+      secondaryEmotions: ['analytical'],
+      jarvisEmotion: 'focus',
+      sphereExpression: 'focus',
+      confidence: 0.64,
+      reason: 'Concise task-focused request.',
+    };
+  }
+
+  // 18. Questions → Curious
+  if (lower.endsWith('?') || /^(what|why|how|when|where|who|which|can|could|would|do|does|is|are)\b/i.test(lower)) {
     return {
       userEmotion: 'curiosity',
       secondaryEmotions: [],
-      jarvisEmotion: 'focus',
+      jarvisEmotion: 'curiosity',
       sphereExpression: 'curiosity',
-      confidence: 0.58,
-      reason: 'Question detected; attentive focus.',
+      confidence: 0.6,
+      reason: 'Question detected; attentive curiosity.',
     };
   }
 

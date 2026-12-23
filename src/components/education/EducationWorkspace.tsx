@@ -70,8 +70,6 @@ import {
   updateSubject,
 } from '../../services/education/educationClient';
 import { sanitizeForSpeech } from '../../services/responseSanitizer';
-import { spatialStore } from '../../services/spatial/spatialStore';
-import type { HologramPresetId } from '../../services/spatial/hologramModels';
 import { MessageMarkdown } from '../chat/MessageMarkdown';
 import { ChatDropZone, ChatUploadButton, ChatUploadChips } from './ChatUploadBar';
 import { EducationSettingsView } from './EducationSettingsView';
@@ -331,10 +329,8 @@ export const EducationWorkspace: React.FC<EducationWorkspaceProps> = ({
     }
   };
 
-  const handleVisualize = (preset: string, label: string) => {
-    spatialStore.updateObject({ preset: preset as HologramPresetId });
-    spatialStore.setMode('hologram', `Visualizing ${label} from Education Mode`);
-    onClose(false);
+  const handleVisualize = (_preset: string, label: string) => {
+    showNotice(`3D hologram mode has been removed. Ask the tutor to explain "${label}" step-by-step instead.`);
   };
 
   const handlePauseAndExit = async () => {

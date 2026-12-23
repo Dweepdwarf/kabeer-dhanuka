@@ -1,6 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  CameraOff,
   Check,
   Loader2,
   Menu,
@@ -14,7 +13,6 @@ import {
   X,
 } from 'lucide-react';
 import type { MicPrivacyInfo } from '../services/voiceEngine';
-import { visionOrchestrator } from '../services/vision/VisionOrchestrator';
 import type {
   EmotionKey,
   GestureBinding,
@@ -74,7 +72,6 @@ export type SettingsTab =
   | 'general'
   | 'appearance'
   | 'animation'
-  | 'vision'
   | 'voice'
   | 'voice-intel'
   | 'emotions'
@@ -85,11 +82,7 @@ export type SettingsTab =
   | 'security'
   | 'connections'
   | 'workflows'
-  | 'api-secrets'
-  | 'camera-vision'
-  | 'spatial'
-  | 'hologram'
-  | 'ar';
+  | 'api-secrets';
 
 type SaveIndicatorState = 'idle' | 'saving' | 'saved' | 'error';
 
@@ -113,15 +106,21 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
   onRunSphereCommand,
   initialTab,
 }) => {
-  const [section, setSection] = useState<SettingsSectionId>(() => mapLegacyTabToSection(initialTab));
+  const [section, setSection] = useState<'account' | 'intelligence' | 'voice' | 'integrations' | 'appearance' | 'system'>(() => mapLegacyTabToSection(initialTab));
   const [voiceSubTab, setVoiceSubTab] = useState<string | undefined>(undefined);
-  const [generalSubTab, setGeneralSubTab] = useState<'appearance' | 'overview'>('appearance');
-  const [intelSubTab, setIntelSubTab] = useState<'models' | 'education'>('models');
-  const [memorySubTab, setMemorySubTab] = useState<'recall' | 'database'>(() =>
-    initialTab === 'database' ? 'database' : 'recall',
+  const [accountSubTab, setAccountSubTab] = useState<'database' | 'memory'>(() =>
+    initialTab === 'privacy' ? 'memory' : 'database',
   );
-  const [automationSubTab, setAutomationSubTab] = useState<'desktop' | 'workflows'>(() =>
-    initialTab === 'workflows' ? 'workflows' : 'desktop',
+  const [intelSubTab, setIntelSubTab] = useState<'models' | 'cognitive' | 'education'>('models');
+  const [integrationsSubTab, setIntegrationsSubTab] = useState<'apps' | 'desktop' | 'workflows'>(() =>
+    initialTab === 'workflows' ? 'workflows' : 'apps',
+  );
+  const [systemSubTab, setSystemSubTab] = useState<'overview' | 'diagnostics' | 'security' | 'about'>(() =>
+    initialTab === 'security' || initialTab === 'api-secrets' || initialTab === 'vault'
+      ? 'security'
+      : initialTab === 'performance' || initialTab === 'latency' || initialTab === 'logs'
+        ? 'diagnostics'
+        : 'overview',
   );
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
 
@@ -203,19 +202,43 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
   }, [mobileNavOpen, quickOpen, searchOpen]);
 
   const navigate = useCallback((nextSection: SettingsSectionId, subTab?: string) => {
-    setSection(nextSection);
-    if (nextSection === 'voice') setVoiceSubTab(subTab);
-    if (nextSection === 'appearance' && (subTab === 'appearance' || subTab === 'overview')) {
-      setGeneralSubTab(subTab);
+    const resolved: 'account' | 'intelligence' | 'voice' | 'integrations' | 'appearance' | 'system' =
+      nextSection === 'memory' || nextSection === 'database-sync' || nextSection === 'account'
+        ? 'account'
+        : nextSection === 'cognitive' || nextSection === 'education' || nextSection === 'intelligence'
+          ? 'intelligence'
+          : nextSection === 'voice'
+            ? 'voice'
+            : nextSection === 'pc' || nextSection === 'workflows' || nextSection === 'integrations'
+              ? 'integrations'
+              : nextSection === 'appearance'
+                ? 'appearance'
+                : 'system';
+
+    setSection(resolved);
+    if (resolved === 'account') {
+      if (subTab === 'database' || subTab === 'memory') setAccountSubTab(subTab);
+      else if (nextSection === 'memory') setAccountSubTab('memory');
+      else if (nextSection === 'database-sync') setAccountSubTab('database');
     }
-    if (nextSection === 'intelligence' && (subTab === 'models' || subTab === 'education')) {
-      setIntelSubTab(subTab);
+    if (resolved === 'intelligence') {
+      if (subTab === 'models' || subTab === 'cognitive' || subTab === 'education') setIntelSubTab(subTab);
+      else if (nextSection === 'cognitive') setIntelSubTab('cognitive');
+      else if (nextSection === 'education') setIntelSubTab('education');
     }
-    if (nextSection === 'memory' && (subTab === 'recall' || subTab === 'database')) {
-      setMemorySubTab(subTab);
+    if (resolved === 'voice') setVoiceSubTab(subTab);
+    if (resolved === 'integrations') {
+      if (subTab === 'apps' || subTab === 'desktop' || subTab === 'workflows') setIntegrationsSubTab(subTab);
+      else if (nextSection === 'pc') setIntegrationsSubTab('desktop');
+      else if (nextSection === 'workflows') setIntegrationsSubTab('workflows');
     }
-    if (nextSection === 'pc' && (subTab === 'desktop' || subTab === 'workflows')) {
-      setAutomationSubTab(subTab);
+    if (resolved === 'system') {
+      if (subTab === 'overview' || subTab === 'diagnostics' || subTab === 'security' || subTab === 'about') {
+        setSystemSubTab(subTab);
+      } else if (nextSection === 'diagnostics') setSystemSubTab('diagnostics');
+      else if (nextSection === 'security') setSystemSubTab('security');
+      else if (nextSection === 'about') setSystemSubTab('about');
+      else if (nextSection === 'command-centre') setSystemSubTab('overview');
     }
     setMobileNavOpen(false);
     setSearchOpen(false);
@@ -290,23 +313,13 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
     }
   };
 
-  const handleEmergencyCameraKill = async () => {
-    try {
-      visionOrchestrator.stopAll();
-    } catch {
-      // continue to server kill switch
-    }
+  const handleEmergencyStopAll = async () => {
     await fetch('/api/integrations/emergency-stop', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ reason: 'Emergency stop triggered from Quick Settings.' }),
     }).catch(() => {});
-    await fetch('/api/phase6/kill-switch', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ engaged: true }),
-    }).catch(() => {});
-    setQuickNotice('Emergency stop engaged: camera, AI queue & automation halted.');
+    setQuickNotice('Emergency stop engaged: AI queue & automation halted.');
   };
 
   const handleWrappedUpdateSettings = useCallback(
@@ -500,51 +513,45 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
         {/* Responsive section content */}
         <main className="min-h-0 flex-1 overflow-y-auto px-5 py-7 md:px-10 md:py-9">
           <div className="mx-auto w-full max-w-5xl">
-            {(section === 'appearance' || section === 'command-centre') && (
+            {section === 'account' && (
               <div className="space-y-6">
                 <SubTabBar
                   items={[
-                    { id: 'appearance', label: 'Appearance & Sphere Studio' },
-                    { id: 'overview', label: 'System Overview' },
+                    { id: 'database', label: 'Neon & Backups' },
+                    { id: 'memory', label: 'Memory & Privacy' },
                   ]}
-                  active={generalSubTab}
-                  onSelect={(id) => setGeneralSubTab(id as 'appearance' | 'overview')}
+                  active={accountSubTab}
+                  onSelect={(id) => setAccountSubTab(id as 'database' | 'memory')}
                 />
-                {generalSubTab === 'appearance' ? (
-                  <AppearanceExperienceView
-                    settings={settings}
-                    emotion={emotion}
-                    sphereState={sphereState}
-                    onUpdateSettings={handleWrappedUpdateSettings}
-                    onRunSphereCommand={onRunSphereCommand}
-                  />
+                {accountSubTab === 'database' ? (
+                  <DatabaseSettingsSection />
                 ) : (
-                  <CommandCentreView micActive={micActive} onNavigate={navigate} />
+                  <MemorySyncPanel />
                 )}
               </div>
             )}
-            {(section === 'intelligence' || section === 'education') && (
+            {section === 'intelligence' && (
               <div className="space-y-6">
                 <SubTabBar
                   items={[
-                    { id: 'models', label: 'Models & 22 Brains' },
+                    { id: 'models', label: 'Models & Providers' },
+                    { id: 'cognitive', label: 'Cognitive' },
                     { id: 'education', label: 'Learning Mode' },
                   ]}
                   active={intelSubTab}
-                  onSelect={(id) => setIntelSubTab(id as 'models' | 'education')}
+                  onSelect={(id) => setIntelSubTab(id as 'models' | 'cognitive' | 'education')}
                 />
                 {intelSubTab === 'models' ? (
                   <IntelligenceView
-                    onOpenSecurity={() => navigate('security')}
+                    onOpenSecurity={() => navigate('system', 'security')}
                     onSaveStateChange={handleSaveStateChange}
                   />
+                ) : intelSubTab === 'cognitive' ? (
+                  <CognitiveSettingsView onSaveStateChange={handleSaveStateChange} />
                 ) : (
                   <EducationSettingsView onSaveStateChange={handleSaveStateChange} />
                 )}
               </div>
-            )}
-            {section === 'cognitive' && (
-              <CognitiveSettingsView onSaveStateChange={handleSaveStateChange} />
             )}
             {section === 'voice' && (
               <VoicePersonalityView
@@ -552,119 +559,75 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
                 settings={settings}
                 onUpdateSettings={handleWrappedUpdateSettings}
                 onCredentialsChanged={onCredentialsChanged}
-                onOpenSecurity={() => navigate('security')}
+                onOpenSecurity={() => navigate('system', 'security')}
                 onSaveStateChange={handleSaveStateChange}
               />
             )}
-            {(section === 'memory' || section === 'database-sync') && (
-              <div className="space-y-6">
-                <SubTabBar
-                  items={[
-                    { id: 'recall', label: 'Memory & Privacy' },
-                    { id: 'database', label: 'Database & Backup' },
-                  ]}
-                  active={memorySubTab}
-                  onSelect={(id) => setMemorySubTab(id as 'recall' | 'database')}
-                />
-                {memorySubTab === 'recall' ? (
-                  <div className="space-y-6">
-                    <div className="border-b border-white/[0.068] pb-5">
-                      <p className="text-[11px] font-medium uppercase tracking-[0.14em] text-[#8B8B96]">
-                        Local Persistence
-                      </p>
-                      <h2 className="mt-1.5 text-[24px] font-semibold tracking-[-0.025em] text-[#F2F2F5]">
-                        Memory &amp; Personalization
-                      </h2>
-                      <p className="mt-1.5 text-[13px] text-[#8B8B96]">
-                        Review, search, edit, export, and control long-term memory records and private mode.
-                      </p>
-                    </div>
-                    <MemorySyncPanel />
-                  </div>
-                ) : (
-                  <div className="space-y-6">
-                    <div className="border-b border-white/[0.068] pb-5">
-                      <p className="text-[11px] font-medium uppercase tracking-[0.14em] text-[#8B8B96]">
-                        Storage &amp; Sync
-                      </p>
-                      <h2 className="mt-1.5 text-[24px] font-semibold tracking-[-0.025em] text-[#F2F2F5]">
-                        Database &amp; Backups
-                      </h2>
-                      <p className="mt-1.5 text-[13px] text-[#8B8B96]">
-                        Local SQLite storage, optional Neon PostgreSQL sync, and backup/restore bundles.
-                      </p>
-                    </div>
-                    <DatabaseSettingsSection />
-                  </div>
-                )}
-              </div>
-            )}
             {section === 'integrations' && (
-              <IntegrationsCentrePanel
-                onOpenKeyVault={() => navigate('security')}
-                onOpenDatabase={() => navigate('memory', 'database')}
-              />
-            )}
-            {(section === 'pc' || section === 'workflows') && (
               <div className="space-y-6">
                 <SubTabBar
                   items={[
-                    { id: 'desktop', label: 'Desktop Control' },
-                    { id: 'workflows', label: 'Cross-App Workflows' },
+                    { id: 'apps', label: 'Connected Apps' },
+                    { id: 'desktop', label: 'PC Control' },
+                    { id: 'workflows', label: 'Workflows' },
                   ]}
-                  active={automationSubTab}
-                  onSelect={(id) => setAutomationSubTab(id as 'desktop' | 'workflows')}
+                  active={integrationsSubTab}
+                  onSelect={(id) => setIntegrationsSubTab(id as 'apps' | 'desktop' | 'workflows')}
                 />
-                {automationSubTab === 'desktop' ? (
-                  <div className="space-y-6">
-                    <div className="border-b border-white/[0.068] pb-5">
-                      <p className="text-[11px] font-medium uppercase tracking-[0.14em] text-[#8B8B96]">
-                        Desktop Operator
-                      </p>
-                      <h2 className="mt-1.5 text-[24px] font-semibold tracking-[-0.025em] text-[#F2F2F5]">
-                        PC &amp; Automation
-                      </h2>
-                      <p className="mt-1.5 text-[13px] text-[#8B8B96]">
-                        Policy-gated system permissions, file access controls, automation audit chain, and kill switch.
-                      </p>
-                    </div>
-                    <PcControlPanel />
-                  </div>
+                {integrationsSubTab === 'apps' ? (
+                  <IntegrationsCentrePanel
+                    onOpenKeyVault={() => navigate('system', 'security')}
+                    onOpenDatabase={() => navigate('account', 'database')}
+                  />
+                ) : integrationsSubTab === 'desktop' ? (
+                  <PcControlPanel />
                 ) : (
                   <WorkflowsPanel />
                 )}
               </div>
             )}
-            {section === 'security' && (
+            {section === 'appearance' && (
+              <AppearanceExperienceView
+                settings={settings}
+                emotion={emotion}
+                sphereState={sphereState}
+                onUpdateSettings={handleWrappedUpdateSettings}
+                onRunSphereCommand={onRunSphereCommand}
+              />
+            )}
+            {section === 'system' && (
               <div className="space-y-6">
-                <div className="border-b border-white/[0.08] pb-5">
-                  <p className="text-[11px] font-medium uppercase tracking-[0.14em] text-[#A29BB8]">
-                    Desktop Safety &amp; Providers
-                  </p>
-                  <h2 className="mt-1.5 font-[var(--font-display)] text-[24px] font-semibold tracking-[-0.025em] text-white">
-                    Privacy &amp; Safety
-                  </h2>
-                  <p className="mt-1.5 text-[13px] text-[#9891AF]">
-                    Manage active AI routing, encrypted local vault status, config export, and safety controls. API keys are managed server-side via environment variables or only when needed.
-                  </p>
-                </div>
-                <AiProvidersPanel />
-                <SecuritySettingsSection onCredentialsChanged={onCredentialsChanged} />
+                <SubTabBar
+                  items={[
+                    { id: 'overview', label: 'Overview' },
+                    { id: 'diagnostics', label: 'Diagnostics' },
+                    { id: 'security', label: 'Privacy & Safety' },
+                    { id: 'about', label: 'About & Wizard' },
+                  ]}
+                  active={systemSubTab}
+                  onSelect={(id) => setSystemSubTab(id as 'overview' | 'diagnostics' | 'security' | 'about')}
+                />
+                {systemSubTab === 'overview' ? (
+                  <CommandCentreView micActive={micActive} onNavigate={navigate} />
+                ) : systemSubTab === 'diagnostics' ? (
+                  <PerformanceDiagnosticsView
+                    settings={settings}
+                    onUpdateSettings={handleWrappedUpdateSettings}
+                  />
+                ) : systemSubTab === 'security' ? (
+                  <div className="space-y-6">
+                    <AiProvidersPanel />
+                    <SecuritySettingsSection onCredentialsChanged={onCredentialsChanged} />
+                  </div>
+                ) : (
+                  <AboutVisionView
+                    settings={settings}
+                    onUpdateSettings={handleWrappedUpdateSettings}
+                    onResetAll={onResetAll}
+                    onOpenSetupWizard={onOpenSetupWizard}
+                  />
+                )}
               </div>
-            )}
-            {section === 'diagnostics' && (
-              <PerformanceDiagnosticsView
-                settings={settings}
-                onUpdateSettings={handleWrappedUpdateSettings}
-              />
-            )}
-            {section === 'about' && (
-              <AboutVisionView
-                settings={settings}
-                onUpdateSettings={handleWrappedUpdateSettings}
-                onResetAll={onResetAll}
-                onOpenSetupWizard={onOpenSetupWizard}
-              />
             )}
           </div>
         </main>
@@ -794,10 +757,10 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
               <div className="pt-4 border-t border-white/[0.068]">
                 <button
                   type="button"
-                  onClick={() => void handleEmergencyCameraKill()}
+                  onClick={() => void handleEmergencyStopAll()}
                   className="flex w-full items-center justify-center gap-2 rounded-lg border border-[#DC2626]/50 bg-[#DC2626]/15 px-3.5 py-2.5 text-[12px] font-medium text-red-200 transition hover:bg-[#DC2626]/25"
                 >
-                  <CameraOff className="h-4 w-4" />
+                  <ShieldAlert className="h-4 w-4" />
                   Emergency Stop (All)
                 </button>
                 {quickNotice && (

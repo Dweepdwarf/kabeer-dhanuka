@@ -3,33 +3,22 @@ import {
   ArrowLeft,
   ArrowRight,
   CheckCircle2,
-  Database,
-  KeyRound,
+  Cloud,
+  Copy,
+  HardDrive,
+  Laptop,
   Loader2,
-  ShieldCheck,
   X,
   XCircle,
 } from 'lucide-react';
 import {
+  fetchCredentialsOverview,
   saveNeonCredentials,
   saveProviderApiKey,
   testNeonConnection,
 } from '../services/aiClient';
-import {
-  auth,
-  getCachedGoogleAccessToken,
-  signInWithGoogle,
-} from '../lib/firebase';
-import {
-  downloadEncryptedVaultFromDrive,
-  testDriveAppDataConnection,
-  uploadEncryptedVaultToDrive,
-} from '../services/googleDriveVaultClient';
-import {
-  initVaultV2,
-  restoreVaultV2,
-  testOpenRouterKeyV2,
-} from '../services/phase1Client';
+import { auth, signInWithGoogle } from '../lib/firebase';
+import { testOpenRouterKeyV2 } from '../services/phase1Client';
 import type { EmotionKey, JarvisSettings } from '../types/jarvis';
 
 interface SetupWizardProps {
@@ -41,85 +30,106 @@ interface SetupWizardProps {
   onComplete: () => void;
 }
 
-const STEP_TITLES = [
-  'Connect your AI provider',
-  'Enable NEON cloud memory',
-  'Secure your VISION account',
-];
+type ModeChoice = 'web' | 'neon' | 'desktop';
+
+const PC_AGENT_CMD = 'cd pc_agent && python -m venv .venv && .\\.venv\\Scripts\\activate && pip install -r requirements.txt && python tray_and_startup.py';
 
 export const SetupWizard: React.FC<SetupWizardProps> = ({
   open,
   onClose,
   onComplete,
 }) => {
-  const [step, setStep] = useState(0);
+  const [step, setStep] = useState<0 | 1>(0);
+  const [mode, setMode] = useState<ModeChoice>('web');
 
-  // Step 1: OpenRouter API key
+  // Step 1: Google sign-in + AI status auto-detect
+  const [googleEmail, setGoogleEmail] = useState<string | null>(null);
+  const [googleBusy, setGoogleBusy] = useState(false);
+  const [googleNote, setGoogleNote] = useState<{ ok: boolean; text: string } | null>(null);
+  const [aiConfiguredLabel, setAiConfiguredLabel] = useState<string | null>(null);
   const [orKey, setOrKey] = useState('');
   const [orBusy, setOrBusy] = useState(false);
   const [orResult, setOrResult] = useState<{ ok: boolean; text: string } | null>(null);
 
-  // Step 2: Neon connection string
+  // Step 2: Optional Neon URL or PC Agent copy
   const [neonUrl, setNeonUrl] = useState('');
   const [neonBusy, setNeonBusy] = useState(false);
   const [neonResult, setNeonResult] = useState<{ ok: boolean; text: string } | null>(null);
-
-  // Step 3: Google sign-in + AES-256-GCM vault
-  const [googleEmail, setGoogleEmail] = useState<string | null>(null);
-  const [googleBusy, setGoogleBusy] = useState(false);
-  const [googleResult, setGoogleResult] = useState<{ ok: boolean; text: string } | null>(null);
-  const [recoveryPhrase, setRecoveryPhrase] = useState<string | null>(null);
-  const [restorePhraseInput, setRestorePhraseInput] = useState('');
-  const [hasRemoteVault, setHasRemoteVault] = useState(false);
+  const [copiedCmd, setCopiedCmd] = useState(false);
 
   useEffect(() => {
     if (!open) return;
     setStep(0);
     setOrResult(null);
     setNeonResult(null);
-    setGoogleResult(null);
-    setRecoveryPhrase(null);
-    setRestorePhraseInput('');
+    setGoogleNote(null);
+    setCopiedCmd(false);
     setGoogleEmail(auth.currentUser?.email ?? null);
+
+    void fetchCredentialsOverview()
+      .then((res) => {
+        const providers = (res as { providers?: Record<string, { configured?: boolean }> }).providers ?? {};
+        const ready: string[] = [];
+        if (providers.openrouter?.configured) ready.push('OpenRouter');
+        if (providers.nvidia?.configured) ready.push('NVIDIA Direct');
+        if (providers.gemini?.configured) ready.push('Gemini');
+        setAiConfiguredLabel(ready.length > 0 ? ready.join(', ') : null);
+      })
+      .catch(() => setAiConfiguredLabel(null));
   }, [open]);
 
   if (!open) return null;
 
-  const handleTestOpenRouter = async () => {
+  const handleGoogleSignIn = async () => {
+    setGoogleBusy(true);
+    setGoogleNote(null);
+    try {
+      const cred = await signInWithGoogle();
+      setGoogleEmail(cred.user.email ?? 'Signed in');
+      setGoogleNote({ ok: true, text: `Signed in as ${cred.user.email ?? 'Google account'}.` });
+    } catch (err) {
+      setGoogleNote({ ok: false, text: err instanceof Error ? err.message : 'Google sign-in failed.' });
+    } finally {
+      setGoogleBusy(false);
+    }
+  };
+
+  const handleSaveOpenRouter = async () => {
+    if (!orKey.trim()) return;
     setOrBusy(true);
     setOrResult(null);
     try {
       const res = await testOpenRouterKeyV2(orKey.trim());
-      setOrResult({ ok: res.ok, text: res.message });
-      if (res.ok && orKey.trim()) {
+      if (res.ok) {
         await saveProviderApiKey('openrouter', orKey.trim());
+        setAiConfiguredLabel('OpenRouter');
+        setOrKey('');
       }
+      setOrResult({ ok: res.ok, text: res.message });
     } catch (err) {
-      setOrResult({ ok: false, text: err instanceof Error ? err.message : 'Test failed.' });
+      setOrResult({ ok: false, text: err instanceof Error ? err.message : 'Failed to verify key.' });
     } finally {
       setOrBusy(false);
     }
   };
 
-  const handleTestNeon = async () => {
+  const handleConnectNeon = async () => {
+    const clean = neonUrl.trim();
+    if (!clean) return;
     setNeonBusy(true);
     setNeonResult(null);
     try {
-      if (!neonUrl.trim()) {
-        setNeonResult({ ok: false, text: 'Enter a Neon Postgres connection string to test.' });
+      const test = await testNeonConnection(clean);
+      if (!test.ok || !test.neon.connected) {
+        setNeonResult({ ok: false, text: test.neon.error || 'Could not reach Neon PostgreSQL.' });
         return;
       }
-      const res = await testNeonConnection(neonUrl.trim());
-      const ok = Boolean(res.ok && res.neon.connected);
+      await saveNeonCredentials(clean);
+      setNeonUrl('');
       setNeonResult({
-        ok,
-        text: ok
-          ? `Connected to Neon Postgres successfully${res.neon.latencyMs ? ` (${res.neon.latencyMs} ms)` : ''}.`
-          : res.neon.error || 'Connection failed.',
+        ok: true,
+        text: `Connected to Neon${test.neon.latencyMs ? ` (${test.neon.latencyMs} ms)` : ''} and synced your account.`,
       });
-      if (ok) {
-        await saveNeonCredentials(neonUrl.trim());
-      }
     } catch (err) {
       setNeonResult({ ok: false, text: err instanceof Error ? err.message : 'Connection failed.' });
     } finally {
@@ -127,303 +137,221 @@ export const SetupWizard: React.FC<SetupWizardProps> = ({
     }
   };
 
-  const handleGoogleSignInAndTest = async () => {
-    setGoogleBusy(true);
-    setGoogleResult(null);
+  const handleCopyCmd = async () => {
     try {
-      const cred = await signInWithGoogle();
-      setGoogleEmail(cred.user.email ?? 'Signed in');
-      const token = getCachedGoogleAccessToken() ?? '';
-      const driveTest = await testDriveAppDataConnection(token);
-      setHasRemoteVault(driveTest.hasRemoteVault);
-      setGoogleResult({ ok: driveTest.ok, text: driveTest.message });
-    } catch (err) {
-      setGoogleResult({
-        ok: false,
-        text: err instanceof Error ? err.message : 'Google sign-in failed.',
-      });
-    } finally {
-      setGoogleBusy(false);
-    }
-  };
-
-  const handleCreateVaultAndUpload = async () => {
-    setGoogleBusy(true);
-    setGoogleResult(null);
-    try {
-      const { recoveryPhrase: phrase, encryptedBundle } = await initVaultV2({
-        openRouterApiKey: orKey.trim(),
-        neonDatabaseUrl: neonUrl.trim(),
-      });
-      setRecoveryPhrase(phrase);
-
-      const token = getCachedGoogleAccessToken();
-      if (token) {
-        await uploadEncryptedVaultToDrive(token, encryptedBundle);
-        setGoogleResult({
-          ok: true,
-          text: 'Vault encrypted (AES-256-GCM) and uploaded to Google Drive appDataFolder. Save your one-time recovery phrase below.',
-        });
-      } else {
-        setGoogleResult({
-          ok: true,
-          text: 'Local AES-256-GCM vault created. Sign in with Google to sync it to Drive appDataFolder.',
-        });
-      }
-    } catch (err) {
-      setGoogleResult({
-        ok: false,
-        text: err instanceof Error ? err.message : 'Failed to create encrypted vault.',
-      });
-    } finally {
-      setGoogleBusy(false);
-    }
-  };
-
-  const handleRestoreFromDrive = async () => {
-    setGoogleBusy(true);
-    setGoogleResult(null);
-    try {
-      const token = getCachedGoogleAccessToken() ?? '';
-      if (!token) throw new Error('Sign in with Google first.');
-      const bundle = await downloadEncryptedVaultFromDrive(token);
-      if (!bundle) throw new Error('No encrypted vault found in Google Drive appDataFolder.');
-      await restoreVaultV2({
-        recoveryPhrase: restorePhraseInput.trim(),
-        encryptedBundle: bundle,
-      });
-      setGoogleResult({
-        ok: true,
-        text: 'Encrypted vault downloaded and unlocked successfully.',
-      });
-    } catch (err) {
-      setGoogleResult({
-        ok: false,
-        text: err instanceof Error ? err.message : 'Vault restore failed.',
-      });
-    } finally {
-      setGoogleBusy(false);
+      await navigator.clipboard.writeText(PC_AGENT_CMD);
+      setCopiedCmd(true);
+      window.setTimeout(() => setCopiedCmd(false), 2000);
+    } catch {
+      // Clipboard unavailable
     }
   };
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm">
-      <div className="w-full max-w-xl overflow-hidden rounded-3xl border border-red-500/20 bg-[#09090d] shadow-[0_30px_100px_rgba(0,0,0,.65)]">
-        <div className="flex items-center justify-between border-b border-white/[0.07] bg-gradient-to-r from-red-950/30 to-transparent px-6 py-5">
+      <div className="w-full max-w-lg overflow-hidden rounded-2xl border border-white/[0.1] bg-[#0B0A10] shadow-2xl">
+        <div className="flex items-center justify-between border-b border-white/[0.08] px-6 py-4">
           <div>
-            <div className="text-[10px] font-semibold uppercase tracking-[.2em] text-red-300/70">
-              VISION INITIALISATION · STEP {step + 1} OF 3
-            </div>
-            <h2 className="mt-1 text-xl font-semibold tracking-tight text-[#F2F2F5]">{STEP_TITLES[step]}</h2>
+            <p className="text-[12px] text-[#8B86A0]">Step {step + 1} of 2</p>
+            <h2 className="mt-0.5 text-[18px] font-semibold text-[#F4F3F8]">
+              {step === 0 ? 'Sign in & AI provider' : 'Choose how you want to run VISION'}
+            </h2>
           </div>
           <button
             type="button"
             onClick={() => onClose(true)}
             aria-label="Close setup wizard"
-            className="rounded-lg p-1.5 text-[#8B8B96] hover:bg-white/[0.06] hover:text-[#F2F2F5]"
+            className="rounded-lg p-1.5 text-[#8B86A0] hover:bg-white/[0.06] hover:text-white"
           >
             <X className="h-4 w-4" />
           </button>
         </div>
 
-        {/* Step progress bar */}
-        <div className="flex gap-1.5 px-6 pt-4">
-          {[0, 1, 2].map((i) => (
-            <div
-              key={i}
-              className={`h-1 flex-1 rounded-full transition-colors ${
-                i <= step ? 'bg-[var(--jarvis-accent)]' : 'bg-white/[0.08]'
-              }`}
-            />
-          ))}
-        </div>
-
-        <div className="px-6 py-5 space-y-4">
-          {step === 0 && (
+        <div className="space-y-5 px-6 py-5">
+          {step === 0 ? (
             <>
-              <div className="flex items-start gap-3">
-                <KeyRound className="mt-0.5 h-5 w-5 shrink-0 text-[var(--jarvis-accent-soft)]" />
-                <p className="text-[13px] text-[#B4B4BE]">
-                  Connect the model provider once. VISION stores the credential through its encrypted credential service; Google sign-in is only for account identity and optional encrypted Drive backup.
-                </p>
-              </div>
-              <input
-                type="password"
-                value={orKey}
-                onChange={(e) => setOrKey(e.target.value)}
-                placeholder="sk-or-v1-..."
-                autoComplete="off"
-                className="w-full rounded-lg border border-white/[0.12] bg-[#06060A] px-3.5 py-2.5 font-mono text-[13px] text-[#F2F2F5] outline-none focus:border-[var(--jarvis-accent)]"
-              />
-              <button
-                type="button"
-                disabled={orBusy}
-                onClick={() => void handleTestOpenRouter()}
-                className="inline-flex items-center gap-2 rounded-lg border border-white/[0.1] bg-white/[0.05] px-4 py-2 text-[12px] font-medium text-[#F2F2F5] hover:bg-white/[0.1] disabled:opacity-50"
-              >
-                {orBusy && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
-                Test connection
-              </button>
-              {orResult && (
-                <div
-                  className={`flex items-center gap-2 rounded-lg border px-3 py-2 text-[12px] ${
-                    orResult.ok
-                      ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-300'
-                      : 'border-rose-500/30 bg-rose-500/10 text-rose-300'
-                  }`}
-                >
-                  {orResult.ok ? <CheckCircle2 className="h-4 w-4 shrink-0" /> : <XCircle className="h-4 w-4 shrink-0" />}
-                  <span>{orResult.text}</span>
+              <div className="flex items-center justify-between gap-3 rounded-xl border border-white/[0.08] bg-[#100F17] p-4">
+                <div className="min-w-0">
+                  <div className="text-[13.5px] font-medium text-[#F4F3F8]">Google Account</div>
+                  <div className="mt-0.5 truncate text-[12px] text-[#8B86A0]">
+                    {googleEmail ? `Signed in as ${googleEmail}` : 'Optional · scopes your synced memories'}
+                  </div>
                 </div>
-              )}
-            </>
-          )}
-
-          {step === 1 && (
-            <>
-              <div className="flex items-start gap-3">
-                <Database className="mt-0.5 h-5 w-5 shrink-0 text-[var(--jarvis-accent-soft)]" />
-                <p className="text-[13px] text-[#B4B4BE]">
-                  Connect NEON once to enable cloud-backed memory and conversation sync. The connection string is stored through the server credential service, separately from Google authentication.
-                </p>
-              </div>
-              <input
-                type="password"
-                value={neonUrl}
-                onChange={(e) => setNeonUrl(e.target.value)}
-                placeholder="postgresql://user:pass@host/db?sslmode=require"
-                autoComplete="off"
-                className="w-full rounded-lg border border-white/[0.12] bg-[#06060A] px-3.5 py-2.5 font-mono text-[13px] text-[#F2F2F5] outline-none focus:border-[var(--jarvis-accent)]"
-              />
-              <button
-                type="button"
-                disabled={neonBusy}
-                onClick={() => void handleTestNeon()}
-                className="inline-flex items-center gap-2 rounded-lg border border-white/[0.1] bg-white/[0.05] px-4 py-2 text-[12px] font-medium text-[#F2F2F5] hover:bg-white/[0.1] disabled:opacity-50"
-              >
-                {neonBusy && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
-                Test connection
-              </button>
-              {neonResult && (
-                <div
-                  className={`flex items-center gap-2 rounded-lg border px-3 py-2 text-[12px] ${
-                    neonResult.ok
-                      ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-300'
-                      : 'border-rose-500/30 bg-rose-500/10 text-rose-300'
-                  }`}
-                >
-                  {neonResult.ok ? <CheckCircle2 className="h-4 w-4 shrink-0" /> : <XCircle className="h-4 w-4 shrink-0" />}
-                  <span>{neonResult.text}</span>
-                </div>
-              )}
-            </>
-          )}
-
-          {step === 2 && (
-            <>
-              <div className="flex items-start gap-3">
-                <ShieldCheck className="mt-0.5 h-5 w-5 shrink-0 text-[var(--jarvis-accent-soft)]" />
-                <p className="text-[13px] text-[#B4B4BE]">
-                  Sign in with Google (scopes: <span className="font-mono text-[11px]">openid, email, profile, drive.appdata</span>) to back up or restore your AES-256-GCM encrypted vault. Google login does not supply or replace your AI provider or NEON credentials.
-                </p>
-              </div>
-              <div className="flex flex-wrap gap-2">
                 <button
                   type="button"
+                  onClick={() => void handleGoogleSignIn()}
                   disabled={googleBusy}
-                  onClick={() => void handleGoogleSignInAndTest()}
-                  className="inline-flex items-center gap-2 rounded-lg bg-white px-4 py-2 text-[12px] font-medium text-[#0B0B10] hover:bg-white/90 disabled:opacity-50"
+                  className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-lg bg-[#F4F3F8] px-3.5 text-[12.5px] font-medium text-[#09080E] hover:bg-white disabled:opacity-50 whitespace-nowrap"
                 >
                   {googleBusy && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
-                  {googleEmail ? `Test connection (${googleEmail})` : 'Sign in & test connection'}
-                </button>
-                <button
-                  type="button"
-                  disabled={googleBusy}
-                  onClick={() => void handleCreateVaultAndUpload()}
-                  className="inline-flex items-center gap-2 rounded-lg border border-white/[0.12] bg-white/[0.05] px-4 py-2 text-[12px] font-medium text-[#F2F2F5] hover:bg-white/[0.1] disabled:opacity-50"
-                >
-                  Encrypt &amp; Save Vault
+                  {googleEmail ? 'Switch' : 'Sign in'}
                 </button>
               </div>
+              {googleNote && (
+                <p className={`text-[12px] ${googleNote.ok ? 'text-emerald-300' : 'text-red-300'}`}>
+                  {googleNote.text}
+                </p>
+              )}
 
-              {hasRemoteVault && (
-                <div className="space-y-2 rounded-xl border border-white/[0.08] bg-white/[0.03] p-3">
-                  <div className="text-[12px] text-[#D4D4DC]">
-                    Existing Drive vault found — restore with your recovery phrase:
+              <div className="space-y-3 rounded-xl border border-white/[0.08] bg-[#100F17] p-4">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[13.5px] font-medium text-[#F4F3F8]">AI Provider</span>
+                  <span className="text-[12px] text-[#9893AB]">
+                    {aiConfiguredLabel ? `Ready: ${aiConfiguredLabel}` : 'Not configured yet'}
+                  </span>
+                </div>
+                <div className="flex gap-2">
+                  <input
+                    type="password"
+                    value={orKey}
+                    onChange={(e) => setOrKey(e.target.value)}
+                    placeholder={aiConfiguredLabel ? 'Optional: replace OpenRouter key' : 'Paste OpenRouter API key (sk-or-...)'}
+                    className="min-w-0 flex-1 rounded-lg border border-white/[0.1] bg-[#07060B] px-3 py-2 text-[13px] text-[#F4F3F8] placeholder-[#635E75] outline-none focus:border-white/[0.25]"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => void handleSaveOpenRouter()}
+                    disabled={orBusy || !orKey.trim()}
+                    className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-lg border border-white/[0.12] px-3.5 text-[12.5px] font-medium text-[#F4F3F8] hover:bg-white/[0.06] disabled:opacity-40 whitespace-nowrap"
+                  >
+                    {orBusy && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                    Verify &amp; Save
+                  </button>
+                </div>
+                {orResult && (
+                  <div className={`flex items-center gap-1.5 text-[12px] ${orResult.ok ? 'text-emerald-300' : 'text-red-300'}`}>
+                    {orResult.ok ? <CheckCircle2 className="h-3.5 w-3.5" /> : <XCircle className="h-3.5 w-3.5" />}
+                    <span>{orResult.text}</span>
                   </div>
+                )}
+              </div>
+            </>
+          ) : (
+            <>
+              <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
+                {[
+                  { id: 'web' as const, icon: HardDrive, title: 'Web Only', desc: 'Zero setup, local SQLite' },
+                  { id: 'neon' as const, icon: Cloud, title: 'Cloud Sync', desc: 'Connect Neon Postgres' },
+                  { id: 'desktop' as const, icon: Laptop, title: 'PC Agent', desc: 'Open native Windows apps' },
+                ].map((opt) => {
+                  const Icon = opt.icon;
+                  const active = mode === opt.id;
+                  return (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() => setMode(opt.id)}
+                      className={`rounded-xl border p-3.5 text-left transition-colors ${
+                        active
+                          ? 'border-red-500/60 bg-red-500/[0.08] text-white'
+                          : 'border-white/[0.08] bg-[#100F17] text-[#C8C3D9] hover:border-white/[0.18]'
+                      }`}
+                    >
+                      <Icon className="h-4 w-4 mb-2" />
+                      <div className="text-[13px] font-medium">{opt.title}</div>
+                      <div className="mt-0.5 text-[11.5px] text-[#8B86A0]">{opt.desc}</div>
+                    </button>
+                  );
+                })}
+              </div>
+
+              {mode === 'web' && (
+                <p className="rounded-xl border border-white/[0.07] bg-[#100F17] p-4 text-[13px] text-[#A8A1BF]">
+                  You&apos;re ready to go. Conversations and memories save locally in SQLite with no database setup required.
+                </p>
+              )}
+
+              {mode === 'neon' && (
+                <div className="space-y-2.5 rounded-xl border border-white/[0.08] bg-[#100F17] p-4">
+                  <label className="text-[12.5px] font-medium text-[#E4E1EE]">
+                    Neon PostgreSQL URL
+                  </label>
                   <div className="flex gap-2">
                     <input
-                      type="text"
-                      value={restorePhraseInput}
-                      onChange={(e) => setRestorePhraseInput(e.target.value)}
-                      placeholder="12-word recovery phrase"
-                      className="flex-1 rounded-lg border border-white/[0.1] bg-[#06060A] px-3 py-1.5 font-mono text-[12px] text-[#F2F2F5] outline-none"
+                      type="password"
+                      value={neonUrl}
+                      onChange={(e) => setNeonUrl(e.target.value)}
+                      placeholder="postgresql://user:pass@ep-....neon.tech/neondb?sslmode=require"
+                      className="min-w-0 flex-1 rounded-lg border border-white/[0.1] bg-[#07060B] px-3 py-2 text-[13px] text-[#F4F3F8] placeholder-[#635E75] outline-none focus:border-white/[0.25]"
                     />
                     <button
                       type="button"
-                      disabled={googleBusy || !restorePhraseInput.trim()}
-                      onClick={() => void handleRestoreFromDrive()}
-                      className="rounded-lg bg-[var(--jarvis-accent)] px-3 py-1.5 text-[12px] font-medium text-white disabled:opacity-50"
+                      onClick={() => void handleConnectNeon()}
+                      disabled={neonBusy || !neonUrl.trim()}
+                      className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-lg bg-[#F4F3F8] px-3.5 text-[12.5px] font-medium text-[#09080E] disabled:opacity-40 whitespace-nowrap"
                     >
-                      Restore
+                      {neonBusy && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                      Connect
+                    </button>
+                  </div>
+                  {neonResult && (
+                    <p className={`text-[12px] ${neonResult.ok ? 'text-emerald-300' : 'text-red-300'}`}>
+                      {neonResult.text}
+                    </p>
+                  )}
+                </div>
+              )}
+
+              {mode === 'desktop' && (
+                <div className="space-y-2.5 rounded-xl border border-white/[0.08] bg-[#100F17] p-4">
+                  <p className="text-[12.5px] text-[#A8A1BF]">
+                    Run this in PowerShell on Windows to enable native app launching (Spotify, VS Code, Chrome, WhatsApp):
+                  </p>
+                  <div className="flex items-start gap-2 rounded-lg border border-white/[0.08] bg-[#07060B] p-3">
+                    <code className="min-w-0 flex-1 break-all font-mono text-[11.5px] text-[#E4E1EE]">
+                      {PC_AGENT_CMD}
+                    </code>
+                    <button
+                      type="button"
+                      onClick={() => void handleCopyCmd()}
+                      className="inline-flex shrink-0 items-center gap-1 rounded-md border border-white/[0.12] px-2.5 py-1 text-[11.5px] text-[#E4E1EE] hover:bg-white/[0.06]"
+                    >
+                      <Copy className="h-3 w-3" />
+                      {copiedCmd ? 'Copied' : 'Copy'}
                     </button>
                   </div>
                 </div>
               )}
-
-              {recoveryPhrase && (
-                <div className="rounded-xl border border-amber-500/40 bg-amber-500/10 p-3.5">
-                  <div className="text-[11px] font-medium uppercase tracking-wider text-amber-200">
-                    One-time recovery phrase (save this safely — shown once)
-                  </div>
-                  <p className="mt-1.5 select-all rounded-lg bg-black/50 p-2.5 font-mono text-[12px] text-amber-100">
-                    {recoveryPhrase}
-                  </p>
-                </div>
-              )}
-
-              {googleResult && (
-                <div
-                  className={`flex items-center gap-2 rounded-lg border px-3 py-2 text-[12px] ${
-                    googleResult.ok
-                      ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-300'
-                      : 'border-rose-500/30 bg-rose-500/10 text-rose-300'
-                  }`}
-                >
-                  {googleResult.ok ? <CheckCircle2 className="h-4 w-4 shrink-0" /> : <XCircle className="h-4 w-4 shrink-0" />}
-                  <span>{googleResult.text}</span>
-                </div>
-              )}
             </>
           )}
         </div>
 
-        <div className="flex items-center justify-between border-t border-white/[0.07] px-6 py-4">
-          <button
-            type="button"
-            disabled={step === 0}
-            onClick={() => setStep((s) => Math.max(0, s - 1))}
-            className="inline-flex items-center gap-1.5 rounded-lg px-3 py-2 text-[12px] text-[#A1A1AA] hover:text-[#F2F2F5] disabled:opacity-30"
-          >
-            <ArrowLeft className="h-3.5 w-3.5" /> Back
-          </button>
-
-          {step < 2 ? (
+        <div className="flex items-center justify-between border-t border-white/[0.08] px-6 py-4">
+          {step === 0 ? (
             <button
               type="button"
-              onClick={() => setStep((s) => Math.min(2, s + 1))}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--jarvis-accent)] px-4 py-2 text-[12px] font-medium text-white hover:opacity-90"
+              onClick={() => onClose(true)}
+              className="text-[13px] text-[#8B86A0] hover:text-white"
             >
-              Next <ArrowRight className="h-3.5 w-3.5" />
+              Skip for now
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={() => setStep(0)}
+              className="inline-flex items-center gap-1.5 text-[13px] text-[#A8A1BF] hover:text-white"
+            >
+              <ArrowLeft className="h-4 w-4" />
+              Back
+            </button>
+          )}
+
+          {step === 0 ? (
+            <button
+              type="button"
+              onClick={() => setStep(1)}
+              className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-[#F4F3F8] px-4 text-[13px] font-medium text-[#09080E] hover:bg-white"
+            >
+              Next
+              <ArrowRight className="h-4 w-4" />
             </button>
           ) : (
             <button
               type="button"
               onClick={onComplete}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--jarvis-accent)] px-4 py-2 text-[12px] font-medium text-white hover:opacity-90"
+              className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-[#F4F3F8] px-4 text-[13px] font-medium text-[#09080E] hover:bg-white"
             >
-              Finish
+              Finish Setup
             </button>
           )}
         </div>

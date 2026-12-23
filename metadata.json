@@ -1,7 +1,7 @@
 {
   "name": "Remix Project Jarvis Desktop UI",
   "description": "A cinematic, minimalist purple particle sphere frontend inspired by Iron Man\u0027s AI assistant, built for beginners.",
-  "requestFramePermissions": ["microphone", "camera"],
+  "requestFramePermissions": ["microphone"],
   "majorCapabilities": [
     "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
   ]

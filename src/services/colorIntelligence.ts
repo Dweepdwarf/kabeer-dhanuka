@@ -977,50 +977,159 @@ export function generateAutonomousPalette(params?: {
 // when emotions run in autonomous mode unless overridden)
 // ---------------------------------------------------------------------------
 
-export const AUTONOMOUS_EMOTION_PALETTES: Partial<
-  Record<EmotionKey, { palette: SphereCustomPalette; note: string }>
+export const AUTONOMOUS_EMOTION_PALETTES: Record<
+  EmotionKey,
+  { palette: SphereCustomPalette; note: string }
 > = {
   neutral: {
     palette: { ...SIGNATURE_PURPLE_PALETTE },
     note: 'Signature Obsidian Violet resting identity.',
   },
-  empathy: {
-    palette: { primary: '#8B5CF6', secondary: '#2E1065', highlight: '#EDE9FE', core: '#C4B5FD', orbit: '#DDD6FE' },
-    note: 'Soft violet and lavender for calm emotional receptiveness.',
+  happiness: {
+    palette: { primary: '#D97706', secondary: '#451A03', highlight: '#FEF3C7', core: '#FBBF24', orbit: '#FDE68A' },
+    note: 'Warm solar amber and soft gold glow tuned for dark surfaces.',
   },
-  excitement: {
-    palette: { primary: '#8B5CF6', secondary: '#3B0764', highlight: '#F5D0FE', core: '#38BDF8', orbit: '#E879F9' },
-    note: 'Electric blue, violet, and magenta balanced for energetic clarity.',
+  sadness: {
+    palette: { primary: '#2563EB', secondary: '#172554', highlight: '#DBEAFE', core: '#60A5FA', orbit: '#93C5FD' },
+    note: 'Deep quiet ocean blue softened for calm empathetic presence.',
   },
-  analytical: {
-    palette: { primary: '#475569', secondary: '#0F172A', highlight: '#E2E8F0', core: '#60A5FA', orbit: '#94A3B8' },
-    note: 'Graphite, titanium silver, and cool sapphire precision.',
+  anger: {
+    palette: { primary: '#EA580C', secondary: '#431407', highlight: '#FFEDD5', core: '#FB923C', orbit: '#F97316' },
+    note: 'Controlled molten ember toned down so motion conveys urgency without glare.',
+  },
+  fear: {
+    palette: { primary: '#7E22CE', secondary: '#2E1065', highlight: '#F3E8FF', core: '#A855F7', orbit: '#C084FC' },
+    note: 'Deep ultraviolet shadow with alert lilac core.',
+  },
+  disgust: {
+    palette: { primary: '#4D7C0F', secondary: '#1A2E05', highlight: '#ECFCCB', core: '#84CC16', orbit: '#A3E635' },
+    note: 'Muted moss and olive with subtle pale-lime highlights.',
+  },
+  surprise: {
+    palette: { primary: '#94A3B8', secondary: '#1E293B', highlight: '#FFFFFF', core: '#E2E8F0', orbit: '#CBD5E1' },
+    note: 'Crisp ice-silver flash contrasting sharply against obsidian.',
   },
   curiosity: {
     palette: { primary: '#6366F1', secondary: '#1E1B4B', highlight: '#CFFAFE', core: '#22D3EE', orbit: '#A78BFA' },
     note: 'Exploratory cyan-violet gradient signalling inquiry.',
   },
-  calmness: {
-    palette: { primary: '#3B82F6', secondary: '#172554', highlight: '#E0E7FF', core: '#A78BFA', orbit: '#93C5FD' },
-    note: 'Deep twilight blue softened with quiet lavender.',
+  excitement: {
+    palette: { primary: '#8B5CF6', secondary: '#3B0764', highlight: '#F5D0FE', core: '#38BDF8', orbit: '#E879F9' },
+    note: 'Electric blue, violet, and magenta balanced for energetic clarity.',
+  },
+  amusement: {
+    palette: { primary: '#FB7185', secondary: '#4C0519', highlight: '#FFF1F2', core: '#FDBA74', orbit: '#FECDD3' },
+    note: 'Warm coral-peach with buoyant soft highlights.',
+  },
+  empathy: {
+    palette: { primary: '#8B5CF6', secondary: '#2E1065', highlight: '#EDE9FE', core: '#C4B5FD', orbit: '#DDD6FE' },
+    note: 'Soft violet and lavender for calm emotional receptiveness.',
   },
   confidence: {
     palette: { primary: '#6D28D9', secondary: '#1E1B4B', highlight: '#F1F5F9', core: '#A78BFA', orbit: '#CBD5E1' },
     note: 'Deep royal violet with crisp silver highlights and steady orbits.',
   },
+  calmness: {
+    palette: { primary: '#3B82F6', secondary: '#172554', highlight: '#E0E7FF', core: '#A78BFA', orbit: '#93C5FD' },
+    note: 'Deep twilight blue softened with quiet lavender.',
+  },
+  confusion: {
+    palette: { primary: '#0891B2', secondary: '#451A03', highlight: '#FEF3C7', core: '#22D3EE', orbit: '#F59E0B' },
+    note: 'Dual-tone cyan and amber reflecting open ambiguity.',
+  },
+  frustration: {
+    palette: { primary: '#E11D48', secondary: '#4C0519', highlight: '#FFE4E6', core: '#FB7185', orbit: '#F43F5E' },
+    note: 'Taut crimson-rose balanced to stay legible without eye strain.',
+  },
   focus: {
     palette: { primary: '#4F46E5', secondary: '#1E1B4B', highlight: '#E0E7FF', core: '#38BDF8', orbit: '#818CF8' },
     note: 'Focused indigo-sapphire shell with sharp cyan centre.',
+  },
+  determination: {
+    palette: { primary: '#B45309', secondary: '#451A03', highlight: '#FDE68A', core: '#F59E0B', orbit: '#D97706' },
+    note: 'Forged bronze and warm amber converging tightly.',
   },
   thinking: {
     palette: { primary: '#5B21B6', secondary: '#17153B', highlight: '#DDD6FE', core: '#818CF8', orbit: '#A78BFA' },
     note: 'Deep violet-indigo contemplation with concentrated core.',
   },
+  concern: {
+    palette: { primary: '#0D9488', secondary: '#134E4A', highlight: '#CCFBF1', core: '#5EEAD4', orbit: '#99F6E4' },
+    note: 'Steady teal-slate for attentive care and risk awareness.',
+  },
   sleepiness: {
     palette: { primary: '#334155', secondary: '#0B0F1A', highlight: '#94A3B8', core: '#64748B', orbit: '#475569' },
     note: 'Low-luminance slate violet resting mode.',
   },
+  pride: {
+    palette: { primary: '#9333EA', secondary: '#3B0764', highlight: '#FEF3C7', core: '#F59E0B', orbit: '#C084FC' },
+    note: 'Royal violet crowned with warm gold highlights for milestones.',
+  },
+  playfulness: {
+    palette: { primary: '#EC4899', secondary: '#500724', highlight: '#FCE7F3', core: '#38BDF8', orbit: '#F472B6' },
+    note: 'Lighthearted magenta-rose laced with bright sky accents.',
+  },
+  analytical: {
+    palette: { primary: '#475569', secondary: '#0F172A', highlight: '#E2E8F0', core: '#60A5FA', orbit: '#94A3B8' },
+    note: 'Graphite, titanium silver, and cool sapphire precision.',
+  },
 };
+
+/**
+ * Shared OKLCH-blended sphere palette resolver used by both the 3D AtomicSphere
+ * and ambient Dashboard UI so sphere color and surrounding interface stay 100% synced.
+ */
+export function resolveLiveSpherePalette(params: {
+  mode: SphereColorMode;
+  emotion: EmotionKey;
+  customPalette?: SphereCustomPalette | null;
+  appearance?: SphereAppearanceConfig | null;
+  emotionFallback?: SphereCustomPalette;
+  blendEmotion?: EmotionKey | null;
+  blendAmount?: number;
+}): SphereCustomPalette {
+  const { mode, emotion, customPalette, appearance, emotionFallback, blendEmotion, blendAmount = 0.32 } = params;
+  const isLocked = Boolean(appearance?.locked);
+  const isExplicitCustom =
+    isLocked ||
+    mode === 'custom' ||
+    mode === 'single' ||
+    mode === 'dual' ||
+    mode === 'multi' ||
+    mode === 'gradient';
+
+  if (isExplicitCustom && customPalette?.primary) {
+    return {
+      primary: normalizeHex(customPalette.primary, SIGNATURE_PURPLE_PALETTE.primary),
+      secondary: normalizeHex(customPalette.secondary, SIGNATURE_PURPLE_PALETTE.secondary),
+      highlight: normalizeHex(customPalette.highlight, SIGNATURE_PURPLE_PALETTE.highlight),
+      core: normalizeHex(customPalette.core, SIGNATURE_PURPLE_PALETTE.core),
+      orbit: normalizeHex(customPalette.orbit, SIGNATURE_PURPLE_PALETTE.orbit),
+    };
+  }
+
+  const base: SphereCustomPalette =
+    mode === 'emotion' && emotionFallback
+      ? { ...emotionFallback }
+      : { ...(AUTONOMOUS_EMOTION_PALETTES[emotion]?.palette ?? SIGNATURE_PURPLE_PALETTE) };
+
+  const activeBlend = blendEmotion ?? appearance?.blendEmotion ?? null;
+  const amt = clamp(blendAmount ?? appearance?.blendAmount ?? 0.32, 0, 0.75);
+  if (activeBlend && activeBlend !== emotion && amt > 0.01) {
+    const sec = AUTONOMOUS_EMOTION_PALETTES[activeBlend]?.palette;
+    if (sec) {
+      return {
+        primary: interpolateOklch(base.primary, sec.primary, amt),
+        secondary: interpolateOklch(base.secondary, sec.secondary, amt),
+        highlight: interpolateOklch(base.highlight, sec.highlight, amt),
+        core: interpolateOklch(base.core, sec.core, amt),
+        orbit: interpolateOklch(base.orbit, sec.orbit, amt),
+      };
+    }
+  }
+
+  return base;
+}
 
 // ---------------------------------------------------------------------------
 // Natural Language Colour & Layer Command Parser

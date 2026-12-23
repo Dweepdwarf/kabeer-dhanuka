@@ -327,7 +327,6 @@ import {
   type CredentialProviderId,
 } from './src/services/credentialVaultContract.ts';
 import { mountPhase5Routes } from './src/services/phase5/serverRoutes.ts';
-import { mountPhase6Routes } from './src/services/phase6/serverRoutes.ts';
 import {
   mountUniversalIntegrationsRoutes,
   testExternalCredential,
@@ -6168,7 +6167,6 @@ async function startServer() {
   );
 
   mountPhase5Routes(app);
-  mountPhase6Routes(app);
   mountUniversalIntegrationsRoutes(app);
   mountEducationRoutes(app, {
     getScopeFromReq,

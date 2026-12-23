@@ -14,6 +14,8 @@ import {
   Trash2,
   Upload,
 } from 'lucide-react';
+import { onAuthStateChanged } from 'firebase/auth';
+import { auth } from '../lib/firebase';
 import {
   downloadDatabaseBackupApi,
   fetchDatabaseStatus,
@@ -57,6 +59,10 @@ export const DatabaseSettingsSection: React.FC = () => {
 
   useEffect(() => {
     void loadStatus();
+    const unsub = onAuthStateChanged(auth, () => {
+      void loadStatus();
+    });
+    return () => unsub();
   }, [loadStatus]);
 
   const handleSaveNeon = async (e: React.FormEvent) => {

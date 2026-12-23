@@ -52,7 +52,6 @@ import { createRevisionCard, isRevisionDue, scheduleNextRevision } from './space
 import { buildEducationSystemPrompt, inferDefaultStyleForSubject } from './teacherPrompt.ts';
 import { searchAcademicAndWebSources, shouldAutoRunWebResearch } from './webResearch.ts';
 import { createCalendarEventConfirmed, listCalendarEvents } from '../phase5/googleClient.ts';
-import { HOLOGRAM_PRESETS, matchHologramPreset } from '../spatial/hologramModels.ts';
 
 export interface EducationRouteDeps {
   getScopeFromReq: (req: express.Request) => string;
@@ -118,12 +117,8 @@ function extractJsonObject<T>(raw: string): T | null {
   }
 }
 
-function suggestVisualForText(text: string): { preset: string; label: string } | null {
-  const matched = matchHologramPreset(text);
-  if (!matched) return null;
-  const info = HOLOGRAM_PRESETS.find((p) => p.id === matched);
-  if (!info) return null;
-  return { preset: info.id, label: info.label };
+function suggestVisualForText(_text: string): { preset: string; label: string } | null {
+  return null;
 }
 
 function inferNextAction(userMessage: string, subject: LearningSubject): TeachingAction {

@@ -2,37 +2,34 @@ import type { ComponentType } from 'react';
 import {
   Activity,
   Brain,
-  Cpu,
   Database,
-  Info,
   PlugZap,
-  ShieldCheck,
   SlidersHorizontal,
-  Terminal,
   Volume2,
 } from 'lucide-react';
 import type { SettingsTab } from '../SettingsPanel';
 
 export type SettingsSectionId =
+  | 'account'
+  | 'intelligence'
+  | 'voice'
+  | 'integrations'
+  | 'appearance'
+  | 'system'
+  // Legacy aliases kept so internal deep links route cleanly
   | 'command-centre'
   | 'cognitive'
-  | 'intelligence'
-  | 'vision'
-  | 'spatial'
-  | 'voice'
   | 'memory'
   | 'education'
-  | 'integrations'
   | 'workflows'
   | 'pc'
   | 'database-sync'
   | 'security'
-  | 'appearance'
   | 'diagnostics'
   | 'about';
 
 export interface SettingsSectionMeta {
-  id: SettingsSectionId;
+  id: 'account' | 'intelligence' | 'voice' | 'integrations' | 'appearance' | 'system';
   label: string;
   shortLabel: string;
   description: string;
@@ -42,83 +39,51 @@ export interface SettingsSectionMeta {
 
 export const SETTINGS_SECTIONS: SettingsSectionMeta[] = [
   {
-    id: 'appearance',
-    label: 'General & Appearance',
-    shortLabel: 'General',
-    description: 'Interface theme, AtomicSphere studio, layout density, motion, sound, and operational overview',
-    icon: SlidersHorizontal,
+    id: 'account',
+    label: 'Account & Setup',
+    shortLabel: 'Account & Setup',
+    description: 'Google sign-in, Neon PostgreSQL sync, local SQLite memory, and backups',
+    icon: Database,
     group: 'core',
   },
   {
     id: 'intelligence',
-    label: 'Intelligence',
-    shortLabel: 'Intelligence',
-    description: 'NVIDIA Direct, OpenRouter catalog, 22 specialist brains, and Learning Mode preferences',
+    label: 'AI & Providers',
+    shortLabel: 'AI & Providers',
+    description: 'OpenRouter, NVIDIA Direct, failover, specialist brains, cognitive and learning preferences',
     icon: Brain,
-    group: 'core',
-  },
-  {
-    id: 'cognitive',
-    label: 'Cognitive Intelligence',
-    shortLabel: 'Cognitive',
-    description: 'Self-awareness, emotion engine, metacognition, continuous learning, reflection, proactive limits & privacy',
-    icon: Cpu,
     group: 'core',
   },
   {
     id: 'voice',
     label: 'Voice & Personality',
-    shortLabel: 'Voice & Personality',
-    description: 'ElevenLabs library, preview studio, language, wake word, standby, mic, and tone',
+    shortLabel: 'Voice',
+    description: 'ElevenLabs voices, preview studio, language, wake word, and tone',
     icon: Volume2,
     group: 'core',
   },
   {
     id: 'integrations',
-    label: 'Integrations',
+    label: 'Integrations & PC Control',
     shortLabel: 'Integrations',
-    description: 'Google Ecosystem, Spotify, WhatsApp, Telegram, Discord, Slack, GitHub, Notion & Windows health',
+    description: 'Connected apps, Windows PC Agent pairing, workflows, permissions, and kill switch',
     icon: PlugZap,
     group: 'capabilities',
   },
   {
-    id: 'memory',
-    label: 'Memory',
-    shortLabel: 'Memory',
-    description: 'Long-term recall, private mode, local storage, Neon cloud sync, conversation history, and backup/restore',
-    icon: Database,
-    group: 'capabilities',
-  },
-  {
-    id: 'pc',
-    label: 'Automation',
-    shortLabel: 'Automation',
-    description: 'Desktop operator permissions, file access, cross-app workflows, audit chain, and kill switch',
-    icon: Terminal,
-    group: 'capabilities',
-  },
-  {
-    id: 'security',
-    label: 'Privacy & Safety',
-    shortLabel: 'Privacy & Safety',
-    description: 'AI routing status, local encryption summary, backup export, and emergency stop controls',
-    icon: ShieldCheck,
+    id: 'appearance',
+    label: 'Appearance',
+    shortLabel: 'Appearance',
+    description: 'AtomicSphere studio, accent colors, density, motion, and sound',
+    icon: SlidersHorizontal,
     group: 'system',
   },
   {
-    id: 'diagnostics',
-    label: 'Performance & Diagnostics',
-    shortLabel: 'Performance & Diagnostics',
-    description: 'CPU, RAM, WebGL renderer, latency profiler, logs, and cache management',
+    id: 'system',
+    label: 'System',
+    shortLabel: 'System',
+    description: 'Status overview, diagnostics, latency, privacy & safety, setup wizard, and reset',
     icon: Activity,
-    group: 'system',
-  },
-  {
-    id: 'about',
-    label: 'About',
-    shortLabel: 'About',
-    description: 'Version details, architecture credits, reset controls, and setup wizard',
-    icon: Info,
     group: 'system',
   },
 ];
@@ -127,74 +92,57 @@ export interface SettingsSearchItem {
   id: string;
   label: string;
   description: string;
-  section: SettingsSectionId;
+  section: SettingsSectionMeta['id'];
   subTab?: string;
   keywords: string[];
 }
 
 export const SETTINGS_SEARCH_INDEX: SettingsSearchItem[] = [
-  { id: 'app-sphere', label: 'Atomic Particle Sphere Studio', description: 'Customize sphere density, orbits, layers, palettes, and speed', section: 'appearance', keywords: ['sphere', 'particle', 'orbital', 'color', 'palette', 'threejs', 'glow', 'layers'] },
-  { id: 'app-ui', label: 'Theme, Density, Motion & Sound', description: 'Crimson accent, compact density, reduced motion, chimes', section: 'appearance', keywords: ['theme', 'crimson', 'accent', 'density', 'motion', 'reduced motion', 'sound', 'chime', 'clock', 'notifications', 'general'] },
-  { id: 'cc-status', label: 'System Status Overview', description: 'Live AI, voice, camera, memory, and PC operator checks', section: 'appearance', subTab: 'overview', keywords: ['overview', 'status', 'health', 'dashboard'] },
-  { id: 'ai-model', label: 'NVIDIA Direct & OpenRouter Models', description: 'Central LLM model routing, Nemotron, failover, and streaming', section: 'intelligence', keywords: ['nemotron', 'openrouter', 'nvidia', 'llm', 'model', 'timeout', 'streaming', 'retry'] },
-  { id: 'ai-brains', label: '22 Specialist Brains', description: 'Inspect and configure per-brain instructions and temperature', section: 'intelligence', keywords: ['brains', 'router', 'coder', 'debugger', 'researcher', 'temperature', 'prompt'] },
-  { id: 'cog-core', label: 'Cognitive Intelligence & Self-Awareness', description: 'Self-model, situational awareness, attention, metacognition, emotion engine, learning, reflection, proactive mode', section: 'cognitive', keywords: ['cognitive', 'self-awareness', 'metacognition', 'emotion', 'intensity', 'learning', 'reflection', 'self-improvement', 'proactive', 'quiet hours', 'attention', 'consciousness'] },
-  { id: 'edu-prefs', label: 'Learning Mode & Auto-Switch', description: 'Configure teaching style, depth, citations, revision frequency, and auto-switch', section: 'intelligence', subTab: 'education', keywords: ['education', 'learning', 'teacher', 'teach', 'study', 'auto-switch', 'citations', 'revision', 'assessment'] },
-  { id: 'voice-library', label: 'Voice Library', description: 'Browse real ElevenLabs voices, favourites, and recently used', section: 'voice', subTab: 'library', keywords: ['elevenlabs', 'voices', 'library', 'active voice', 'favourites', 'favorites', 'recent'] },
-  { id: 'voice-studio', label: 'Voice Preview Studio & Comparison', description: 'Generate cached samples and compare voices side by side', section: 'voice', subTab: 'studio', keywords: ['preview', 'compare', 'comparison', 'sample', 'audio', 'tts', 'regenerate'] },
-  { id: 'voice-tuning', label: 'Voice Settings & Language', description: 'Speed, stability, similarity, style, speaker boost, Hinglish', section: 'voice', subTab: 'tuning', keywords: ['speed', 'stability', 'similarity', 'style', 'speaker boost', 'hindi', 'assamese', 'urdu', 'english', 'hinglish', 'delay'] },
-  { id: 'voice-convo', label: 'Conversation Modes, Wake Word & Mic', description: 'Push-to-talk, wake word, standby, continuous mode, and live mic test', section: 'voice', subTab: 'conversation', keywords: ['mic', 'microphone', 'wake word', 'standby', 'push to talk', 'continuous', 'vad', 'hotkey', 'dsp'] },
-  { id: 'voice-personality', label: 'Personality & Response Style', description: 'Warmth, formality, humour, conciseness, emotional expression', section: 'voice', subTab: 'personality', keywords: ['personality', 'warmth', 'formality', 'humor', 'humour', 'conciseness', 'tone', 'style'] },
-  { id: 'int-apps', label: 'Integrations & Connected Apps', description: 'Google Ecosystem, Spotify, WhatsApp, Telegram, Discord, Slack, GitHub, Notion, Browser & Windows', section: 'integrations', keywords: ['integrations', 'google', 'gmail', 'calendar', 'drive', 'docs', 'sheets', 'slides', 'whatsapp', 'telegram', 'discord', 'slack', 'spotify', 'music', 'instagram', 'github', 'notion', 'browser', 'chrome', 'windows'] },
-  { id: 'mem-records', label: 'Memory Records & Sync', description: 'Inspect, edit, delete, import, export, and sync saved memories', section: 'memory', subTab: 'recall', keywords: ['memory', 'history', 'recall', 'search', 'delete', 'export', 'import', 'long-term', 'private'] },
-  { id: 'db-backup', label: 'Database, Neon Sync & Backups', description: 'Local SQLite status, Neon PostgreSQL sync, backup export/restore', section: 'memory', subTab: 'database', keywords: ['database', 'sqlite', 'neon', 'postgres', 'backup', 'restore', 'sync'] },
-  { id: 'pc-perms', label: 'PC Operator Permissions', description: 'Allowed, ask before action, blocked policies and kill switch', section: 'pc', subTab: 'desktop', keywords: ['pc', 'automation', 'operator', 'permissions', 'files', 'scripts', 'browser', 'downloads'] },
-  { id: 'int-workflows', label: 'Cross-App Workflows & Audit', description: 'Create, dry-run, and audit permission-gated automations across connected apps', section: 'pc', subTab: 'workflows', keywords: ['workflow', 'automation', 'trigger', 'email', 'invoice', 'audit', 'dry run'] },
-  { id: 'sec-keys', label: 'Key Vault & API Providers', description: 'NVIDIA Direct, OpenRouter catalog, ElevenLabs, and encrypted service keys', section: 'security', keywords: ['api', 'key', 'secret', 'vault', 'openrouter', 'nvidia', 'elevenlabs', 'voice id', 'encryption', 'security', 'privacy'] },
-  { id: 'diag-sys', label: 'System Resources & Hardware', description: 'Real CPU, RAM, WebGL renderer, and hardware profile', section: 'diagnostics', keywords: ['cpu', 'ram', 'memory', 'gpu', 'webgl', 'hardware', 'network', 'performance'] },
-  { id: 'diag-adv', label: 'Latency Profiler, Logs & Cache', description: 'Per-stage timings, redacted logs, and cache clearing', section: 'diagnostics', keywords: ['latency', 'ttft', 'logs', 'audit', 'cache', 'clear', 'profiler'] },
-  { id: 'about-info', label: 'About VISION & Reset', description: 'Version details, credits, setup wizard, and full reset', section: 'about', keywords: ['about', 'version', 'reset', 'wizard', 'credits'] },
+  { id: 'db-backup', label: 'Database, Neon Sync & Backups', description: 'Google scope, Neon PostgreSQL URL, SQLite status, export/restore', section: 'account', subTab: 'database', keywords: ['neon', 'database', 'sqlite', 'postgres', 'google', 'sync', 'backup', 'restore'] },
+  { id: 'mem-records', label: 'Memory Records & Privacy', description: 'Inspect, edit, delete, and manage saved memories and private mode', section: 'account', subTab: 'memory', keywords: ['memory', 'recall', 'history', 'private'] },
+  { id: 'ai-model', label: 'AI Providers & Models', description: 'NVIDIA Direct, OpenRouter catalog, failover, and 22 brains', section: 'intelligence', subTab: 'models', keywords: ['nemotron', 'openrouter', 'nvidia', 'llm', 'model', 'api', 'key', 'brains'] },
+  { id: 'cog-core', label: 'Cognitive Intelligence', description: 'Self-awareness, emotion engine, learning, reflection, proactive mode', section: 'intelligence', subTab: 'cognitive', keywords: ['cognitive', 'emotion', 'learning', 'reflection', 'proactive'] },
+  { id: 'edu-prefs', label: 'Learning Mode', description: 'Teaching style, depth, citations, and revision preferences', section: 'intelligence', subTab: 'education', keywords: ['education', 'teacher', 'study', 'quiz'] },
+  { id: 'voice-library', label: 'Voice Library & Tuning', description: 'ElevenLabs voices, preview studio, speed, language, wake word', section: 'voice', subTab: 'library', keywords: ['elevenlabs', 'voice', 'wake word', 'mic', 'tts', 'hindi', 'english', 'personality'] },
+  { id: 'int-apps', label: 'Connected Apps & PC Agent', description: 'Google Workspace, Spotify, WhatsApp, Discord, GitHub, Notion, Windows launcher', section: 'integrations', subTab: 'apps', keywords: ['integrations', 'google', 'gmail', 'spotify', 'whatsapp', 'discord', 'telegram', 'github', 'notion', 'pc agent', 'open app'] },
+  { id: 'pc-perms', label: 'PC Operator Permissions', description: 'Allowlist, ask-before-action policies, audit chain, and kill switch', section: 'integrations', subTab: 'desktop', keywords: ['pc', 'automation', 'permissions', 'kill switch', 'windows'] },
+  { id: 'int-workflows', label: 'Cross-App Workflows', description: 'Create and audit permission-gated automations across connected apps', section: 'integrations', subTab: 'workflows', keywords: ['workflow', 'automation', 'trigger'] },
+  { id: 'app-sphere', label: 'AtomicSphere & Theme', description: 'Customize sphere density, orbits, colors, density, and motion', section: 'appearance', keywords: ['sphere', 'particle', 'theme', 'color', 'density', 'motion', 'sound'] },
+  { id: 'diag-sys', label: 'Status & Diagnostics', description: 'System checks, CPU, RAM, latency profiler, and logs', section: 'system', subTab: 'diagnostics', keywords: ['diagnostics', 'cpu', 'ram', 'latency', 'logs', 'status', 'overview'] },
+  { id: 'sec-keys', label: 'Privacy & Safety', description: 'Encrypted vault, API routing, and emergency stop controls', section: 'system', subTab: 'security', keywords: ['security', 'privacy', 'vault', 'api', 'key', 'secret', 'safety'] },
+  { id: 'about-info', label: 'About & Setup Wizard', description: 'Version details, setup wizard, and full reset', section: 'system', subTab: 'about', keywords: ['about', 'wizard', 'reset', 'version'] },
 ];
 
-export function mapLegacyTabToSection(tab?: SettingsTab): SettingsSectionId {
-  if (!tab) return 'appearance';
+export function mapLegacyTabToSection(tab?: SettingsTab): SettingsSectionMeta['id'] {
+  if (!tab) return 'account';
   switch (tab) {
+    case 'database':
+    case 'privacy':
+      return 'account';
     case 'ai':
     case 'brains':
     case 'models':
       return 'intelligence';
-    case 'workflows':
-      return 'pc';
     case 'voice':
     case 'voice-intel':
     case 'emotions':
       return 'voice';
-    case 'vision':
-    case 'camera-vision':
-    case 'spatial':
-    case 'hologram':
-    case 'ar':
-      return 'appearance';
-    case 'database':
-    case 'privacy':
-      return 'memory';
     case 'integrations':
     case 'connections':
+    case 'workflows':
       return 'integrations';
-    case 'security':
-    case 'api-secrets':
-    case 'vault':
-      return 'security';
-    case 'performance':
-    case 'latency':
-    case 'logs':
-      return 'diagnostics';
     case 'studio':
     case 'appearance':
     case 'animation':
     case 'general':
-    default:
       return 'appearance';
+    case 'security':
+    case 'api-secrets':
+    case 'vault':
+    case 'performance':
+    case 'latency':
+    case 'logs':
+    default:
+      return 'system';
   }
 }
-

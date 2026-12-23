@@ -1,7 +1,0 @@
-# Optional native Windows/Linux sidecar dependencies for Phase 6 camera process
-opencv-python-headless>=4.9.0
-mediapipe>=0.10.14
-onnxruntime-gpu>=1.18.0
-insightface>=0.7.3
-ultralytics>=8.2.0
-numpy>=1.26.0

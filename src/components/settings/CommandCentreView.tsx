@@ -3,7 +3,6 @@ import {
   Activity,
   ArrowUpRight,
   Brain,
-  Camera,
   CheckCircle2,
   Cpu,
   Database,
@@ -16,7 +15,6 @@ import {
   Volume2,
   XCircle,
 } from 'lucide-react';
-import { visionOrchestrator } from '../../services/vision/VisionOrchestrator';
 import type { SettingsSectionId } from './settingsRegistry';
 
 interface CommandCentreProps {
@@ -84,8 +82,6 @@ export const CommandCentreView: React.FC<CommandCentreProps> = ({ micActive, onN
   const [memorySnap, setMemorySnap] = useState<MemorySnap | null>(null);
   const [killSwitch, setKillSwitch] = useState<KillSwitchSnap | null>(null);
   const [sysDiag, setSysDiag] = useState<SystemDiag | null>(null);
-  const [cameraCount, setCameraCount] = useState<number | null>(null);
-  const [cameraActive, setCameraActive] = useState(false);
 
   const [actionBusy, setActionBusy] = useState<string | null>(null);
   const [actionFeedback, setActionFeedback] = useState<{ ok: boolean; text: string } | null>(null);
@@ -147,21 +143,6 @@ export const CommandCentreView: React.FC<CommandCentreProps> = ({ micActive, onN
         setSysDiag(j ?? null);
       }
 
-      try {
-        const vState = visionOrchestrator.getState();
-        setCameraActive(vState.status === 'active' || Boolean(vState.primaryStream));
-      } catch {
-        setCameraActive(false);
-      }
-
-      if (navigator.mediaDevices?.enumerateDevices) {
-        try {
-          const devices = await navigator.mediaDevices.enumerateDevices();
-          setCameraCount(devices.filter((d) => d.kind === 'videoinput').length);
-        } catch {
-          setCameraCount(null);
-        }
-      }
     } finally {
       setLoading(false);
     }
@@ -329,14 +310,6 @@ export const CommandCentreView: React.FC<CommandCentreProps> = ({ micActive, onN
           onClick={() => onNavigate('voice', 'library')}
         />
         <StatusMetric
-          icon={Camera}
-          label="Camera & Spatial"
-          value={cameraActive ? 'Streaming' : cameraCount === null ? 'Check browser' : cameraCount > 0 ? `${cameraCount} detected` : 'No camera'}
-          tone={cameraActive ? 'emerald' : cameraCount && cameraCount > 0 ? 'neutral' : 'amber'}
-          detail={micActive ? 'Microphone active' : 'Microphone idle'}
-          onClick={() => onNavigate('vision')}
-        />
-        <StatusMetric
           icon={Database}
           label="Memory Store"
           value={memorySnap?.privateMode ? 'Private Mode' : typeof memorySnap?.total === 'number' ? `${memorySnap.total} records` : 'Local SQLite'}
@@ -452,14 +425,6 @@ export const CommandCentreView: React.FC<CommandCentreProps> = ({ micActive, onN
           </button>
           <button
             type="button"
-            onClick={() => onNavigate('vision')}
-            className="inline-flex items-center gap-2 rounded-lg border border-white/[0.09] bg-[#101016] px-4 py-2 text-[12px] font-medium text-[#E4E4EA] transition hover:border-white/[0.16]"
-          >
-            <Camera className="h-3.5 w-3.5 text-[#8B8B96]" />
-            Open Camera Preview
-          </button>
-          <button
-            type="button"
             onClick={() => onNavigate('diagnostics')}
             className="inline-flex items-center gap-2 rounded-lg border border-white/[0.09] bg-[#101016] px-4 py-2 text-[12px] font-medium text-[#E4E4EA] transition hover:border-white/[0.16]"
           >
@@ -503,7 +468,7 @@ export const CommandCentreView: React.FC<CommandCentreProps> = ({ micActive, onN
 
       {/* Honest provider architecture note */}
       <div className="border-t border-white/[0.068] pt-5 text-[12px] text-[#6E6E78]">
-        Active architecture uses exactly two external integrations: OpenRouter for NVIDIA Nemotron 3.5 Super VL and ElevenLabs for speech synthesis. All camera frames, wake-word controls, and memory records remain local-first.
+        Local-first architecture: wake-word controls, preferences, and memory records stay on disk until you connect an optional Neon database.
       </div>
     </div>
   );
