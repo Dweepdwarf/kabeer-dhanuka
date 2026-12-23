@@ -35,7 +35,9 @@ export class MicrophoneService {
   private levelTimer: number | null = null;
   private sensitivity = 0.65;
   private isStarting = false;
+  private startGeneration = 0;
   private activeDeviceId = '';
+  private activeCallbacks: MicStreamCallbacks | null = null;
 
   isSupported(): boolean {
     return (
@@ -86,6 +88,36 @@ export class MicrophoneService {
     }
   }
 
+  private async requestStreamWithFallback(deviceId?: string): Promise<MediaStream> {
+    const baseAudio: MediaTrackConstraints = {
+      echoCancellation: true,
+      noiseSuppression: true,
+      autoGainControl: true,
+    };
+    if (deviceId) {
+      try {
+        return await navigator.mediaDevices.getUserMedia({
+          audio: { ...baseAudio, deviceId: { exact: deviceId } },
+          video: false,
+        });
+      } catch (err) {
+        const name = err && typeof err === 'object' && 'name' in err ? String(err.name) : '';
+        if (name === 'OverconstrainedError' || name === 'NotFoundError') {
+          // Saved mic ID is stale or unplugged — fall back to system default microphone cleanly.
+          return await navigator.mediaDevices.getUserMedia({
+            audio: baseAudio,
+            video: false,
+          });
+        }
+        throw err;
+      }
+    }
+    return await navigator.mediaDevices.getUserMedia({
+      audio: baseAudio,
+      video: false,
+    });
+  }
+
   async start(options: {
     deviceId?: string;
     sensitivity?: number;
@@ -100,6 +132,21 @@ export class MicrophoneService {
       };
     }
 
+    const desiredDeviceId = options.deviceId ?? '';
+
+    // Seamless reuse: if the requested live stream is already open (and PCM capture isn't newly requested),
+    // update callbacks & sensitivity in place instead of closing and reopening the hardware mic.
+    if (
+      this.isActive &&
+      !this.isStarting &&
+      !options.capturePcm16k &&
+      (this.activeDeviceId === desiredDeviceId || !desiredDeviceId)
+    ) {
+      this.sensitivity = options.sensitivity ?? this.sensitivity;
+      this.activeCallbacks = options.callbacks ?? null;
+      return { ok: true };
+    }
+
     if (this.isStarting) {
       return { ok: false, code: 'MIC_STARTING', error: 'Microphone is already starting.' };
     }
@@ -109,23 +156,28 @@ export class MicrophoneService {
       this.stop();
     }
 
+    const myGen = ++this.startGeneration;
     this.isStarting = true;
     this.sensitivity = options.sensitivity ?? this.sensitivity;
+    this.activeCallbacks = options.callbacks ?? null;
 
     try {
-      const constraints: MediaStreamConstraints = {
-        audio: {
-          echoCancellation: true,
-          noiseSuppression: true,
-          autoGainControl: true,
-          ...(options.deviceId ? { deviceId: { exact: options.deviceId } } : {}),
-        },
-        video: false,
-      };
+      const stream = await this.requestStreamWithFallback(desiredDeviceId || undefined);
 
-      const stream = await navigator.mediaDevices.getUserMedia(constraints);
+      // If stop() or another start() ran while getUserMedia was pending, immediately release this stream!
+      if (myGen !== this.startGeneration) {
+        for (const track of stream.getTracks()) {
+          try {
+            track.stop();
+          } catch {
+            // Ignore
+          }
+        }
+        return { ok: false, code: 'MIC_CANCELLED', error: 'Microphone start was cancelled.' };
+      }
+
       this.stream = stream;
-      this.activeDeviceId = options.deviceId ?? '';
+      this.activeDeviceId = desiredDeviceId;
 
       const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
       const ctx = new AudioCtx();
@@ -133,6 +185,10 @@ export class MicrophoneService {
 
       if (ctx.state === 'suspended') {
         await ctx.resume().catch(() => {});
+      }
+      if (myGen !== this.startGeneration || this.stream !== stream) {
+        void ctx.close().catch(() => {});
+        return { ok: false, code: 'MIC_CANCELLED', error: 'Microphone start was cancelled.' };
       }
 
       const source = ctx.createMediaStreamSource(stream);
@@ -150,7 +206,7 @@ export class MicrophoneService {
         this.analyser.getFloatTimeDomainData(timeData);
         const rms = computeAudioRms(timeData);
         const level = computeNormalizedAudioLevel(rms, this.sensitivity);
-        options.callbacks?.onLevel?.(level, rms);
+        this.activeCallbacks?.onLevel?.(level, rms);
       }, 45);
 
       if (options.capturePcm16k && options.callbacks?.onPcm16kChunk) {
@@ -178,19 +234,24 @@ export class MicrophoneService {
       for (const track of stream.getAudioTracks()) {
         track.addEventListener('ended', () => {
           if (this.stream === stream) {
+            const cb = this.activeCallbacks;
             this.stop();
-            options.callbacks?.onError?.('Microphone disconnected.', 'MIC_DISCONNECTED');
+            cb?.onError?.('Microphone disconnected.', 'MIC_DISCONNECTED');
           }
         });
       }
 
       return { ok: true };
     } catch (err) {
-      this.stop();
+      if (myGen === this.startGeneration) {
+        this.stop();
+      }
       const classified = classifyVoiceError(err);
       return { ok: false, code: classified.code, error: classified.message };
     } finally {
-      this.isStarting = false;
+      if (myGen === this.startGeneration) {
+        this.isStarting = false;
+      }
     }
   }
 
@@ -204,6 +265,9 @@ export class MicrophoneService {
 
   /** Immediately halts all audio tracks, removes analyzers, and closes AudioContext. */
   stop(): void {
+    this.startGeneration++;
+    this.isStarting = false;
+    this.activeCallbacks = null;
     if (this.levelTimer !== null) {
       window.clearInterval(this.levelTimer);
       this.levelTimer = null;

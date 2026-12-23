@@ -40,6 +40,8 @@ import { WorkflowsPanel } from './settings/WorkflowsPanel';
 import { DatabaseSettingsSection } from './DatabaseSettingsSection';
 import { SecuritySettingsSection } from './SecuritySettingsSection';
 import { CognitiveSettingsView } from './settings/CognitiveSettingsView';
+import { SecretsSettingsView } from './settings/SecretsSettingsView';
+import { AiEngineSettingsView } from './settings/AiEngineSettingsView';
 
 interface SettingsPanelProps {
   settings: JarvisSettings;
@@ -82,7 +84,8 @@ export type SettingsTab =
   | 'security'
   | 'connections'
   | 'workflows'
-  | 'api-secrets';
+  | 'api-secrets'
+  | 'ai-engine';
 
 type SaveIndicatorState = 'idle' | 'saving' | 'saved' | 'error';
 
@@ -106,7 +109,7 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
   onRunSphereCommand,
   initialTab,
 }) => {
-  const [section, setSection] = useState<'account' | 'intelligence' | 'voice' | 'integrations' | 'appearance' | 'system'>(() => mapLegacyTabToSection(initialTab));
+  const [section, setSection] = useState<'account' | 'ai-engine' | 'intelligence' | 'voice' | 'integrations' | 'appearance' | 'secrets' | 'system'>(() => mapLegacyTabToSection(initialTab));
   const [voiceSubTab, setVoiceSubTab] = useState<string | undefined>(undefined);
   const [accountSubTab, setAccountSubTab] = useState<'database' | 'memory'>(() =>
     initialTab === 'privacy' ? 'memory' : 'database',
@@ -202,18 +205,22 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
   }, [mobileNavOpen, quickOpen, searchOpen]);
 
   const navigate = useCallback((nextSection: SettingsSectionId, subTab?: string) => {
-    const resolved: 'account' | 'intelligence' | 'voice' | 'integrations' | 'appearance' | 'system' =
+    const resolved: 'account' | 'ai-engine' | 'intelligence' | 'voice' | 'integrations' | 'appearance' | 'secrets' | 'system' =
       nextSection === 'memory' || nextSection === 'database-sync' || nextSection === 'account'
         ? 'account'
-        : nextSection === 'cognitive' || nextSection === 'education' || nextSection === 'intelligence'
-          ? 'intelligence'
-          : nextSection === 'voice'
-            ? 'voice'
-            : nextSection === 'pc' || nextSection === 'workflows' || nextSection === 'integrations'
-              ? 'integrations'
-              : nextSection === 'appearance'
-                ? 'appearance'
-                : 'system';
+        : nextSection === 'ai-engine'
+          ? 'ai-engine'
+          : nextSection === 'cognitive' || nextSection === 'education' || nextSection === 'intelligence'
+            ? 'intelligence'
+            : nextSection === 'voice'
+              ? 'voice'
+              : nextSection === 'pc' || nextSection === 'workflows' || nextSection === 'integrations'
+                ? 'integrations'
+                : nextSection === 'appearance'
+                  ? 'appearance'
+                  : nextSection === 'secrets'
+                    ? 'secrets'
+                    : 'system';
 
     setSection(resolved);
     if (resolved === 'account') {
@@ -530,6 +537,12 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
                 )}
               </div>
             )}
+            {section === 'ai-engine' && (
+              <AiEngineSettingsView
+                onSaveStateChange={handleSaveStateChange}
+                onEngineChanged={onCredentialsChanged}
+              />
+            )}
             {section === 'intelligence' && (
               <div className="space-y-6">
                 <SubTabBar
@@ -593,6 +606,12 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
                 sphereState={sphereState}
                 onUpdateSettings={handleWrappedUpdateSettings}
                 onRunSphereCommand={onRunSphereCommand}
+              />
+            )}
+            {section === 'secrets' && (
+              <SecretsSettingsView
+                onCredentialsChanged={onCredentialsChanged}
+                onSaveStateChange={handleSaveStateChange}
               />
             )}
             {section === 'system' && (

@@ -251,6 +251,8 @@ export function getEnvFallbackSecret(provider: CredentialProviderId): string | n
       return clean(process.env.SERPER_API_KEY);
     case 'tavily_api':
       return clean(process.env.TAVILY_API_KEY);
+    case 'exa_api':
+      return clean(process.env.EXA_API_KEY);
     case 'pc_agent_url':
       return clean(process.env.JARVIS_PC_AGENT_URL);
     case 'pc_agent_token':

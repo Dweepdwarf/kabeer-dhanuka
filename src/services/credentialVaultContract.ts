@@ -42,6 +42,7 @@ export type CredentialProviderId =
   | 'brave_search'
   | 'serper_api'
   | 'tavily_api'
+  | 'exa_api'
   | 'pc_agent_url'
   | 'pc_agent_token'
   | 'playwright_host_url';
@@ -68,6 +69,7 @@ export const ALL_CREDENTIAL_PROVIDERS: readonly CredentialProviderId[] = [
   'brave_search',
   'serper_api',
   'tavily_api',
+  'exa_api',
   'pc_agent_url',
   'pc_agent_token',
   'playwright_host_url',
@@ -327,6 +329,17 @@ export const CREDENTIAL_PROVIDER_CATALOG: readonly CredentialProviderMeta[] = [
     envVar: 'TAVILY_API_KEY',
     description: 'Optional AI web research provider for citation-backed lookups.',
     placeholder: 'tvly-...',
+    isSecret: true,
+    supportsTest: false,
+    minLength: 10,
+  },
+  {
+    id: 'exa_api',
+    label: 'Exa Search API Key',
+    group: 'productivity',
+    envVar: 'EXA_API_KEY',
+    description: 'Optional semantic neural web search provider for deep research.',
+    placeholder: 'exa key',
     isSecret: true,
     supportsTest: false,
     minLength: 10,

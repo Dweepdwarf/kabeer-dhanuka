@@ -402,6 +402,14 @@ export const AtomicSphere: React.FC<AtomicSphereProps> = ({
     let currentAudio = livePropsRef.current.audioLevel;
     let currentDisintegrate = livePropsRef.current.disintegration;
 
+    let lastEmotionKey = livePropsRef.current.emotion;
+    let colorWaveProgress = 1.0;
+    const prevInnerCol = new THREE.Color(initialPalette.core);
+    const prevMiddleCol = new THREE.Color(initialPalette.primary);
+    const prevOuterCol = new THREE.Color(initialPalette.secondary);
+    const prevFloatingCol = new THREE.Color(initialPalette.orbit);
+    const prevHighlightCol = new THREE.Color(initialPalette.highlight);
+
     let ctrlOffsetX = 0;
     let ctrlOffsetY = 0;
     let ctrlRotX = 0;
@@ -626,6 +634,18 @@ export const AtomicSphere: React.FC<AtomicSphereProps> = ({
       const emo = getEmotionProfile(p.emotion);
       const st = getSphereStateProfile(p.state);
       const isReduced = p.reducedMotion || Boolean(prefersReducedQuery?.matches);
+
+      if (p.emotion !== lastEmotionKey) {
+        prevInnerCol.copy(layerColors.innerParticles);
+        prevMiddleCol.copy(layerColors.middleParticles);
+        prevOuterCol.copy(layerColors.outerParticles);
+        prevFloatingCol.copy(layerColors.floatingParticles);
+        prevHighlightCol.copy(layerColors.highlights);
+        colorWaveProgress = isReduced ? 1.0 : 0.0;
+        lastEmotionKey = p.emotion;
+      } else if (colorWaveProgress < 1.0) {
+        colorWaveProgress = Math.min(1.0, colorWaveProgress + rawDelta * 1.15);
+      }
 
       const globalSpeed = ap?.orbitalSpeed ?? 1;
       const animIntensity = (ap?.animationIntensity ?? 1) * (p.performanceMode ? 0.85 : 1);
@@ -917,12 +937,18 @@ export const AtomicSphere: React.FC<AtomicSphereProps> = ({
         animationIntensity: animIntensity,
         dimFactor: currentDim,
         disintegrate: currentDisintegrate,
-        particleSpread: THREE.MathUtils.clamp(currentSpread + (ctrlActive ? ctrlSpread * 0.85 : 0), 0.35, 2.2),
+        particleSpread: THREE.MathUtils.clamp(currentSpread + (ctrlActive ? ctrlSpread * 0.85 : 0), 0.0, 2.2),
         pulseRate: currentPulseRate,
         pulseAmplitude: currentPulseAmp,
         pixelRatio,
         pointScale,
         reducedMotion: isReduced,
+        colorWaveProgress,
+        prevInnerColor: prevInnerCol,
+        prevMiddleColor: prevMiddleCol,
+        prevOuterColor: prevOuterCol,
+        prevFloatingColor: prevFloatingCol,
+        prevHighlightColor: prevHighlightCol,
       });
 
       orbitals.update({

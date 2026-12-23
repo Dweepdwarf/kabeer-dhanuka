@@ -1,0 +1,292 @@
+/**
+ * Shared types for VISION Live Web Intelligence & Research Engine.
+ */
+
+export type SearchCategory =
+  | 'general'
+  | 'technology'
+  | 'science'
+  | 'education'
+  | 'psychology'
+  | 'world_affairs'
+  | 'business'
+  | 'health'
+  | 'software_ai'
+  | 'current_events'
+  | 'tutorials';
+
+export type SearchProviderId = 'auto' | 'brave' | 'tavily' | 'exa' | 'serper' | 'public';
+
+export type EvidenceTier =
+  | 'verified_source'
+  | 'search_snippet'
+  | 'ai_interpretation'
+  | 'unverified'
+  | 'conflicting';
+
+export type SourceCredibilityTier =
+  | 'primary_academic'
+  | 'established_media'
+  | 'official_docs'
+  | 'encyclopedic'
+  | 'community'
+  | 'general_web';
+
+export interface WebSearchResult {
+  id: string;
+  title: string;
+  url: string;
+  domain: string;
+  snippet: string;
+  publishedAt: string | null;
+  accessedAt: string;
+  provider: Exclude<SearchProviderId, 'auto'>;
+  category: SearchCategory;
+  credibility: SourceCredibilityTier;
+  evidenceTier: EvidenceTier;
+}
+
+export interface WebSearchResponse {
+  ok: boolean;
+  query: string;
+  category: SearchCategory;
+  providerUsed: Exclude<SearchProviderId, 'auto'>;
+  providersTried: string[];
+  results: WebSearchResult[];
+  errors: string[];
+  cached: boolean;
+  accessedAt: string;
+}
+
+export interface WebpageReadResult {
+  ok: boolean;
+  url: string;
+  domain: string;
+  title: string;
+  author: string | null;
+  publishedAt: string | null;
+  accessedAt: string;
+  excerpt: string;
+  content: string;
+  wordCount: number;
+  truncated: boolean;
+  injectionDetected: boolean;
+  injectionSignals: string[];
+  credibility: SourceCredibilityTier;
+  evidenceTier: EvidenceTier;
+  error?: string;
+}
+
+export type NewsCategory =
+  | 'breaking'
+  | 'world'
+  | 'india'
+  | 'assam'
+  | 'ai_tech'
+  | 'science'
+  | 'education'
+  | 'psychology'
+  | 'economics'
+  | 'custom';
+
+export type ReportClassification = 'breaking' | 'developing' | 'opinion' | 'confirmed';
+
+export interface NewsRelatedStory {
+  title: string;
+  url: string;
+  publisher: string;
+  publishedAt: string | null;
+}
+
+export interface NewsIntelItem {
+  id: string;
+  title: string;
+  summary: string;
+  url: string;
+  publisher: string;
+  category: NewsCategory;
+  publishedAt: string | null;
+  accessedAt: string;
+  imageUrl: string | null;
+  credibility: SourceCredibilityTier;
+  classification: ReportClassification;
+  relatedStories: NewsRelatedStory[];
+  clusterSize: number;
+}
+
+export interface NewsIntelResponse {
+  ok: boolean;
+  category: NewsCategory;
+  customTopic: string | null;
+  items: NewsIntelItem[];
+  sourcesChecked: string[];
+  errors: string[];
+  cached: boolean;
+  updatedAtIso: string;
+}
+
+export type AcademicSourceId = 'openalex' | 'crossref' | 'arxiv' | 'pubmed' | 'semantic_scholar';
+export type PublicationType = 'peer_reviewed' | 'preprint' | 'review' | 'meta_analysis' | 'other';
+export type AcademicSort = 'relevance' | 'newest' | 'citations';
+
+export interface AcademicSearchQuery {
+  query: string;
+  author?: string;
+  institution?: string;
+  journal?: string;
+  doi?: string;
+  yearFrom?: number;
+  yearTo?: number;
+  discipline?: string;
+  openAccessOnly?: boolean;
+  studyType?: PublicationType | 'all';
+  sort?: AcademicSort;
+  sources?: AcademicSourceId[];
+  limit?: number;
+}
+
+export interface AcademicPaper {
+  id: string;
+  title: string;
+  authors: string[];
+  publishedAt: string | null;
+  year: number | null;
+  venue: string;
+  source: AcademicSourceId;
+  abstract: string | null;
+  doi: string | null;
+  citationCount: number | null;
+  openAccess: boolean;
+  url: string;
+  pdfUrl: string | null;
+  publicationType: PublicationType;
+  peerReviewed: boolean;
+  concepts: string[];
+  accessedAt: string;
+}
+
+export interface AcademicSearchResponse {
+  ok: boolean;
+  query: string;
+  papers: AcademicPaper[];
+  sourcesQueried: AcademicSourceId[];
+  errors: string[];
+  cached: boolean;
+  accessedAt: string;
+}
+
+export type PaperAccessLevel = 'full_text' | 'abstract_only' | 'metadata_only';
+
+export interface PaperReadingReport {
+  ok: boolean;
+  paper: {
+    title: string;
+    authors: string[];
+    year: number | null;
+    venue: string;
+    doi: string | null;
+    url: string;
+    pdfUrl: string | null;
+    publicationType: PublicationType;
+    peerReviewed: boolean;
+    source: AcademicSourceId | 'url';
+  };
+  accessLevel: PaperAccessLevel;
+  accessNote: string;
+  researchQuestion: string;
+  methodology: string;
+  keyFindings: string[];
+  limitations: string[];
+  conflictsAndUncertainty: string;
+  plainLanguageExplanation: string;
+  spokenOverview: string;
+  accessedAt: string;
+  error?: string;
+}
+
+export interface ResearchCitation {
+  index: number;
+  title: string;
+  url: string;
+  source: string;
+  publishedAt: string | null;
+  accessedAt: string;
+  doi?: string | null;
+  evidenceTier: EvidenceTier;
+  credibility: SourceCredibilityTier;
+  publicationType?: PublicationType;
+}
+
+export interface ResearchAgentReport {
+  ok: boolean;
+  id: string;
+  question: string;
+  mode: 'online' | 'offline';
+  generatedQueries: string[];
+  stages: Array<{ step: string; detail: string; count?: number }>;
+  summary: string;
+  spokenOverview: string;
+  voiceMood: 'calm' | 'curiosity' | 'storytelling' | 'teaching' | 'neutral';
+  sections: Array<{
+    heading: string;
+    body: string;
+    evidenceTier: EvidenceTier;
+    citationIndices: number[];
+  }>;
+  disagreements: string[];
+  uncertaintyNote: string;
+  citations: ResearchCitation[];
+  followUpSuggestions: string[];
+  modelUsed: string | null;
+  createdAt: string;
+  error?: string;
+}
+
+export interface SavedResearchSource {
+  id: string;
+  kind: 'article' | 'paper' | 'webpage' | 'investigation';
+  title: string;
+  url: string;
+  publisherOrVenue: string;
+  authors?: string[];
+  publishedAt: string | null;
+  accessedAt: string;
+  summary: string;
+  abstract?: string | null;
+  doi?: string | null;
+  pdfUrl?: string | null;
+  citationCount?: number | null;
+  openAccess?: boolean;
+  publicationType?: PublicationType;
+  credibility?: SourceCredibilityTier;
+  collectionId: string | null;
+  readingList: boolean;
+  read: boolean;
+  notes: string;
+  tags: string[];
+  savedAt: string;
+}
+
+export interface ResearchCollection {
+  id: string;
+  name: string;
+  description: string;
+  createdAt: string;
+}
+
+export interface ResearchHistoryEntry {
+  id: string;
+  kind: 'web' | 'news' | 'academic' | 'agent' | 'page';
+  query: string;
+  resultCount: number;
+  at: string;
+}
+
+export interface ResearchVaultSnapshot {
+  sources: SavedResearchSource[];
+  collections: ResearchCollection[];
+  history: ResearchHistoryEntry[];
+  recentInvestigations: ResearchAgentReport[];
+}
+
+export type CitationFormat = 'apa' | 'mla' | 'ieee' | 'chicago' | 'bibtex';

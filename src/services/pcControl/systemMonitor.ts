@@ -104,54 +104,247 @@ export function getClipboardHistory() {
 }
 
 // --- Notification Queue & Summarizer (strictly DATA, never commands) ---
-interface NotificationItem {
+export type NotificationSource =
+  | 'gmail'
+  | 'whatsapp'
+  | 'instagram'
+  | 'calendar'
+  | 'pc_agent'
+  | 'system';
+
+export interface NotificationItem {
   id: string;
+  source: NotificationSource;
   app: string;
   title: string;
   body: string;
   priority: 'high' | 'normal' | 'low';
+  read: boolean;
+  dismissed: boolean;
   injectionDetected: boolean;
   atIso: string;
 }
 
-const notifications: NotificationItem[] = [];
+export interface NotificationPreferences {
+  quietHoursEnabled: boolean;
+  quietHoursStart: string; // HH:MM
+  quietHoursEnd: string;   // HH:MM
+  enabledSources: Record<NotificationSource, boolean>;
+}
 
-export function pushNotification(input: { app: string; title: string; body: string }): NotificationItem {
+const notifications: NotificationItem[] = [];
+let notificationPrefs: NotificationPreferences = {
+  quietHoursEnabled: false,
+  quietHoursStart: '23:00',
+  quietHoursEnd: '07:00',
+  enabledSources: {
+    gmail: true,
+    whatsapp: true,
+    instagram: true,
+    calendar: true,
+    pc_agent: true,
+    system: true,
+  },
+};
+
+function inferNotificationSource(app: string): NotificationSource {
+  const lower = (app || '').toLowerCase();
+  if (lower.includes('gmail') || lower.includes('mail')) return 'gmail';
+  if (lower.includes('whatsapp')) return 'whatsapp';
+  if (lower.includes('instagram') || lower.includes('insta')) return 'instagram';
+  if (lower.includes('calendar')) return 'calendar';
+  if (lower.includes('system') || lower.includes('vision') || lower.includes('jarvis')) return 'system';
+  return 'pc_agent';
+}
+
+export function isWithinQuietHours(nowDate: Date = new Date()): boolean {
+  if (!notificationPrefs.quietHoursEnabled) return false;
+  const toMinutes = (hhmm: string) => {
+    const [h, m] = hhmm.split(':').map((n) => Number(n));
+    return Number.isFinite(h) && Number.isFinite(m) ? h * 60 + m : 0;
+  };
+  const now = nowDate.getHours() * 60 + nowDate.getMinutes();
+  const start = toMinutes(notificationPrefs.quietHoursStart);
+  const end = toMinutes(notificationPrefs.quietHoursEnd);
+  if (start === end) return false;
+  return start < end ? now >= start && now < end : now >= start || now < end;
+}
+
+export function getNotificationPreferences(): NotificationPreferences {
+  return {
+    ...notificationPrefs,
+    enabledSources: { ...notificationPrefs.enabledSources },
+  };
+}
+
+export function updateNotificationPreferences(
+  patch: Partial<NotificationPreferences>,
+): NotificationPreferences {
+  const validTime = (s: unknown, fb: string) =>
+    typeof s === 'string' && /^\d{2}:\d{2}$/.test(s) ? s : fb;
+  notificationPrefs = {
+    quietHoursEnabled:
+      typeof patch.quietHoursEnabled === 'boolean'
+        ? patch.quietHoursEnabled
+        : notificationPrefs.quietHoursEnabled,
+    quietHoursStart: validTime(patch.quietHoursStart, notificationPrefs.quietHoursStart),
+    quietHoursEnd: validTime(patch.quietHoursEnd, notificationPrefs.quietHoursEnd),
+    enabledSources: {
+      ...notificationPrefs.enabledSources,
+      ...(patch.enabledSources && typeof patch.enabledSources === 'object'
+        ? patch.enabledSources
+        : {}),
+    },
+  };
+  return getNotificationPreferences();
+}
+
+export function pushNotification(input: {
+  app: string;
+  title: string;
+  body: string;
+  source?: NotificationSource;
+}): NotificationItem {
+  const source = input.source ?? inferNotificationSource(input.app);
   const guarded = guardUntrustedData({ source: 'notification', content: `${input.title}\n${input.body}` });
   const priority: NotificationItem['priority'] =
-    /\b(urgent|deadline|call|security|alert|missed)\b/i.test(`${input.title} ${input.body}`)
+    /\b(urgent|deadline|call|security|alert|missed|otp|failed|critical)\b/i.test(`${input.title} ${input.body}`)
       ? 'high'
-      : /\b(promo|newsletter|sale|digest)\b/i.test(`${input.title} ${input.body}`)
+      : /\b(promo|newsletter|sale|digest|like|liked your|follow)\b/i.test(`${input.title} ${input.body}`)
         ? 'low'
         : 'normal';
   const item: NotificationItem = {
-    id: `ntf-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+    id: `ntf-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+    source,
     app: input.app.slice(0, 60),
     title: input.title.slice(0, 120),
     body: input.body.slice(0, 300),
     priority,
+    read: false,
+    dismissed: false,
     injectionDetected: guarded.injectionDetected,
     atIso: new Date().toISOString(),
   };
   notifications.unshift(item);
-  if (notifications.length > 50) notifications.pop();
+  if (notifications.length > 100) notifications.pop();
   return item;
 }
 
-export function summarizeNotifications() {
-  const high = notifications.filter((n) => n.priority === 'high');
-  const normal = notifications.filter((n) => n.priority === 'normal');
-  const low = notifications.filter((n) => n.priority === 'low');
+export function dismissNotification(id?: string): { ok: boolean; dismissedCount: number } {
+  if (!id) {
+    let count = 0;
+    for (const n of notifications) {
+      if (!n.dismissed) {
+        n.dismissed = true;
+        n.read = true;
+        count++;
+      }
+    }
+    return { ok: true, dismissedCount: count };
+  }
+  const match = notifications.find((n) => n.id === id);
+  if (!match) return { ok: false, dismissedCount: 0 };
+  match.dismissed = true;
+  match.read = true;
+  return { ok: true, dismissedCount: 1 };
+}
+
+export function markNotificationRead(id: string): boolean {
+  const match = notifications.find((n) => n.id === id);
+  if (!match) return false;
+  match.read = true;
+  return true;
+}
+
+export function listUnifiedNotifications(options?: {
+  source?: NotificationSource | 'all';
+  query?: string;
+  includeDismissed?: boolean;
+}) {
+  const q = (options?.query ?? '').trim().toLowerCase();
+  const filtered = notifications.filter((n) => {
+    if (!options?.includeDismissed && n.dismissed) return false;
+    if (!notificationPrefs.enabledSources[n.source]) return false;
+    if (options?.source && options.source !== 'all' && n.source !== options.source) return false;
+    if (q && !`${n.app} ${n.title} ${n.body}`.toLowerCase().includes(q)) return false;
+    return true;
+  });
+
+  const unreadBySource: Record<NotificationSource, number> = {
+    gmail: 0,
+    whatsapp: 0,
+    instagram: 0,
+    calendar: 0,
+    pc_agent: 0,
+    system: 0,
+  };
+  for (const n of notifications) {
+    if (!n.dismissed && !n.read && notificationPrefs.enabledSources[n.source]) {
+      unreadBySource[n.source]++;
+    }
+  }
+
   return {
-    total: notifications.length,
+    items: filtered.slice(0, 50),
+    totalUnread: Object.values(unreadBySource).reduce((a, b) => a + b, 0),
+    unreadBySource,
+    quietHoursActive: isWithinQuietHours(),
+    preferences: getNotificationPreferences(),
+  };
+}
+
+export function buildConversationalNotificationSummary(connectionFlags?: {
+  gmailConnected?: boolean;
+  whatsappConnected?: boolean;
+  instagramConnected?: boolean;
+  calendarConnected?: boolean;
+}): { spokenSummary: string; unreadBySource: Record<NotificationSource, number>; totalUnread: number } {
+  const data = listUnifiedNotifications();
+  const u = data.unreadBySource;
+  const parts: string[] = [];
+
+  if (u.gmail > 0) parts.push(`${u.gmail} unread email${u.gmail === 1 ? '' : 's'}`);
+  if (u.whatsapp > 0) parts.push(`${u.whatsapp} WhatsApp notification${u.whatsapp === 1 ? '' : 's'}`);
+  if (u.instagram > 0) parts.push(`${u.instagram} Instagram update${u.instagram === 1 ? '' : 's'}`);
+  if (u.calendar > 0) parts.push(`${u.calendar} calendar alert${u.calendar === 1 ? '' : 's'}`);
+  if (u.pc_agent > 0) parts.push(`${u.pc_agent} desktop alert${u.pc_agent === 1 ? '' : 's'}`);
+  if (u.system > 0) parts.push(`${u.system} system alert${u.system === 1 ? '' : 's'}`);
+
+  const disconnected: string[] = [];
+  if (connectionFlags) {
+    if (!connectionFlags.gmailConnected) disconnected.push('Gmail');
+    if (!connectionFlags.whatsappConnected) disconnected.push('WhatsApp');
+    if (!connectionFlags.instagramConnected) disconnected.push('Instagram');
+  }
+
+  let spokenSummary =
+    parts.length > 0
+      ? `You have ${parts.join(', ')}.`
+      : 'You have no unread notifications right now.';
+  if (disconnected.length > 0) {
+    spokenSummary += ` ${disconnected.join(', ')} ${disconnected.length === 1 ? 'is' : 'are'} not connected yet.`;
+  }
+  if (data.quietHoursActive) {
+    spokenSummary += ' Quiet hours are currently active.';
+  }
+  return { spokenSummary, unreadBySource: u, totalUnread: data.totalUnread };
+}
+
+export function summarizeNotifications() {
+  const active = notifications.filter((n) => !n.dismissed);
+  const high = active.filter((n) => n.priority === 'high');
+  const normal = active.filter((n) => n.priority === 'normal');
+  const low = active.filter((n) => n.priority === 'low');
+  return {
+    total: active.length,
     highCount: high.length,
     normalCount: normal.length,
     lowCount: low.length,
     summary:
-      notifications.length === 0
+      active.length === 0
         ? 'No unread notifications.'
         : `${high.length} high-priority, ${normal.length} normal, ${low.length} low-priority notification(s).`,
-    items: notifications.slice(0, 20),
+    items: active.slice(0, 20),
   };
 }
 

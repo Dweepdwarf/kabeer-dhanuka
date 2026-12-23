@@ -141,6 +141,7 @@ function mapSpeechError(code: string): { message: string; code: string; fatal: b
 export class BrowserSpeechRecognitionService implements ISpeechRecognitionService {
   private recognition: SpeechRecognitionInstanceLike | null = null;
   private restartTimer: number | null = null;
+  private endpointTimer: number | null = null;
   private mode: 'none' | 'wake' | 'command' = 'none';
   private active = false;
   private generation = 0;
@@ -153,6 +154,13 @@ export class BrowserSpeechRecognitionService implements ISpeechRecognitionServic
     if (this.restartTimer !== null) {
       window.clearTimeout(this.restartTimer);
       this.restartTimer = null;
+    }
+  }
+
+  private clearEndpointTimer(): void {
+    if (this.endpointTimer !== null) {
+      window.clearTimeout(this.endpointTimer);
+      this.endpointTimer = null;
     }
   }
 
@@ -179,10 +187,13 @@ export class BrowserSpeechRecognitionService implements ISpeechRecognitionServic
     let activeLang = options?.lang || 'en-IN';
     let lastErrorFatal = false;
     let wakeConsecutiveErrors = 0;
+    let networkRetries = 0;
+    let quickEndCount = 0;
 
     const spawn = () => {
       if (!this.active || this.mode !== 'wake' || myGen !== this.generation) return;
 
+      const spawnedAt = Date.now();
       const rec = new Ctor();
       rec.continuous = true;
       rec.interimResults = true;
@@ -193,7 +204,10 @@ export class BrowserSpeechRecognitionService implements ISpeechRecognitionServic
       rec.onresult = (event) => {
         if (!this.active || myGen !== this.generation) return;
         wakeConsecutiveErrors = 0;
+        networkRetries = 0;
+        quickEndCount = 0;
         const chunks: string[] = [];
+        // Keep scan window compact so long continuous sessions never re-match old wake words
         const startIdx = Math.max(0, event.resultIndex - 1);
         for (let i = startIdx; i < event.results.length; i++) {
           const text = (event.results[i]?.[0]?.transcript ?? '').trim();
@@ -231,6 +245,12 @@ export class BrowserSpeechRecognitionService implements ISpeechRecognitionServic
           return;
         }
 
+        // Retry transient Chromium network blips before permanently failing wake-word standby
+        if (rawErr === 'network' && networkRetries < 2) {
+          networkRetries += 1;
+          return;
+        }
+
         const mapped = mapSpeechError(rawErr);
         if (FATAL_SPEECH_ERRORS.has(rawErr)) {
           lastErrorFatal = true;
@@ -258,13 +278,30 @@ export class BrowserSpeechRecognitionService implements ISpeechRecognitionServic
         if (lastErrorFatal || !this.active || this.mode !== 'wake' || myGen !== this.generation) {
           return;
         }
-        // Always spawn a FRESH recognizer instance after a brief settle delay
-        // (avoids Chromium's silent InvalidStateError when restarting the same instance inside onend).
+        // Adaptive backoff prevents rapid mic ON/OFF flicker if Chromium ends immediately
+        const livedMs = Date.now() - spawnedAt;
+        if (livedMs < 1500) {
+          quickEndCount = Math.min(quickEndCount + 1, 5);
+        } else {
+          quickEndCount = 0;
+        }
+        if (quickEndCount >= 5) {
+          lastErrorFatal = true;
+          this.active = false;
+          this.mode = 'none';
+          this.clearRestartTimer();
+          options?.onError?.(
+            'Wake-word speech recognition kept stopping repeatedly. Check microphone access or use the mic button.',
+            'STT_LOOP_STOPPED',
+          );
+          return;
+        }
+        const delayMs = quickEndCount === 0 ? 380 : Math.min(2600, 750 * quickEndCount);
         this.clearRestartTimer();
         this.restartTimer = window.setTimeout(() => {
           this.restartTimer = null;
           spawn();
-        }, 280);
+        }, delayMs);
       };
 
       try {
@@ -281,7 +318,7 @@ export class BrowserSpeechRecognitionService implements ISpeechRecognitionServic
     this.restartTimer = window.setTimeout(() => {
       this.restartTimer = null;
       spawn();
-    }, 180);
+    }, 200);
   }
 
   startCommandCapture(callbacks: SpeechRecognitionCallbacks, options?: { lang?: string }): void {
@@ -295,18 +332,55 @@ export class BrowserSpeechRecognitionService implements ISpeechRecognitionServic
     const myGen = ++this.generation;
     let activeLang = options?.lang || 'en-IN';
     let triedFallbackLang = false;
+    let networkRetries = 0;
     let finalBuffer = '';
+    let latestInterim = '';
     let deliveredFinal = false;
     let hadFatalError = false;
+    let quickEndCount = 0;
 
     this.mode = 'command';
     this.active = true;
 
+    const finalizeNow = (rec?: SpeechRecognitionInstanceLike) => {
+      if (deliveredFinal || myGen !== this.generation) return;
+      const combined = `${finalBuffer} ${latestInterim}`.trim();
+      if (!combined) return;
+      deliveredFinal = true;
+      this.clearEndpointTimer();
+      this.clearRestartTimer();
+      this.active = false;
+      this.mode = 'none';
+      const target = rec ?? this.recognition;
+      this.recognition = null;
+      if (target) {
+        target.onresult = null;
+        target.onerror = null;
+        target.onend = null;
+        try {
+          target.stop();
+        } catch {
+          // Ignore
+        }
+      }
+      callbacks.onFinal(combined);
+    };
+
+    const scheduleEndpoint = (ms: number, rec: SpeechRecognitionInstanceLike) => {
+      this.clearEndpointTimer();
+      this.endpointTimer = window.setTimeout(() => {
+        this.endpointTimer = null;
+        finalizeNow(rec);
+      }, ms);
+    };
+
     const launch = () => {
       if (!this.active || this.mode !== 'command' || myGen !== this.generation) return;
 
+      const launchedAt = Date.now();
       const rec = new Ctor();
-      rec.continuous = false;
+      // Continuous mode eliminates Chromium's rapid ON/OFF mic flashing between pauses
+      rec.continuous = true;
       rec.interimResults = true;
       rec.maxAlternatives = 1;
       rec.lang = activeLang;
@@ -314,34 +388,30 @@ export class BrowserSpeechRecognitionService implements ISpeechRecognitionServic
 
       rec.onresult = (event) => {
         if (!this.active || myGen !== this.generation) return;
+        networkRetries = 0;
+        quickEndCount = 0;
         let interim = '';
         for (let i = event.resultIndex; i < event.results.length; i++) {
           const res = event.results[i];
-          const text = res[0]?.transcript ?? '';
+          const text = (res[0]?.transcript ?? '').trim();
+          if (!text) continue;
           if (res.isFinal) {
-            finalBuffer += `${text} `;
+            finalBuffer = `${finalBuffer} ${text}`.trim();
           } else {
-            interim += text;
+            interim = `${interim} ${text}`.trim();
           }
         }
-        const cleanInterim = (finalBuffer + interim).trim();
-        if (cleanInterim) {
-          callbacks.onInterim?.(cleanInterim);
+        latestInterim = interim;
+        const cleanDisplay = `${finalBuffer} ${interim}`.trim();
+        if (cleanDisplay) {
+          callbacks.onInterim?.(cleanDisplay);
         }
-        if (finalBuffer.trim() && !deliveredFinal) {
-          deliveredFinal = true;
-          this.active = false;
-          this.mode = 'none';
-          this.recognition = null;
-          rec.onresult = null;
-          rec.onerror = null;
-          rec.onend = null;
-          try {
-            rec.stop();
-          } catch {
-            // Ignore
-          }
-          callbacks.onFinal(finalBuffer.trim());
+        // Smart endpointing: wait ~950ms after a finalized chunk or ~1700ms after interim silence
+        // so natural pauses inside a sentence never get cut off prematurely.
+        if (finalBuffer && !interim) {
+          scheduleEndpoint(950, rec);
+        } else if (cleanDisplay) {
+          scheduleEndpoint(1700, rec);
         }
       };
 
@@ -357,13 +427,28 @@ export class BrowserSpeechRecognitionService implements ISpeechRecognitionServic
           this.restartTimer = window.setTimeout(() => {
             this.restartTimer = null;
             launch();
-          }, 220);
+          }, 260);
+          return;
+        }
+
+        if (rawErr === 'network' && networkRetries < 2) {
+          networkRetries += 1;
+          const retryDelay = networkRetries === 1 ? 650 : 1400;
+          this.clearRestartTimer();
+          this.restartTimer = window.setTimeout(() => {
+            this.restartTimer = null;
+            if (this.active && myGen === this.generation && !this.recognition) {
+              launch();
+            }
+          }, retryDelay);
           return;
         }
 
         const mapped = mapSpeechError(rawErr);
         if (FATAL_SPEECH_ERRORS.has(rawErr)) {
           hadFatalError = true;
+          this.clearEndpointTimer();
+          this.clearRestartTimer();
           this.active = false;
           this.mode = 'none';
           callbacks.onError?.(mapped.message, mapped.code);
@@ -377,20 +462,47 @@ export class BrowserSpeechRecognitionService implements ISpeechRecognitionServic
           this.recognition = null;
         }
         if (myGen !== this.generation) return;
-        this.active = false;
-        this.mode = 'none';
-        if (hadFatalError) return;
-        if (!deliveredFinal && finalBuffer.trim()) {
-          deliveredFinal = true;
-          callbacks.onFinal(finalBuffer.trim());
+        if (hadFatalError) {
+          this.clearEndpointTimer();
+          this.active = false;
+          this.mode = 'none';
           return;
         }
+        if (!deliveredFinal && `${finalBuffer} ${latestInterim}`.trim()) {
+          finalizeNow();
+          return;
+        }
+        // Keep continuous listening alive gracefully with adaptive backoff instead of dropping out
+        const livedMs = Date.now() - launchedAt;
+        if (livedMs < 1200) {
+          quickEndCount = Math.min(quickEndCount + 1, 4);
+        } else {
+          quickEndCount = 0;
+        }
+        if (quickEndCount >= 4) {
+          this.clearEndpointTimer();
+          this.active = false;
+          this.mode = 'none';
+          callbacks.onEnd?.();
+          return;
+        }
+        if (this.active && this.mode === 'command' && !this.restartTimer) {
+          this.restartTimer = window.setTimeout(() => {
+            this.restartTimer = null;
+            launch();
+          }, quickEndCount === 0 ? 350 : 900 * quickEndCount);
+          return;
+        }
+        this.clearEndpointTimer();
+        this.active = false;
+        this.mode = 'none';
         callbacks.onEnd?.();
       };
 
       try {
         rec.start();
       } catch (err) {
+        this.clearEndpointTimer();
         this.active = false;
         this.mode = 'none';
         callbacks.onError?.(
@@ -404,7 +516,7 @@ export class BrowserSpeechRecognitionService implements ISpeechRecognitionServic
     this.restartTimer = window.setTimeout(() => {
       this.restartTimer = null;
       launch();
-    }, 180);
+    }, 200);
   }
 
   stop(): void {
@@ -412,6 +524,7 @@ export class BrowserSpeechRecognitionService implements ISpeechRecognitionServic
     this.active = false;
     this.mode = 'none';
     this.clearRestartTimer();
+    this.clearEndpointTimer();
     if (this.recognition) {
       const rec = this.recognition;
       this.recognition = null;
@@ -1447,6 +1560,8 @@ export class VoiceOrchestrator {
   private wakeStandbyActive = false;
   private lastActivityMs = Date.now();
   private inactivityTimer: number | null = null;
+  private resumeListenTimer: number | null = null;
+  private sessionGen = 0;
   private wakeAwaitingCommand = false;
   private speakingGuard = false;
   private bargeInInProgress = false;
@@ -1551,11 +1666,37 @@ export class VoiceOrchestrator {
     this.lastActivityMs = Date.now();
   }
 
+  private clearResumeListenTimer() {
+    if (this.resumeListenTimer !== null) {
+      window.clearTimeout(this.resumeListenTimer);
+      this.resumeListenTimer = null;
+    }
+  }
+
+  private scheduleResumeListening(delayMs = 260) {
+    this.clearResumeListenTimer();
+    const myGen = this.sessionGen;
+    this.resumeListenTimer = window.setTimeout(() => {
+      this.resumeListenTimer = null;
+      if (myGen !== this.sessionGen || !this.active || !this.conversationActive) return;
+      if (this.speakingGuard || this.turnInFlight || this.speechQueueDraining) return;
+      this.captureBrowserCommand();
+    }, delayMs);
+  }
+
   private startInactivityMonitor() {
     this.stopInactivityMonitor();
     this.inactivityTimer = window.setInterval(() => {
-      if (!this.active || !this.config) return;
-      if (this.status === 'speaking' || this.status === 'thinking' || this.status === 'standby-wake') {
+      if (!this.active || !this.config || !this.conversationActive) return;
+      if (
+        this.status === 'speaking' ||
+        this.status === 'thinking' ||
+        this.status === 'standby-wake' ||
+        this.turnInFlight ||
+        this.speechQueueDraining ||
+        this.speakingGuard ||
+        this.recorderSpeechDetected
+      ) {
         return;
       }
       if (isTimeoutExpired(this.lastActivityMs, Date.now(), this.config.inactivityTimeoutSec)) {
@@ -1600,6 +1741,12 @@ export class VoiceOrchestrator {
     }
     if (!options?.suppressInitialError) {
       this.streamPlayer.unlockAudio();
+    }
+    // Avoid tearing down and reopening the microphone when wake standby is already healthy
+    if (this.active && this.wakeStandbyActive && this.transport === 'browser-voice' && microphoneService.isActive) {
+      this.config = { ...config };
+      this.callbacks = callbacks;
+      return;
     }
     await this.startInternal(config, callbacks, true, Boolean(options?.suppressInitialError));
   }
@@ -1672,6 +1819,7 @@ export class VoiceOrchestrator {
     suppressInitialError = false,
   ): Promise<void> {
     this.stop();
+    const mySessionGen = this.sessionGen;
     this.callbacks = callbacks;
     this.suppressInitialError = suppressInitialError;
     this.browserSttFatalReason = null;
@@ -1706,7 +1854,7 @@ export class VoiceOrchestrator {
     this.setStatus('connecting', 'Requesting microphone access…');
 
     const statusInfo = await fetchVoiceStatus();
-    if (!this.active) return;
+    if (!this.active || mySessionGen !== this.sessionGen) return;
     this.elevenLabsReady = Boolean(statusInfo?.elevenLabsConfigured);
     this.elevenLabsSttAvailable = Boolean(statusInfo?.elevenLabsSttAvailable ?? statusInfo?.elevenLabsConfigured);
     this.nativeTtsReady = Boolean(
@@ -1718,7 +1866,7 @@ export class VoiceOrchestrator {
     this.localEngineConnected = Boolean(statusInfo?.localAudioEngine?.connected);
     this.connectLocalAudioEvents();
 
-    await this.startBrowserVoicePipeline(enterWakeStandby);
+    await this.startBrowserVoicePipeline(enterWakeStandby, mySessionGen);
   }
 
   private connectLocalAudioEvents(): void {
@@ -1799,10 +1947,10 @@ export class VoiceOrchestrator {
     }
   }
 
-  private async startBrowserVoicePipeline(enterWakeStandby: boolean): Promise<void> {
+  private async startBrowserVoicePipeline(enterWakeStandby: boolean, mySessionGen: number): Promise<void> {
     const config = this.config;
     const callbacks = this.callbacks;
-    if (!config || !callbacks) return;
+    if (!config || !callbacks || mySessionGen !== this.sessionGen) return;
 
     const browserSttOk = this.stt.isSupported();
     const recorderSupported = typeof MediaRecorder !== 'undefined';
@@ -1826,7 +1974,7 @@ export class VoiceOrchestrator {
       capturePcm16k: false,
       callbacks: {
         onLevel: (lvl, rms) => {
-          if (!this.active) return;
+          if (!this.active || mySessionGen !== this.sessionGen) return;
           this.recorderLatestRms = rms;
           if (this.status === 'listening' || this.status === 'standby-wake') {
             callbacks.onAudioLevel(this.status === 'standby-wake' ? lvl * 0.4 : lvl);
@@ -1839,6 +1987,7 @@ export class VoiceOrchestrator {
           }
         },
         onError: (msg, code) => {
+          if (mySessionGen !== this.sessionGen) return;
           if (!this.suppressInitialError) {
             callbacks.onError(msg, code);
           }
@@ -1847,7 +1996,11 @@ export class VoiceOrchestrator {
       },
     });
 
+    // If user toggled mic OFF (or started a newer session) while getUserMedia was pending, bail cleanly
+    if (!this.active || mySessionGen !== this.sessionGen) return;
+
     if (!micResult.ok) {
+      if (micResult.code === 'MIC_CANCELLED') return;
       this.setStatus('error', '');
       if (!this.suppressInitialError) {
         callbacks.onError(micResult.error ?? 'Microphone unavailable.', micResult.code ?? 'MIC_ERROR');
@@ -2433,7 +2586,7 @@ export class VoiceOrchestrator {
           if (this.config?.listeningMode === 'push-to-talk') {
             this.endConversation();
           } else if (!isTimeoutExpired(this.lastActivityMs, Date.now(), this.config?.inactivityTimeoutSec ?? 45)) {
-            this.captureBrowserCommand();
+            this.scheduleResumeListening(320);
           } else {
             this.endConversation('Inactivity timeout · Returning to wake-word standby.');
           }
@@ -2515,9 +2668,12 @@ export class VoiceOrchestrator {
 
       if (!result) {
         finishVoiceTurn();
-        this.setStatus('error', 'Unable to get a response.');
         if (this.config.listeningMode === 'push-to-talk') {
           this.endConversation();
+        } else {
+          this.setStatus('listening', 'Ready · Listening again…');
+          this.touchActivity();
+          this.scheduleResumeListening(600);
         }
         return;
       }
@@ -2549,7 +2705,8 @@ export class VoiceOrchestrator {
       if (this.config.listeningMode === 'push-to-talk') {
         this.endConversation();
       } else {
-        this.captureBrowserCommand();
+        // Brief echo cooldown so the mic never re-transcribes the tail of JARVIS's voice
+        this.scheduleResumeListening(260);
       }
     } finally {
       this.turnInFlight = false;
@@ -2596,11 +2753,13 @@ export class VoiceOrchestrator {
 
   /** Hard kill switch: stops microphone, recognition, TTS, wake-word standby, and timers immediately. */
   stop(): void {
+    this.sessionGen++;
     this.active = false;
     this.turnInFlight = false;
     this.speakingGuard = false;
     this.bargeInInProgress = false;
     this.wakeAwaitingCommand = false;
+    this.clearResumeListenTimer();
     this.cancelStreamingSpeech();
     this.setConversationActive(false);
     this.setWakeStandbyActive(false);

@@ -99,6 +99,13 @@ export interface ParticleUpdateParams {
   pixelRatio: number;
   pointScale: number;
   reducedMotion: boolean;
+  // Color-wave propagation (0..1 sweeps new emotion palette across sphere)
+  colorWaveProgress?: number;
+  prevInnerColor?: THREE.Color;
+  prevMiddleColor?: THREE.Color;
+  prevOuterColor?: THREE.Color;
+  prevFloatingColor?: THREE.Color;
+  prevHighlightColor?: THREE.Color;
 }
 
 const PARTICLE_VERTEX_SHADER = /* glsl */ `
@@ -200,33 +207,36 @@ const PARTICLE_VERTEX_SHADER = /* glsl */ `
     vec3 finalPos = normalize(swirled) * max(targetRadius + haloFloat, 0.15);
     finalPos.y += cos(swirled.x * 2.2 + uTime * 0.85 * motion + aPhase) * 0.025 * uTurbulence * motion;
 
-    // Dramatic staggered 3D atomic disintegration & swirling scatter
+    // Dramatic staggered 3D atomic disintegration & swirling vortex scatter/reformation
     float peel = smoothstep(aSeed * 0.42, 0.42 + aSeed * 0.58, uDisintegrate);
-    float burstCurve = pow(peel, 1.25);
-    float spinOut = peel * (1.2 + aSeed * 2.6) + uTime * peel * 0.35 * motion;
+    float burstCurve = pow(peel, 1.18);
+    float spinOut = peel * (1.55 + aSeed * 3.1) + uTime * peel * 0.42 * motion;
     float sCos = cos(spinOut);
     float sSin = sin(spinOut);
-    vec3 scatterDir = vec3(
+    vec3 radialBurst = vec3(
       aBurst.x * sCos - aBurst.z * sSin,
-      aBurst.y + sin(uTime * 1.15 * motion + aPhase) * 0.35,
+      aBurst.y + sin(uTime * 1.25 * motion + aPhase) * 0.42,
       aBurst.x * sSin + aBurst.z * sCos
     );
-    float scatterDist = burstCurve * (2.6 + aSeed * 4.4 + aLayer * 1.4);
-    finalPos += scatterDir * scatterDist;
+    // Subtle tangential orbital ribbon drift so atoms physically orbit out before dispersing
+    vec3 tangentDir = normalize(cross(dir, vec3(0.0, 1.0, 0.0)) + vec3(0.001, 0.0, 0.0));
+    float swirlDrift = sin(peel * 3.14159) * (0.48 + aLayer * 0.45);
+    float scatterDist = burstCurve * (2.85 + aSeed * 4.8 + aLayer * 1.55);
+    finalPos += radialBurst * scatterDist + tangentDir * swirlDrift;
 
     vec4 mvPosition = modelViewMatrix * vec4(finalPos, 1.0);
     gl_Position = projectionMatrix * mvPosition;
 
     float dist = max(-mvPosition.z, 0.5);
-    float disintSize = mix(1.0, 0.52 + aSeed * 0.85, peel);
+    float disintSize = mix(1.0, 0.58 + aSeed * 0.92, peel);
     float glowSize = mix(1.0, 1.18, step(0.5, uIsAnchor));
     gl_PointSize = visible * aScale * disintSize * glowSize * uPointScale * uPixelRatio * (18.5 / dist);
-    gl_PointSize = clamp(gl_PointSize, 0.0, 30.0);
+    gl_PointSize = clamp(gl_PointSize, 0.0, 32.0);
 
     // Highlight crest sweeps organically over the surface
     float crest = 0.5 + 0.5 * sin(dot(dir, normalize(vec3(0.45, 0.85, 0.35))) * 3.8 - uTime * 1.1 * motion + aPhase * 0.4);
     float scanBand = pow(max(0.0, sin(dir.y * 2.6 - uTime * 2.1 * motion)), 10.0) * uWaveStrength;
-    float shatterGlow = sin(clamp(peel, 0.0, 1.0) * 3.14159) * 0.65;
+    float shatterGlow = sin(clamp(peel, 0.0, 1.0) * 3.14159) * 0.78;
 
     vLayerRaw = aLayer;
     vLocalDir = dir;
@@ -240,7 +250,7 @@ const PARTICLE_VERTEX_SHADER = /* glsl */ `
       uMiddleParams.y * isMiddle +
       uOuterParams.y * isOuter +
       uFloatingParams.y * isHalo;
-    float disintFade = mix(1.0, 0.28 + 0.45 * (1.0 - aSeed * 0.6), peel);
+    float disintFade = mix(1.0, 0.42 + 0.46 * (1.0 - aSeed * 0.45), peel);
     vAlpha =
       visible *
       layerOpacity *
@@ -274,6 +284,12 @@ const PARTICLE_FRAGMENT_SHADER = /* glsl */ `
   uniform float uGlowMult;
   uniform float uDimFactor;
   uniform float uIsAnchor;
+  uniform float uColorWaveProgress;
+  uniform vec3 uPrevInnerColor;
+  uniform vec3 uPrevMiddleColor;
+  uniform vec3 uPrevOuterColor;
+  uniform vec3 uPrevFloatingColor;
+  uniform vec3 uPrevHighlightColor;
 
   varying float vLayerRaw;
   varying float vHighlight;
@@ -324,6 +340,21 @@ const PARTICLE_FRAGMENT_SHADER = /* glsl */ `
       uOuterColor * isOuter +
       uFloatingColor * isHalo;
 
+    // Pole-to-pole emotion color-wave transition
+    float waveFront = clamp(uColorWaveProgress, 0.0, 1.0);
+    float waveEdgeGlow = 0.0;
+    if (waveFront > 0.001 && waveFront < 0.999) {
+      vec3 prevLayered =
+        uPrevInnerColor * isInner +
+        uPrevMiddleColor * isMiddle +
+        uPrevOuterColor * isOuter +
+        uPrevFloatingColor * isHalo;
+      float lat = vLocalDir.y * 0.5 + 0.5;
+      float sweep = smoothstep(waveFront * 1.35 - 0.35, waveFront * 1.35, lat);
+      layeredCol = mix(layeredCol, prevLayered, sweep);
+      waveEdgeGlow = exp(-pow((lat - (waveFront * 1.35 - 0.175)) * 7.5, 2.0)) * 0.55;
+    }
+
     // Subtle particle-level tonal variation without losing harmony
     layeredCol *= 0.90 + vSeed * 0.22;
 
@@ -337,14 +368,18 @@ const PARTICLE_FRAGMENT_SHADER = /* glsl */ `
     vec3 gradCol = sampleGrad(gradT);
     vec3 baseCol = mix(layeredCol, gradCol, clamp(uGradientMix, 0.0, 1.0));
 
+    vec3 targetHi = (waveFront > 0.001 && waveFront < 0.999)
+      ? mix(uHighlightColor, uPrevHighlightColor, smoothstep(waveFront * 1.35 - 0.35, waveFront * 1.35, vLocalDir.y * 0.5 + 0.5))
+      : uHighlightColor;
     float highlightAmt = clamp(
       pow(vHighlight, 1.45) * 0.68 * uHighlightParams.y +
       core * 0.36 * uHighlightParams.z +
+      waveEdgeGlow +
       uIsAnchor * 0.45,
       0.0,
       1.0
     );
-    vec3 col = mix(baseCol, uHighlightColor * uHighlightParams.x, highlightAmt);
+    vec3 col = mix(baseCol, targetHi * uHighlightParams.x, highlightAmt);
 
     float depthLuma = mix(0.66, 1.12, vDepth);
     float alpha = intensity * vAlpha * uDimFactor * (0.68 + 0.18 * uBrightness);
@@ -559,6 +594,12 @@ export function createParticleSystem(quality: ParticleQuality): ParticleSystemHa
     uGlowMult: { value: 1.0 },
     uDimFactor: { value: 1.0 },
     uIsAnchor: { value: 0 },
+    uColorWaveProgress: { value: 1.0 },
+    uPrevInnerColor: { value: new THREE.Color('#A78BFA') },
+    uPrevMiddleColor: { value: new THREE.Color('#7C3AED') },
+    uPrevOuterColor: { value: new THREE.Color('#2E1065') },
+    uPrevFloatingColor: { value: new THREE.Color('#C4B5FD') },
+    uPrevHighlightColor: { value: new THREE.Color('#E9D5FF') },
   });
 
   const particleMat = new THREE.ShaderMaterial({
@@ -768,6 +809,12 @@ export function createParticleSystem(quality: ParticleQuality): ParticleSystemHa
     u.uPixelRatio.value = params.pixelRatio;
     u.uPointScale.value = params.pointScale;
     u.uReducedMotion.value = params.reducedMotion ? 1 : 0;
+    u.uColorWaveProgress.value = params.colorWaveProgress ?? 1;
+    if (params.prevInnerColor) u.uPrevInnerColor.value.copy(params.prevInnerColor);
+    if (params.prevMiddleColor) u.uPrevMiddleColor.value.copy(params.prevMiddleColor);
+    if (params.prevOuterColor) u.uPrevOuterColor.value.copy(params.prevOuterColor);
+    if (params.prevFloatingColor) u.uPrevFloatingColor.value.copy(params.prevFloatingColor);
+    if (params.prevHighlightColor) u.uPrevHighlightColor.value.copy(params.prevHighlightColor);
   };
 
   return {

@@ -1,6 +1,9 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Bell,
+  BookOpen,
   Database,
+  Globe,
   GraduationCap,
   Home,
   LogIn,
@@ -31,6 +34,16 @@ import {
 } from './services/education/educationClient';
 import type { EducationWorkspaceTab } from './types/education';
 import { getEmotionProfile } from './controllers/EmotionController';
+import {
+  ModelSwitchController,
+  type SwitchConfirmPolicy,
+} from './controllers/ModelSwitchController';
+import {
+  cleanTextForSpokenResearch,
+  mapResearchMoodToEmotion,
+  parseResearchVoiceCommand,
+} from './services/research/researchVoiceHelper';
+import type { ResearchInitialRequest } from './components/workspaces/ResearchWorkspace';
 import {
   DEFAULT_SETTINGS,
   INITIAL_ACTIVITY,
@@ -73,7 +86,7 @@ import {
   normalizeSphereAppearance,
 } from './services/spherePalette';
 import { detectSleepCommand, resolveMicPrivacyState } from './services/voiceEngine';
-import { voiceOrchestrator } from './services/voiceOrchestrator';
+import { hybridTtsStreamPlayer, voiceOrchestrator } from './services/voiceOrchestrator';
 import {
   detectLocalEmotionSignal,
   extractCleanAssistantReply,
@@ -100,6 +113,22 @@ import type {
   VoiceSessionStatus,
   VoiceTransportMode,
 } from './types/jarvis';
+
+const JarvisConnectWorkspace = lazy(() =>
+  import('./components/workspaces/JarvisConnectWorkspace').then((m) => ({
+    default: m.JarvisConnectWorkspace,
+  })),
+);
+const NotificationCentrePanel = lazy(() =>
+  import('./components/workspaces/NotificationCentrePanel').then((m) => ({
+    default: m.NotificationCentrePanel,
+  })),
+);
+const ResearchWorkspace = lazy(() =>
+  import('./components/workspaces/ResearchWorkspace').then((m) => ({
+    default: m.ResearchWorkspace,
+  })),
+);
 
 const SETTINGS_STORAGE_KEY = 'jarvis.settings.v1';
 const WIZARD_DISMISSED_KEY = 'jarvis.setupWizardDismissed.v1';
@@ -153,6 +182,9 @@ const NAV_ITEMS: Array<{
 }> = [
   { key: 'home', label: 'Home', icon: Home },
   { key: 'chat', label: 'Chat', icon: MessageSquare },
+  { key: 'research', label: 'Research', icon: BookOpen },
+  { key: 'connect', label: 'Connect', icon: Globe },
+  { key: 'notifications', label: 'Alerts', icon: Bell },
   { key: 'education', label: 'Education', icon: GraduationCap },
   { key: 'integrations', label: 'Integrations', icon: PlugZap },
   { key: 'memory', label: 'Memory', icon: Database },
@@ -275,6 +307,7 @@ export default function App() {
   const [educationSubjectId, setEducationSubjectId] = useState<string | null>(null);
   const [educationPendingPrompt, setEducationPendingPrompt] = useState<string | null>(null);
   const [educationNotice, setEducationNotice] = useState<string | null>(null);
+  const [researchInitialRequest, setResearchInitialRequest] = useState<ResearchInitialRequest | null>(null);
   const [liveTaskStatus, setLiveTaskStatus] = useState<{
     stage: string;
     brainName?: string;
@@ -289,6 +322,28 @@ export default function App() {
     fallbackUsed?: boolean;
     failoverReason?: string | null;
   } | null>(null);
+  const [aiEngineStatus, setAiEngineStatus] = useState<{
+    mode: 'online' | 'offline' | 'auto';
+    offlineLock: boolean;
+    autoFallbackToOffline: boolean;
+    confirmBeforeSwitch: SwitchConfirmPolicy;
+    preferredOfflineModel: string;
+    activeModel: string;
+    activeProvider: string;
+    localReachable: boolean;
+    onlineConfigured: boolean;
+  }>({
+    mode: 'online',
+    offlineLock: false,
+    autoFallbackToOffline: true,
+    confirmBeforeSwitch: 'ambiguous_only',
+    preferredOfflineModel: 'qwen3.5:4b',
+    activeModel: 'nvidia/nemotron-3.5-super-vl:free',
+    activeProvider: 'openrouter',
+    localReachable: false,
+    onlineConfigured: false,
+  });
+  const [modelSwitchPhase, setModelSwitchPhase] = useState<'idle' | 'online' | 'offline' | 'switching'>('idle');
 
   const threadsRef = useRef<ConversationThread[]>(threads);
   const activeThreadIdRef = useRef<string>(activeThreadId);
@@ -296,6 +351,125 @@ export default function App() {
   const requestIdRef = useRef<number>(0);
   const abortControllerRef = useRef<AbortController | null>(null);
   const isGeneratingRef = useRef<boolean>(false);
+  const aiEngineStatusRef = useRef(aiEngineStatus);
+
+  useEffect(() => {
+    aiEngineStatusRef.current = aiEngineStatus;
+  }, [aiEngineStatus]);
+
+  const refreshAiEngineStatus = useCallback(async () => {
+    try {
+      const res = await fetch('/api/v2/ai-engine/status');
+      if (!res.ok) return;
+      const data = (await res.json()) as {
+        ok?: boolean;
+        activeMode?: 'online' | 'offline' | 'auto';
+        activeModel?: string;
+        activeProvider?: string;
+        onlineConfigured?: boolean;
+        config?: {
+          offlineLock?: boolean;
+          autoFallbackToOffline?: boolean;
+          confirmBeforeSwitch?: SwitchConfirmPolicy;
+          preferredOfflineModel?: string;
+        };
+        local?: { reachable?: boolean };
+      };
+      if (!data.ok) return;
+      setAiEngineStatus({
+        mode: data.activeMode ?? 'online',
+        offlineLock: Boolean(data.config?.offlineLock),
+        autoFallbackToOffline: Boolean(data.config?.autoFallbackToOffline ?? true),
+        confirmBeforeSwitch: data.config?.confirmBeforeSwitch ?? 'ambiguous_only',
+        preferredOfflineModel: data.config?.preferredOfflineModel ?? 'qwen3.5:4b',
+        activeModel: data.activeModel ?? 'nvidia/nemotron-3.5-super-vl:free',
+        activeProvider: data.activeProvider ?? 'openrouter',
+        localReachable: Boolean(data.local?.reachable),
+        onlineConfigured: Boolean(data.onlineConfigured),
+      });
+    } catch {
+      // Keep prior status snapshot
+    }
+  }, []);
+
+  useEffect(() => {
+    void refreshAiEngineStatus();
+  }, [refreshAiEngineStatus]);
+
+  const modelSwitchControllerRef = useRef<ModelSwitchController | null>(null);
+  if (!modelSwitchControllerRef.current) {
+    modelSwitchControllerRef.current = new ModelSwitchController({
+      searchModels: async (query, mode) => {
+        const res = await fetch('/api/v2/ai-engine/match', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ query, mode }),
+        });
+        const data = (await res.json()) as {
+          kind?: 'exact' | 'single' | 'ambiguous' | 'not_found';
+          candidates?: Array<{
+            id: string;
+            name: string;
+            provider: string;
+            mode: 'online' | 'offline';
+            isFree?: boolean;
+            contextLength?: number | null;
+          }>;
+          message?: string;
+        };
+        return {
+          kind: data.kind ?? 'not_found',
+          candidates: Array.isArray(data.candidates) ? data.candidates : [],
+          message: data.message ?? 'No matching model found.',
+        };
+      },
+      applyAndVerifySwitch: async ({ mode, modelId }) => {
+        const res = await fetch('/api/v2/ai-engine/switch', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ mode, modelId }),
+        });
+        const data = (await res.json()) as {
+          ok?: boolean;
+          verified?: boolean;
+          mode?: 'online' | 'offline';
+          modelId?: string;
+          modelName?: string;
+          error?: string;
+        };
+        if (res.ok && data.ok) {
+          void refreshAiEngineStatus();
+          return {
+            ok: true,
+            verified: Boolean(data.verified),
+            mode: data.mode ?? mode,
+            modelId: data.modelId ?? modelId,
+            modelName: data.modelName,
+          };
+        }
+        return {
+          ok: false,
+          verified: false,
+          mode,
+          modelId,
+          error: data.error || `Could not switch to ${modelId}.`,
+        };
+      },
+      getConfirmPolicy: () => aiEngineStatusRef.current.confirmBeforeSwitch,
+      getDefaultOfflineModel: () => aiEngineStatusRef.current.preferredOfflineModel || 'qwen3.5:4b',
+      isStreaming: () => isGeneratingRef.current,
+      onStateChange: (state, targetMode) => {
+        if (state === 'switching' || state === 'verifying' || state === 'searching_catalogue') {
+          setModelSwitchPhase('switching');
+        } else if (state === 'completed') {
+          setModelSwitchPhase(targetMode === 'offline' ? 'offline' : 'online');
+          window.setTimeout(() => setModelSwitchPhase('idle'), 2600);
+        } else if (state === 'idle' || state === 'failed') {
+          setModelSwitchPhase('idle');
+        }
+      },
+    });
+  }
 
   useEffect(() => {
     threadsRef.current = threads;
@@ -898,8 +1072,14 @@ export default function App() {
         return { reply: sleepReply, userEmotion: 'neutral', jarvisEmotion: emotionRef.current };
       }
 
+      // Never kill armed wake-word auto-standby just because the user typed a message.
+      // Only stop outgoing speech if talking, or end an active conversation if not keeping voice open.
       if (!options?.keepVoiceActive && voiceOrchestrator.isRunning) {
-        stopVoiceSession();
+        if (voiceOrchestrator.isConversationActive) {
+          voiceOrchestrator.endConversation();
+        } else {
+          voiceOrchestrator.stopSpeaking();
+        }
       }
 
       // Instant local handling for advanced sphere colour, layer, scalar, lock & explain commands
@@ -925,6 +1105,106 @@ export default function App() {
           ),
         );
         return { reply: sphereReply, userEmotion: 'neutral', jarvisEmotion: emotionRef.current };
+      }
+
+      // Dedicated ModelSwitchController intercept (voice + text natural-language switching)
+      if (modelSwitchControllerRef.current) {
+        const switchTurn = await modelSwitchControllerRef.current.handleInput(text, {
+          viaVoice: options?.viaVoice,
+        });
+        if (switchTurn.handled) {
+          if (switchTurn.reply) {
+            const nowTime = formatTimeShort();
+            const targetId = activeThreadIdRef.current;
+            setLastAssistantReply(switchTurn.reply);
+            setThreads((prev) =>
+              prev.map((t) =>
+                t.id === targetId
+                  ? {
+                      ...t,
+                      updatedAt: 'Just now',
+                      preview: switchTurn.reply!,
+                      messages: [
+                        ...t.messages,
+                        { id: createId('msg'), role: 'user', content: text, timestamp: nowTime, viaVoice: options?.viaVoice },
+                        {
+                          id: createId('msg'),
+                          role: 'assistant',
+                          content: switchTurn.reply!,
+                          timestamp: nowTime,
+                          emotion: emotionRef.current,
+                          source: 'local',
+                          modelLabel: switchTurn.switched
+                            ? `${switchTurn.switched.mode === 'offline' ? 'Local' : 'Online'} · ${switchTurn.switched.modelId}`
+                            : 'Model Switch',
+                          viaVoice: options?.viaVoice,
+                        },
+                      ],
+                    }
+                  : t,
+              ),
+            );
+            if (switchTurn.switched) {
+              pushActivity('settings', 'AI model switched', switchTurn.reply, emotionRef.current);
+            }
+          }
+          return switchTurn.reply
+            ? { reply: switchTurn.reply, userEmotion: 'neutral', jarvisEmotion: emotionRef.current }
+            : null;
+        }
+      }
+
+      // Dedicated VISION Research Engine voice/text command intercept
+      const researchIntent = parseResearchVoiceCommand(text);
+      if (researchIntent) {
+        const offlineLocked = aiEngineStatusRef.current.offlineLock || aiEngineStatusRef.current.mode === 'offline';
+        const nonce = Date.now();
+        let replyText = '';
+        if (offlineLocked) {
+          replyText = 'Offline Lock is enabled, so I cannot search the live web right now. I opened your Research Library so you can search saved sources offline.';
+          setResearchInitialRequest({ tab: 'library', query: 'query' in researchIntent ? researchIntent.query : 'question' in researchIntent ? researchIntent.question : '', nonce });
+          setSection('research');
+        } else if (researchIntent.kind === 'read_page') {
+          replyText = 'Opening that page safely inside the Research Workspace reader and stripping active scripts.';
+          setResearchInitialRequest({ tab: 'web', url: researchIntent.url, nonce });
+          setSection('research');
+        } else if (researchIntent.kind === 'news') {
+          replyText = `Loading live ${researchIntent.category === 'assam' ? 'Assam and Northeast India' : researchIntent.customTopic || researchIntent.category} news in the Research Workspace.`;
+          setResearchInitialRequest({ tab: 'news', newsCategory: researchIntent.category, query: researchIntent.customTopic, nonce });
+          setSection('research');
+        } else if (researchIntent.kind === 'academic') {
+          replyText = `Searching OpenAlex, arXiv, Crossref, and PubMed for papers on "${researchIntent.query}".`;
+          setResearchInitialRequest({ tab: 'academic', query: researchIntent.query, nonce });
+          setSection('research');
+        } else if (researchIntent.kind === 'investigate') {
+          replyText = `Starting a multi-source research investigation on "${researchIntent.question}".`;
+          setResearchInitialRequest({ tab: 'agent', query: researchIntent.question, nonce });
+          setSection('research');
+        } else {
+          replyText = `Searching the live web for "${researchIntent.query}" inside the Research Workspace.`;
+          setResearchInitialRequest({ tab: 'web', query: researchIntent.query, nonce });
+          setSection('research');
+        }
+        const nowTime = formatTimeShort();
+        const targetId = activeThreadIdRef.current;
+        setLastAssistantReply(replyText);
+        setThreads((prev) =>
+          prev.map((t) =>
+            t.id === targetId
+              ? {
+                  ...t,
+                  updatedAt: 'Just now',
+                  preview: replyText,
+                  messages: [
+                    ...t.messages,
+                    { id: createId('msg'), role: 'user', content: text, timestamp: nowTime, viaVoice: options?.viaVoice },
+                    { id: createId('msg'), role: 'assistant', content: replyText, timestamp: nowTime, emotion: 'curiosity', source: 'local', viaVoice: options?.viaVoice },
+                  ],
+                }
+              : t,
+          ),
+        );
+        return { reply: replyText, userEmotion: 'neutral', jarvisEmotion: 'curiosity' };
       }
 
       // Instant client-side UI actions for safe Multi-Brain voice & text commands
@@ -1156,7 +1436,110 @@ export default function App() {
       }
 
       setSphereState('thinking');
-      setVoiceCaption('Thinking · Generating response via OpenRouter…');
+      const engineSnap = aiEngineStatusRef.current;
+      const forceOffline = engineSnap.offlineLock || engineSnap.mode === 'offline';
+      setVoiceCaption(
+        forceOffline
+          ? `Thinking · Running locally via ${engineSnap.preferredOfflineModel}…`
+          : 'Thinking · Generating response via OpenRouter…',
+      );
+
+      // STRICT OFFLINE MODE / OFFLINE LOCK: NEVER call any online provider
+      if (forceOffline) {
+        try {
+          const localRes = await fetch('/api/v2/ai-engine/local/chat', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              model: engineSnap.preferredOfflineModel,
+              history: history.map((m) => ({
+                role: m.role === 'assistant' ? 'assistant' : 'user',
+                content: m.content,
+              })),
+              prompt: text,
+            }),
+            signal: controller.signal,
+          });
+          const data = (await localRes.json().catch(() => ({}))) as {
+            ok?: boolean;
+            text?: string;
+            model?: string;
+            error?: string;
+            code?: string;
+          };
+          if (!localRes.ok || !data.ok || !data.text) {
+            const errMsg =
+              data.error ||
+              'Local offline AI runtime is unavailable. Install Ollama on your laptop and pull qwen3.5:4b.';
+            setChatError(errMsg);
+            setChatErrorCode(data.code || 'LOCAL_RUNTIME_OFFLINE');
+            setSphereState('error');
+            setVoiceCaption('Local runtime offline');
+            setThreads((prev) =>
+              prev.map((t) =>
+                t.id === targetThreadId
+                  ? {
+                      ...t,
+                      updatedAt: 'Just now',
+                      messages: [
+                        ...t.messages,
+                        {
+                          id: createId('msg'),
+                          role: 'assistant' as const,
+                          content: errMsg,
+                          timestamp: formatTimeShort(),
+                          state: 'error' as const,
+                          source: 'local' as const,
+                          isError: true,
+                        },
+                      ],
+                    }
+                  : t,
+              ),
+            );
+            return null;
+          }
+          const localReply = data.text.trim();
+          setLastAssistantReply(localReply);
+          setThreads((prev) =>
+            prev.map((t) =>
+              t.id === targetThreadId
+                ? {
+                    ...t,
+                    updatedAt: 'Just now',
+                    preview: localReply,
+                    messages: [
+                      ...t.messages,
+                      {
+                        id: createId('msg'),
+                        role: 'assistant' as const,
+                        content: localReply,
+                        timestamp: formatTimeShort(),
+                        emotion: emotionRef.current,
+                        source: 'local' as const,
+                        modelLabel: `Local · ${data.model || engineSnap.preferredOfflineModel}`,
+                        viaVoice: options?.viaVoice,
+                      },
+                    ],
+                  }
+                : t,
+            ),
+          );
+          if (!options?.keepVoiceActive) {
+            setSphereState('idle');
+            setVoiceCaption('');
+          }
+          return { reply: localReply, userEmotion: 'neutral', jarvisEmotion: emotionRef.current };
+        } finally {
+          if (requestId === requestIdRef.current) {
+            isGeneratingRef.current = false;
+            setIsGenerating(false);
+            setLiveTaskStatus(null);
+            setActiveBrainCue(null);
+            if (abortControllerRef.current === controller) abortControllerRef.current = null;
+          }
+        }
+      }
 
       const draftAssistantId = !options?.viaVoice ? createId('msg') : null;
       let streamedText = '';
@@ -1410,6 +1793,61 @@ export default function App() {
       } catch (err) {
         if (err instanceof DOMException && err.name === 'AbortError') return null;
         if (requestId !== requestIdRef.current) return null;
+
+        // Auto-fallback to local runtime when in AUTO mode and local runtime is reachable
+        const snap = aiEngineStatusRef.current;
+        if (snap.mode === 'auto' && !snap.offlineLock && snap.autoFallbackToOffline && snap.localReachable) {
+          try {
+            const fbRes = await fetch('/api/v2/ai-engine/local/chat', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                model: snap.preferredOfflineModel,
+                history: history.map((m) => ({
+                  role: m.role === 'assistant' ? 'assistant' : 'user',
+                  content: m.content,
+                })),
+                prompt: text,
+              }),
+            });
+            const fbData = (await fbRes.json().catch(() => ({}))) as { ok?: boolean; text?: string; model?: string };
+            if (fbRes.ok && fbData.ok && fbData.text) {
+              const fbText = fbData.text.trim();
+              setLastAssistantReply(fbText);
+              setSphereState('idle');
+              setVoiceCaption(`Offline fallback active · ${fbData.model || snap.preferredOfflineModel}`);
+              setThreads((prev) =>
+                prev.map((t) =>
+                  t.id === targetThreadId
+                    ? {
+                        ...t,
+                        updatedAt: 'Just now',
+                        preview: fbText,
+                        messages: [
+                          ...t.messages,
+                          {
+                            id: draftAssistantId ?? createId('msg'),
+                            role: 'assistant' as const,
+                            content: fbText,
+                            timestamp: formatTimeShort(),
+                            emotion: emotionRef.current,
+                            source: 'local' as const,
+                            usedFallback: true,
+                            modelLabel: `Local Fallback · ${fbData.model || snap.preferredOfflineModel}`,
+                            viaVoice: options?.viaVoice,
+                          },
+                        ],
+                      }
+                    : t,
+                ),
+              );
+              pushActivity('state', 'Offline fallback used', `Online provider failed; replied via ${fbData.model || snap.preferredOfflineModel}.`);
+              return { reply: fbText, userEmotion: 'neutral', jarvisEmotion: emotionRef.current };
+            }
+          } catch {
+            // Fall through to honest online error below
+          }
+        }
 
         const isStreamErr = err instanceof StreamChatError;
         const errCode = isStreamErr ? err.code : 'NETWORK_ERROR';
@@ -1695,7 +2133,10 @@ export default function App() {
     handleUpdateSettings({ masterMicEnabled: nextEnabled });
   }, [handleUpdateSettings, pushActivity, stopVoiceSession]);
 
+  const voiceToggleLockRef = useRef(false);
+
   const handleToggleWakeStandby = useCallback(async () => {
+    if (voiceToggleLockRef.current) return;
     const cur = settingsRef.current;
     if (!cur.masterMicEnabled) {
       setVoiceCaption('Master microphone privacy switch is OFF. Turn it ON in Voice & Privacy first.');
@@ -1724,12 +2165,17 @@ export default function App() {
       return;
     }
 
-    setVoiceActive(true);
-    const cfg = await buildVoiceConfig();
-    cfg.wakeWordEnabled = true;
-    cfg.listeningMode = 'wake-word';
-    pushActivity('voice', 'Wake-word standby started', 'Listening locally in this tab for "Vision".');
-    await voiceOrchestrator.startWakeStandby(cfg, buildVoiceCallbacks());
+    voiceToggleLockRef.current = true;
+    try {
+      setVoiceActive(true);
+      const cfg = await buildVoiceConfig();
+      cfg.wakeWordEnabled = true;
+      cfg.listeningMode = 'wake-word';
+      pushActivity('voice', 'Wake-word standby started', 'Listening locally in this tab for "Vision".');
+      await voiceOrchestrator.startWakeStandby(cfg, buildVoiceCallbacks());
+    } finally {
+      voiceToggleLockRef.current = false;
+    }
   }, [
     buildVoiceCallbacks,
     buildVoiceConfig,
@@ -1775,6 +2221,7 @@ export default function App() {
   }, [conversationActive, pushActivity, stopVoiceSession]);
 
   const handleToggleConversationMic = useCallback(async () => {
+    if (voiceToggleLockRef.current) return;
     const cur = settingsRef.current;
     if (!cur.masterMicEnabled) {
       setVoiceCaption('Master microphone privacy switch is OFF. Turn it ON in Voice & Privacy first.');
@@ -1794,19 +2241,24 @@ export default function App() {
       return;
     }
 
-    setChatError(null);
-    setVoiceActive(true);
-    if (cur.chimeEnabled) {
-      playSubtleChime('wake');
-    }
+    voiceToggleLockRef.current = true;
+    try {
+      setChatError(null);
+      setVoiceActive(true);
+      if (cur.chimeEnabled) {
+        playSubtleChime('wake');
+      }
 
-    const cfg = await buildVoiceConfig();
-    pushActivity(
-      'voice',
-      'Conversation mic started',
-      `Language: ${cur.preferredLanguage}`,
-    );
-    await voiceOrchestrator.startConversation(cfg, buildVoiceCallbacks());
+      const cfg = await buildVoiceConfig();
+      pushActivity(
+        'voice',
+        'Conversation mic started',
+        `Language: ${cur.preferredLanguage}`,
+      );
+      await voiceOrchestrator.startConversation(cfg, buildVoiceCallbacks());
+    } finally {
+      voiceToggleLockRef.current = false;
+    }
   }, [
     buildVoiceCallbacks,
     buildVoiceConfig,
@@ -2111,17 +2563,17 @@ export default function App() {
     <div className="relative flex h-full w-full overflow-hidden bg-[#030208] text-[#F4F3F8]">
       {/* Desktop Sidebar Rail */}
       <aside
-        className={`relative hidden md:flex shrink-0 flex-col overflow-hidden border-r border-red-500/15 bg-[#060309] transition-[width] duration-200 ease-out ${
+        className={`relative hidden md:flex shrink-0 flex-col overflow-hidden border-r border-white/[0.07] bg-[#07060C] transition-[width] duration-200 ease-out ${
           settings.sidebarCollapsed ? 'w-[68px]' : 'w-[228px]'
         }`}
       >
-        {/* Subtle crimson ambient edge glow matching VISION desktop reference */}
+        {/* Subtle violet neural ambient edge glow */}
         <div
           aria-hidden="true"
           className="pointer-events-none absolute inset-0"
           style={{
             background:
-              'radial-gradient(ellipse 140% 45% at 0% 8%, rgba(220,38,38,0.16), transparent 65%), radial-gradient(ellipse 130% 40% at 0% 96%, rgba(220,38,38,0.14), transparent 62%)',
+              'radial-gradient(ellipse 140% 45% at 0% 8%, rgba(124,58,237,0.14), transparent 65%), radial-gradient(ellipse 130% 40% at 0% 96%, rgba(88,28,135,0.14), transparent 62%)',
           }}
         />
 
@@ -2452,10 +2904,22 @@ export default function App() {
             brainCue={null}
             liveTaskStatus={liveTaskStatus ? { stage: liveTaskStatus.stage } : null}
             activeProviderInfo={activeProviderInfo}
+            aiEngineStatus={{
+              mode: aiEngineStatus.mode,
+              offlineLock: aiEngineStatus.offlineLock,
+              model: aiEngineStatus.activeModel,
+              provider: aiEngineStatus.activeProvider,
+              connected:
+                aiEngineStatus.mode === 'offline' || aiEngineStatus.offlineLock
+                  ? aiEngineStatus.localReachable
+                  : aiEngineStatus.onlineConfigured,
+              phase: modelSwitchPhase,
+            }}
             threads={threads}
             activeThreadId={activeThreadId}
             drawerOpen={chatDrawerOpen}
             pendingSensitive={pendingSensitive}
+            activityEvents={activity}
             onToggleDrawer={() => setChatDrawerOpen((v) => !v)}
             onCloseDrawer={() => setChatDrawerOpen(false)}
             onSelectThread={(id) => {
@@ -2499,6 +2963,10 @@ export default function App() {
               setSettingsInitialTab('performance');
               setSection('settings');
             }}
+            onOpenAiEngine={() => {
+              setSettingsInitialTab('ai-engine');
+              setSection('settings');
+            }}
             onOpenEducation={(nextTab = 'dashboard', subjId = null) => {
               setEducationTab(nextTab);
               setEducationSubjectId(subjId);
@@ -2515,7 +2983,7 @@ export default function App() {
           />
         )}
 
-        {(section === 'chat' || section === 'conversations' || section === 'education' || section === 'research') && (
+        {(section === 'chat' || section === 'conversations' || section === 'education') && (
           <ChatWorkspace
             mode={section === 'education' || educationOpen ? 'learning' : 'chat'}
             onModeChange={(nextMode) => {
@@ -2555,10 +3023,90 @@ export default function App() {
           />
         )}
 
+        {section === 'research' && (
+          <Suspense
+            fallback={
+              <div className="flex h-full w-full items-center justify-center bg-[#050508] text-[13px] text-[#9B97AD]">
+                Loading VISION Research Engine...
+              </div>
+            }
+          >
+            <ResearchWorkspace
+              offlineLock={aiEngineStatus.offlineLock}
+              aiMode={aiEngineStatus.mode}
+              initialRequest={researchInitialRequest}
+              onConsumeInitialRequest={() => setResearchInitialRequest(null)}
+              onOpenAiEngine={() => {
+                setSettingsInitialTab('ai-engine');
+                setSection('settings');
+              }}
+              onOpenSecrets={() => {
+                setSettingsInitialTab('security');
+                setSection('settings');
+              }}
+              onSpeakOverview={(rawText, mood) => {
+                const spoken = cleanTextForSpokenResearch(rawText);
+                if (!spoken) return;
+                const mappedEmotion = mapResearchMoodToEmotion(mood || 'teaching');
+                setEmotion(mappedEmotion);
+                setSphereState('speaking');
+                void hybridTtsStreamPlayer
+                  .speak(spoken, {
+                    preferredEngine: settings.voiceOutputProvider === 'browser' ? 'browser' : 'elevenlabs',
+                    emotion: mappedEmotion,
+                    emotionalDeliveryEnabled: settings.emotionalVoiceDelivery,
+                    speed: settings.speechPace || 1.0,
+                    volume: settings.voiceVolume ?? 0.9,
+                  })
+                  .finally(() => setSphereState('idle'));
+              }}
+            />
+          </Suspense>
+        )}
+
         {(section === 'automation' || section === 'tools') && (
           <AutomationWorkspace
             onOpenIntegrations={() => setSection('integrations')}
           />
+        )}
+
+        {section === 'connect' && (
+          <Suspense
+            fallback={
+              <div className="flex h-full w-full items-center justify-center bg-[#050508] text-[13px] text-[#9B97AD]">
+                Loading JARVIS Connect...
+              </div>
+            }
+          >
+            <JarvisConnectWorkspace
+              onNavigate={(next) => setSection(next)}
+              onDraftToChat={(prompt) => {
+                setEducationOpen(false);
+                void handleSendMessage(prompt);
+              }}
+            />
+          </Suspense>
+        )}
+
+        {section === 'notifications' && (
+          <Suspense
+            fallback={
+              <div className="flex h-full w-full items-center justify-center bg-[#050508] text-[13px] text-[#9B97AD]">
+                Loading Notification Centre...
+              </div>
+            }
+          >
+            <NotificationCentrePanel
+              onSpeakText={(text) => {
+                if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+                  window.speechSynthesis.cancel();
+                  const utter = new SpeechSynthesisUtterance(text);
+                  utter.rate = 1.02;
+                  window.speechSynthesis.speak(utter);
+                }
+              }}
+            />
+          </Suspense>
         )}
 
         {section === 'integrations' && (
@@ -2623,6 +3171,7 @@ export default function App() {
             onRunSphereCommand={applySphereCommand}
             onCredentialsChanged={() => {
               void refreshOpenRouterStatus();
+              void refreshAiEngineStatus();
               pushActivity('settings', 'AI provider settings updated', 'API credentials or model preferences changed.');
             }}
           />

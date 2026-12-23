@@ -2,7 +2,9 @@ import type { ComponentType } from 'react';
 import {
   Activity,
   Brain,
+  Cpu,
   Database,
+  KeyRound,
   PlugZap,
   SlidersHorizontal,
   Volume2,
@@ -11,10 +13,12 @@ import type { SettingsTab } from '../SettingsPanel';
 
 export type SettingsSectionId =
   | 'account'
+  | 'ai-engine'
   | 'intelligence'
   | 'voice'
   | 'integrations'
   | 'appearance'
+  | 'secrets'
   | 'system'
   // Legacy aliases kept so internal deep links route cleanly
   | 'command-centre'
@@ -29,7 +33,7 @@ export type SettingsSectionId =
   | 'about';
 
 export interface SettingsSectionMeta {
-  id: 'account' | 'intelligence' | 'voice' | 'integrations' | 'appearance' | 'system';
+  id: 'account' | 'ai-engine' | 'intelligence' | 'voice' | 'integrations' | 'appearance' | 'secrets' | 'system';
   label: string;
   shortLabel: string;
   description: string;
@@ -44,6 +48,14 @@ export const SETTINGS_SECTIONS: SettingsSectionMeta[] = [
     shortLabel: 'Account & Setup',
     description: 'Google sign-in, Neon PostgreSQL sync, local SQLite memory, and backups',
     icon: Database,
+    group: 'core',
+  },
+  {
+    id: 'ai-engine',
+    label: 'AI Engine (Dual-Brain)',
+    shortLabel: 'AI Engine',
+    description: 'Online OpenRouter / Offline Ollama & llama.cpp mode, model switching, local downloads & hardware checks',
+    icon: Cpu,
     group: 'core',
   },
   {
@@ -79,6 +91,14 @@ export const SETTINGS_SECTIONS: SettingsSectionMeta[] = [
     group: 'system',
   },
   {
+    id: 'secrets',
+    label: 'Secrets & API Keys',
+    shortLabel: 'Secrets',
+    description: 'Manage only required credentials: AI providers, ElevenLabs voice, PC Agent, and Neon URL',
+    icon: KeyRound,
+    group: 'system',
+  },
+  {
     id: 'system',
     label: 'System',
     shortLabel: 'System',
@@ -100,6 +120,7 @@ export interface SettingsSearchItem {
 export const SETTINGS_SEARCH_INDEX: SettingsSearchItem[] = [
   { id: 'db-backup', label: 'Database, Neon Sync & Backups', description: 'Google scope, Neon PostgreSQL URL, SQLite status, export/restore', section: 'account', subTab: 'database', keywords: ['neon', 'database', 'sqlite', 'postgres', 'google', 'sync', 'backup', 'restore'] },
   { id: 'mem-records', label: 'Memory Records & Privacy', description: 'Inspect, edit, delete, and manage saved memories and private mode', section: 'account', subTab: 'memory', keywords: ['memory', 'recall', 'history', 'private'] },
+  { id: 'ai-engine-dual', label: 'AI Engine (Online / Offline)', description: 'Switch between OpenRouter cloud and offline Qwen3.5 / Ollama models, offline lock & VRAM settings', section: 'ai-engine', keywords: ['offline', 'online', 'ollama', 'llama', 'qwen', 'qwen3.5', 'dual', 'brain', 'engine', 'local', 'vram', 'switch model', 'auto fallback'] },
   { id: 'ai-model', label: 'AI Providers & Models', description: 'NVIDIA Direct, OpenRouter catalog, failover, and 22 brains', section: 'intelligence', subTab: 'models', keywords: ['nemotron', 'openrouter', 'nvidia', 'llm', 'model', 'api', 'key', 'brains'] },
   { id: 'cog-core', label: 'Cognitive Intelligence', description: 'Self-awareness, emotion engine, learning, reflection, proactive mode', section: 'intelligence', subTab: 'cognitive', keywords: ['cognitive', 'emotion', 'learning', 'reflection', 'proactive'] },
   { id: 'edu-prefs', label: 'Learning Mode', description: 'Teaching style, depth, citations, and revision preferences', section: 'intelligence', subTab: 'education', keywords: ['education', 'teacher', 'study', 'quiz'] },
@@ -109,6 +130,7 @@ export const SETTINGS_SEARCH_INDEX: SettingsSearchItem[] = [
   { id: 'int-workflows', label: 'Cross-App Workflows', description: 'Create and audit permission-gated automations across connected apps', section: 'integrations', subTab: 'workflows', keywords: ['workflow', 'automation', 'trigger'] },
   { id: 'app-sphere', label: 'AtomicSphere & Theme', description: 'Customize sphere density, orbits, colors, density, and motion', section: 'appearance', keywords: ['sphere', 'particle', 'theme', 'color', 'density', 'motion', 'sound'] },
   { id: 'diag-sys', label: 'Status & Diagnostics', description: 'System checks, CPU, RAM, latency profiler, and logs', section: 'system', subTab: 'diagnostics', keywords: ['diagnostics', 'cpu', 'ram', 'latency', 'logs', 'status', 'overview'] },
+  { id: 'sec-vault', label: 'Secrets & API Keys', description: 'Only required keys: NVIDIA, OpenRouter, ElevenLabs, PC Agent, Neon URL', section: 'secrets', keywords: ['secrets', 'api', 'key', 'token', 'nvidia', 'openrouter', 'elevenlabs', 'neon', 'pc agent', 'vault'] },
   { id: 'sec-keys', label: 'Privacy & Safety', description: 'Encrypted vault, API routing, and emergency stop controls', section: 'system', subTab: 'security', keywords: ['security', 'privacy', 'vault', 'api', 'key', 'secret', 'safety'] },
   { id: 'about-info', label: 'About & Setup Wizard', description: 'Version details, setup wizard, and full reset', section: 'system', subTab: 'about', keywords: ['about', 'wizard', 'reset', 'version'] },
 ];
@@ -119,6 +141,8 @@ export function mapLegacyTabToSection(tab?: SettingsTab): SettingsSectionMeta['i
     case 'database':
     case 'privacy':
       return 'account';
+    case 'ai-engine':
+      return 'ai-engine';
     case 'ai':
     case 'brains':
     case 'models':
@@ -136,9 +160,10 @@ export function mapLegacyTabToSection(tab?: SettingsTab): SettingsSectionMeta['i
     case 'animation':
     case 'general':
       return 'appearance';
-    case 'security':
     case 'api-secrets':
     case 'vault':
+      return 'secrets';
+    case 'security':
     case 'performance':
     case 'latency':
     case 'logs':

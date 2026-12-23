@@ -16,6 +16,8 @@ export type NavSection =
   | 'projects'
   | 'activity'
   | 'diagnostics'
+  | 'connect'
+  | 'notifications'
   | 'settings';
 
 export type SphereState =

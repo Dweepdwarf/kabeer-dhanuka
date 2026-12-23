@@ -4,8 +4,20 @@ use keyring::Entry;
 use rand::RngCore;
 use std::process::{Child, Command};
 use std::sync::Mutex;
+use tauri::{Manager, Url, WebviewUrl, WebviewWindowBuilder};
 
 const SERVICE_NAME: &str = "jarvis.assistant.vault";
+
+/// Strict allowlist for isolated social/mail child WebView2 windows.
+/// External origins NEVER receive access to `get_sidecar_token` or `keychain_*`.
+fn resolve_allowed_social_target(site: &str) -> Result<(&'static str, &'static str, &'static str), String> {
+    match site.trim().to_lowercase().as_str() {
+        "whatsapp" => Ok(("social_whatsapp", "JARVIS Connect — WhatsApp", "https://web.whatsapp.com")),
+        "instagram" => Ok(("social_instagram", "JARVIS Connect — Instagram", "https://www.instagram.com")),
+        "gmail" => Ok(("social_gmail", "JARVIS Connect — Gmail", "https://mail.google.com")),
+        _ => Err("Unsupported site. Allowed values: whatsapp, instagram, gmail.".to_string()),
+    }
+}
 
 struct SidecarState {
     token: String,
@@ -48,6 +60,60 @@ fn keychain_delete(key: String) -> Result<(), String> {
     }
 }
 
+#[tauri::command]
+fn open_social_window(app: tauri::AppHandle, site: String) -> Result<String, String> {
+    let (label, title, raw_url) = resolve_allowed_social_target(&site)?;
+    if let Some(existing) = app.get_webview_window(label) {
+        let _ = existing.show();
+        let _ = existing.set_focus();
+        return Ok(format!("Focused existing {} window.", title));
+    }
+    let parsed: Url = raw_url.parse().map_err(|e: url::ParseError| e.to_string())?;
+    WebviewWindowBuilder::new(&app, label, WebviewUrl::External(parsed))
+        .title(title)
+        .inner_size(1120.0, 760.0)
+        .min_inner_size(760.0, 520.0)
+        .resizable(true)
+        .build()
+        .map_err(|e| e.to_string())?;
+    Ok(format!("Opened isolated {} window.", title))
+}
+
+#[tauri::command]
+fn focus_social_window(app: tauri::AppHandle, site: String) -> Result<bool, String> {
+    let (label, _, _) = resolve_allowed_social_target(&site)?;
+    if let Some(win) = app.get_webview_window(label) {
+        let _ = win.show();
+        let _ = win.set_focus();
+        return Ok(true);
+    }
+    Ok(false)
+}
+
+#[tauri::command]
+fn close_social_window(app: tauri::AppHandle, site: String) -> Result<bool, String> {
+    let (label, _, _) = resolve_allowed_social_target(&site)?;
+    if let Some(win) = app.get_webview_window(label) {
+        let _ = win.close();
+        return Ok(true);
+    }
+    Ok(false)
+}
+
+#[tauri::command]
+fn list_social_windows(app: tauri::AppHandle) -> Vec<String> {
+    ["whatsapp", "instagram", "gmail"]
+        .iter()
+        .filter(|site| {
+            resolve_allowed_social_target(site)
+                .ok()
+                .and_then(|(label, _, _)| app.get_webview_window(label))
+                .is_some()
+        })
+        .map(|s| (*s).to_string())
+        .collect()
+}
+
 fn spawn_python_sidecar(token: &str) -> Option<Child> {
     Command::new("python")
         .args(["-m", "uvicorn", "backend.main:app", "--host", "127.0.0.1", "--port", "8765"])
@@ -69,7 +135,11 @@ fn main() {
             get_sidecar_token,
             keychain_set,
             keychain_get,
-            keychain_delete
+            keychain_delete,
+            open_social_window,
+            focus_social_window,
+            close_social_window,
+            list_social_windows
         ])
         .on_window_event(|window, event| {
             if let tauri::WindowEvent::Destroyed = event {

@@ -47,6 +47,16 @@ import {
   VisionApiError,
 } from './src/services/visionUnifiedClient.ts';
 import {
+  deleteOllamaModel,
+  getDualBrainConfig,
+  getLocalRuntimeHealth,
+  isValidLocalModelTag,
+  matchModelsInCatalog,
+  RECOMMENDED_OFFLINE_MODEL,
+  runLocalOfflineChat,
+  updateDualBrainConfig,
+} from './src/services/aiEngine/dualBrainService.ts';
+import {
   executeVisionTool,
   listVisionTools,
 } from './src/services/visionToolExecutor.ts';
@@ -145,15 +155,53 @@ import {
 } from './src/services/pcControl/screenMacros.ts';
 import {
   addClipboardEntry,
+  buildConversationalNotificationSummary,
   diagnoseSlowLaptop,
+  dismissNotification,
   emitPresenceEvent,
   getClipboardHistory,
   getLiveSystemMetrics,
+  getNotificationPreferences,
   getPresenceState,
+  listUnifiedNotifications,
+  markNotificationRead,
   pushNotification,
   runSafeDevTool,
   summarizeNotifications,
+  updateNotificationPreferences,
+  type NotificationPreferences,
+  type NotificationSource,
 } from './src/services/pcControl/systemMonitor.ts';
+import { fetchNewsHeadlines } from './src/services/newsFeed.ts';
+import {
+  performWebSearch,
+  readWebpageSafely,
+  type SearchProviderKeys,
+} from './src/services/research/webSearchService.ts';
+import { fetchNewsIntelligence } from './src/services/research/newsIntelligenceService.ts';
+import {
+  analyzeResearchPaper,
+  searchAcademicPapers,
+} from './src/services/research/academicResearchService.ts';
+import { runResearchInvestigation } from './src/services/research/researchAgent.ts';
+import {
+  createResearchCollection,
+  deleteResearchCollection,
+  deleteResearchSource,
+  exportCitationsBundle,
+  getResearchVaultSnapshot,
+  recordInvestigation,
+  recordSearchHistory,
+  saveResearchSource,
+  searchOfflineVault,
+  updateResearchSource,
+} from './src/services/research/researchVaultStore.ts';
+import type {
+  AcademicSearchQuery,
+  CitationFormat,
+  SearchCategory,
+  SearchProviderId,
+} from './src/services/research/researchTypes.ts';
 import {
   indexMemoryEmbedding,
   searchMemoriesSemantic,
@@ -4190,6 +4238,347 @@ async function startServer() {
     });
   });
 
+  // --- JARVIS Dual-Brain Intelligence Engine (Online OpenRouter + Offline Ollama/llama.cpp) ---
+  app.get('/api/v2/ai-engine/status', optionalAuth, async (req, res) => {
+    const config = getDualBrainConfig();
+    const policy = getProviderRoutingPolicy();
+    const local = await getLocalRuntimeHealth(1200);
+    const openRouterKey = resolvePhase1OpenRouterKey(req);
+    const nvidiaKey = resolveNvidiaDirectKey(req);
+    res.json({
+      ok: true,
+      config,
+      policy,
+      local,
+      onlineConfigured: Boolean(openRouterKey || nvidiaKey),
+      openRouterConfigured: Boolean(openRouterKey),
+      nvidiaConfigured: Boolean(nvidiaKey),
+      activeMode: config.offlineLock ? 'offline' : config.mode,
+      activeModel:
+        config.offlineLock || config.mode === 'offline'
+          ? config.preferredOfflineModel
+          : policy.primaryProvider === 'nvidia' && nvidiaKey
+            ? policy.nvidiaModelId
+            : policy.openrouterModelId,
+      activeProvider:
+        config.offlineLock || config.mode === 'offline'
+          ? local.runtime === 'openai-compat'
+            ? 'llama.cpp'
+            : 'ollama'
+          : policy.primaryProvider,
+    });
+  });
+
+  app.put('/api/v2/ai-engine/config', optionalAuth, (req, res) => {
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+    const updated = updateDualBrainConfig({
+      mode: body.mode as 'online' | 'offline' | 'auto' | undefined,
+      offlineLock: typeof body.offlineLock === 'boolean' ? body.offlineLock : undefined,
+      defaultStartupMode: body.defaultStartupMode as 'online' | 'offline' | 'auto' | undefined,
+      preferredOnlineModel: typeof body.preferredOnlineModel === 'string' ? body.preferredOnlineModel : undefined,
+      preferredOfflineModel: typeof body.preferredOfflineModel === 'string' ? body.preferredOfflineModel : undefined,
+      autoFallbackToOffline: typeof body.autoFallbackToOffline === 'boolean' ? body.autoFallbackToOffline : undefined,
+      confirmBeforeSwitch: body.confirmBeforeSwitch as 'always' | 'ambiguous_only' | 'never_exact' | undefined,
+      ollamaBaseUrl: typeof body.ollamaBaseUrl === 'string' ? body.ollamaBaseUrl : undefined,
+      openAiCompatBaseUrl: typeof body.openAiCompatBaseUrl === 'string' ? body.openAiCompatBaseUrl : undefined,
+      localRuntimeType: body.localRuntimeType as 'auto' | 'ollama' | 'openai-compat' | undefined,
+      contextLength: typeof body.contextLength === 'number' ? body.contextLength : undefined,
+      temperature: typeof body.temperature === 'number' ? body.temperature : undefined,
+      gpuLayers: typeof body.gpuLayers === 'number' ? body.gpuLayers : undefined,
+    });
+    if (!updated.ok) {
+      res.status(400).json({ ok: false, error: updated.error });
+      return;
+    }
+    res.json({ ok: true, config: updated.config });
+  });
+
+  app.post('/api/v2/ai-engine/match', optionalAuth, async (req, res) => {
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+    const query = typeof body.query === 'string' ? body.query.trim() : '';
+    const mode = body.mode === 'offline' ? 'offline' : 'online';
+
+    if (mode === 'offline') {
+      const local = await getLocalRuntimeHealth(1200);
+      const result = matchModelsInCatalog(
+        query,
+        [],
+        local.installedModels.map((m) => m.name),
+        'offline',
+      );
+      res.json({
+        ok: true,
+        localReachable: local.reachable,
+        ...result,
+      });
+      return;
+    }
+
+    const catalog = await listOpenRouterCatalogModels(undefined, false);
+    if (!catalog.ok && catalog.models.length === 0) {
+      res.status(502).json({
+        ok: false,
+        kind: 'not_found',
+        candidates: [],
+        message: catalog.error || 'Unable to fetch the live OpenRouter model catalogue right now.',
+      });
+      return;
+    }
+    const result = matchModelsInCatalog(query, catalog.models, [], 'online');
+    res.json({
+      ok: true,
+      catalogTotal: catalog.total,
+      ...result,
+    });
+  });
+
+  app.post('/api/v2/ai-engine/switch', optionalAuth, async (req, res) => {
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+    const mode = body.mode === 'offline' ? 'offline' : body.mode === 'online' ? 'online' : null;
+    const modelId = typeof body.modelId === 'string' ? body.modelId.trim() : '';
+    if (!mode || !modelId) {
+      res.status(400).json({ ok: false, error: 'Both mode ("online" | "offline") and modelId are required.' });
+      return;
+    }
+
+    const cfg = getDualBrainConfig();
+    if (mode === 'offline') {
+      if (!isValidLocalModelTag(modelId)) {
+        res.status(400).json({ ok: false, error: 'Invalid local model tag format.' });
+        return;
+      }
+      const local = await getLocalRuntimeHealth(1500);
+      if (!local.reachable) {
+        res.status(503).json({
+          ok: false,
+          verified: false,
+          code: 'LOCAL_RUNTIME_OFFLINE',
+          error: local.error || `Local runtime is unreachable. Install Ollama and run: ollama pull ${RECOMMENDED_OFFLINE_MODEL}`,
+        });
+        return;
+      }
+      const installed = local.installedModels.find((m) => m.name.toLowerCase() === modelId.toLowerCase());
+      if (!installed) {
+        res.status(404).json({
+          ok: false,
+          verified: false,
+          code: 'LOCAL_MODEL_NOT_INSTALLED',
+          error: `Local model "${modelId}" is not installed in ${local.runtime}. Download it in Settings → AI Engine first.`,
+        });
+        return;
+      }
+      updateDualBrainConfig({ mode: 'offline', preferredOfflineModel: installed.name });
+      res.json({
+        ok: true,
+        verified: true,
+        mode: 'offline',
+        modelId: installed.name,
+        modelName: installed.name,
+      });
+      return;
+    }
+
+    // Online switch: strictly blocked when Offline Lock is enabled
+    if (cfg.offlineLock) {
+      res.status(409).json({
+        ok: false,
+        verified: false,
+        code: 'OFFLINE_LOCK_ACTIVE',
+        error: 'Offline Lock is active. Disable Offline Lock in Settings → AI Engine before switching to an online model.',
+      });
+      return;
+    }
+
+    const catalog = await listOpenRouterCatalogModels(undefined, false);
+    if (!catalog.ok && catalog.models.length === 0) {
+      res.status(502).json({
+        ok: false,
+        verified: false,
+        code: 'CATALOG_UNAVAILABLE',
+        error: catalog.error || 'Could not reach the live OpenRouter model catalogue to verify that model.',
+      });
+      return;
+    }
+
+    const exact = catalog.models.find((m) => m.id.toLowerCase() === modelId.toLowerCase());
+    if (!exact) {
+      res.status(404).json({
+        ok: false,
+        verified: false,
+        code: 'MODEL_NOT_FOUND',
+        error: `Model "${modelId}" was not found in your live OpenRouter catalogue.`,
+      });
+      return;
+    }
+
+    // Verify first request when an OpenRouter key is configured
+    const openRouterKey = resolvePhase1OpenRouterKey(req);
+    let verified = false;
+    let verifyNote: string | null = null;
+    if (openRouterKey) {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 8000);
+      try {
+        const ping = await fetch('https://openrouter.ai/api/v1/chat/completions', {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${openRouterKey}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({
+            model: exact.id,
+            messages: [{ role: 'user', content: 'Reply with OK.' }],
+            max_tokens: 4,
+            temperature: 0,
+          }),
+          signal: controller.signal,
+        });
+        if (ping.ok) {
+          verified = true;
+        } else if (ping.status === 400 || ping.status === 401 || ping.status === 402 || ping.status === 403 || ping.status === 404) {
+          const errBody = await ping.text().catch(() => '');
+          res.status(ping.status).json({
+            ok: false,
+            verified: false,
+            code: 'VERIFICATION_FAILED',
+            error: `OpenRouter rejected ${exact.id} (HTTP ${ping.status}). ${errBody.slice(0, 180)}`.trim(),
+          });
+          return;
+        } else {
+          verifyNote = `OpenRouter returned HTTP ${ping.status} during verification ping.`;
+        }
+      } catch {
+        verifyNote = 'Verification ping timed out; model preference updated.';
+      } finally {
+        clearTimeout(timer);
+      }
+    } else {
+      verifyNote = 'No OpenRouter API key is configured yet. Add it in Settings → Secrets to run live verification.';
+    }
+
+    updateProviderRoutingPolicy({ primaryProvider: 'openrouter', openrouterModelId: exact.id });
+    updateDualBrainConfig({ mode: 'online', preferredOnlineModel: exact.id });
+    res.json({
+      ok: true,
+      verified,
+      note: verifyNote,
+      mode: 'online',
+      modelId: exact.id,
+      modelName: exact.name,
+    });
+  });
+
+  app.post('/api/v2/ai-engine/local/pull', optionalAuth, async (req, res) => {
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+    const modelTag = typeof body.modelTag === 'string' && body.modelTag.trim()
+      ? body.modelTag.trim()
+      : RECOMMENDED_OFFLINE_MODEL;
+    if (!isValidLocalModelTag(modelTag)) {
+      res.status(400).json({ ok: false, error: 'Invalid model tag format.' });
+      return;
+    }
+
+    const cfg = getDualBrainConfig();
+    const controller = new AbortController();
+    req.on('close', () => controller.abort());
+
+    try {
+      const upstream = await fetch(`${cfg.ollamaBaseUrl}/api/pull`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ name: modelTag, stream: true }),
+        signal: controller.signal,
+      });
+
+      if (!upstream.ok || !upstream.body) {
+        const txt = await upstream.text().catch(() => '');
+        res.status(upstream.status || 502).json({
+          ok: false,
+          code: 'OLLAMA_PULL_ERROR',
+          error: txt || `Ollama pull failed (HTTP ${upstream.status}).`,
+        });
+        return;
+      }
+
+      res.setHeader('Content-Type', 'application/x-ndjson; charset=utf-8');
+      res.setHeader('Cache-Control', 'no-cache, no-transform');
+      res.setHeader('X-Accel-Buffering', 'no');
+
+      const reader = upstream.body.getReader();
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (value) res.write(Buffer.from(value));
+      }
+      res.end();
+    } catch (err) {
+      if (!res.headersSent) {
+        res.status(503).json({
+          ok: false,
+          code: 'LOCAL_RUNTIME_OFFLINE',
+          error:
+            err instanceof Error
+              ? `Cannot reach Ollama at ${cfg.ollamaBaseUrl}: ${err.message}`
+              : `Cannot reach Ollama at ${cfg.ollamaBaseUrl}.`,
+        });
+      } else {
+        res.end();
+      }
+    }
+  });
+
+  app.delete('/api/v2/ai-engine/local/:model', optionalAuth, async (req, res) => {
+    const modelTag = decodeURIComponent(String(req.params.model ?? '')).trim();
+    if (!isValidLocalModelTag(modelTag)) {
+      res.status(400).json({ ok: false, error: 'Invalid local model tag.' });
+      return;
+    }
+    const result = await deleteOllamaModel(modelTag);
+    if (!result.ok) {
+      res.status(502).json({ ok: false, error: result.error });
+      return;
+    }
+    res.json({ ok: true, deleted: modelTag });
+  });
+
+  app.post('/api/v2/ai-engine/local/chat', optionalAuth, async (req, res) => {
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+    const prompt = typeof body.prompt === 'string' ? body.prompt.trim() : '';
+    if (!prompt) {
+      res.status(400).json({ ok: false, error: 'prompt is required.' });
+      return;
+    }
+    const rawHistory = Array.isArray(body.history) ? body.history : [];
+    const history = rawHistory
+      .filter(
+        (m): m is { role: 'user' | 'assistant'; content: string } =>
+          Boolean(m) &&
+          typeof m === 'object' &&
+          ((m as Record<string, unknown>).role === 'user' || (m as Record<string, unknown>).role === 'assistant') &&
+          typeof (m as Record<string, unknown>).content === 'string',
+      )
+      .slice(-12);
+    const systemInstruction = typeof body.systemInstruction === 'string' ? body.systemInstruction : undefined;
+    const model = typeof body.model === 'string' && body.model.trim() ? body.model.trim() : undefined;
+
+    const result = await runLocalOfflineChat({
+      model,
+      systemInstruction,
+      history,
+      prompt,
+    });
+    if (!result.ok) {
+      res.status(result.status).json({
+        ok: false,
+        code: result.code,
+        error: result.error,
+        local: true,
+      });
+      return;
+    }
+    res.json(result);
+  });
+
   // --- Single Model Central Configuration & Health Endpoints ---
   app.get('/api/v2/model/config', (req, res) => {
     const apiKeyConfigured = Boolean(resolvePhase1OpenRouterKey(req));
@@ -6107,13 +6496,352 @@ async function startServer() {
   });
 
   app.post('/api/v2/pc/notifications', (req, res) => {
-    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as { app?: string; title?: string; body?: string };
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as {
+      app?: string;
+      title?: string;
+      body?: string;
+      source?: NotificationSource;
+    };
     const item = pushNotification({
       app: String(body.app ?? 'System'),
       title: String(body.title ?? ''),
       body: String(body.body ?? ''),
+      source: body.source,
     });
     res.json({ ok: true, item, guarded: guardUntrustedData({ source: 'notification', content: `${item.title} ${item.body}` }).injectionDetected });
+  });
+
+  // Live intelligence news headlines (strictly allowlisted RSS/Atom feeds)
+  app.get('/api/news/headlines', async (req, res) => {
+    const topic = typeof req.query.topic === 'string' ? req.query.topic : 'all';
+    const refresh = req.query.refresh === '1' || req.query.refresh === 'true';
+    const data = await fetchNewsHeadlines(topic, refresh);
+    res.status(data.ok || data.items.length > 0 ? 200 : 502).json(data);
+  });
+
+  // --- VISION Live Web Intelligence & Research Engine (/api/v2/research/*) ---
+  const resolveResearchKeys = (req: AuthRequest): SearchProviderKeys => {
+    const scope = resolveScopeKey(req.user?.uid);
+    return {
+      brave: credentialVault.getSecret(scope, 'brave_search'),
+      tavily: credentialVault.getSecret(scope, 'tavily_api'),
+      exa: credentialVault.getSecret(scope, 'exa_api'),
+      serper: credentialVault.getSecret(scope, 'serper_api'),
+    };
+  };
+
+  const makeOnlineSynthesizer = (req: AuthRequest) => {
+    const cfg = getDualBrainConfig();
+    if (cfg.offlineLock || cfg.mode === 'offline') return undefined;
+    const openRouterKey = resolvePhase1OpenRouterKey(req);
+    const nvidiaKey = resolveNvidiaDirectKey(req);
+    const policy = getProviderRoutingPolicy();
+    if (!openRouterKey && !nvidiaKey) return undefined;
+
+    return async (prompt: string): Promise<{ text: string; model: string } | null> => {
+      const useNvidia = (policy.primaryProvider === 'nvidia' && Boolean(nvidiaKey)) || !openRouterKey;
+      const endpoint = useNvidia
+        ? 'https://integrate.api.nvidia.com/v1/chat/completions'
+        : 'https://openrouter.ai/api/v1/chat/completions';
+      const apiKey = useNvidia ? nvidiaKey! : openRouterKey!;
+      const model = useNvidia ? policy.nvidiaModelId : cfg.preferredOnlineModel || policy.openrouterModelId;
+      try {
+        const res = await fetch(endpoint, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${apiKey}`,
+            ...(useNvidia ? {} : { 'X-Title': 'VISION Research Engine' }),
+          },
+          body: JSON.stringify({
+            model,
+            temperature: 0.2,
+            max_tokens: 950,
+            messages: [
+              { role: 'system', content: 'You are VISION, a grounded evidence-based research engine. Output strictly valid JSON when requested. Never fabricate facts, DOIs, or URLs.' },
+              { role: 'user', content: prompt },
+            ],
+          }),
+          signal: AbortSignal.timeout(22_000),
+        });
+        if (!res.ok) return null;
+        const json = (await res.json()) as {
+          choices?: Array<{ message?: { content?: string } }>;
+        };
+        const text = json.choices?.[0]?.message?.content?.trim() || '';
+        return text ? { text, model } : null;
+      } catch {
+        return null;
+      }
+    };
+  };
+
+  app.get('/api/v2/research/status', optionalAuth, (req: AuthRequest, res) => {
+    const keys = resolveResearchKeys(req);
+    const cfg = getDualBrainConfig();
+    const vault = getResearchVaultSnapshot();
+    res.json({
+      ok: true,
+      offlineLock: Boolean(cfg.offlineLock),
+      aiMode: cfg.offlineLock ? 'offline' : cfg.mode,
+      providers: {
+        brave: Boolean(keys.brave),
+        tavily: Boolean(keys.tavily),
+        exa: Boolean(keys.exa),
+        serper: Boolean(keys.serper),
+        public: true,
+      },
+      academicSources: ['openalex', 'crossref', 'arxiv', 'pubmed', 'semantic_scholar'],
+      vaultCounts: {
+        sources: vault.sources.length,
+        collections: vault.collections.length,
+        history: vault.history.length,
+        investigations: vault.recentInvestigations.length,
+      },
+    });
+  });
+
+  app.post('/api/v2/research/web', optionalAuth, async (req: AuthRequest, res) => {
+    const cfg = getDualBrainConfig();
+    if (cfg.offlineLock) {
+      res.status(423).json({
+        ok: false,
+        code: 'OFFLINE_LOCKED',
+        error: 'Offline Lock is enabled. Live web search is blocked until Offline Lock is turned off.',
+      });
+      return;
+    }
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as {
+      query?: string;
+      category?: SearchCategory;
+      provider?: SearchProviderId;
+      limit?: number;
+      refresh?: boolean;
+    };
+    const data = await performWebSearch({
+      query: typeof body.query === 'string' ? body.query : '',
+      category: body.category || 'general',
+      preferredProvider: body.provider || 'auto',
+      keys: resolveResearchKeys(req),
+      limit: typeof body.limit === 'number' ? body.limit : 10,
+      forceRefresh: Boolean(body.refresh),
+    });
+    if (data.query) {
+      recordSearchHistory({ kind: 'web', query: data.query, resultCount: data.results.length });
+    }
+    res.status(data.ok ? 200 : 502).json(data);
+  });
+
+  app.post('/api/v2/research/read-page', optionalAuth, async (req: AuthRequest, res) => {
+    const cfg = getDualBrainConfig();
+    if (cfg.offlineLock) {
+      res.status(423).json({
+        ok: false,
+        code: 'OFFLINE_LOCKED',
+        error: 'Offline Lock is enabled. External webpage retrieval is blocked.',
+      });
+      return;
+    }
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as { url?: string };
+    if (typeof body.url !== 'string' || !body.url.trim()) {
+      res.status(400).json({ ok: false, error: 'A valid url is required.' });
+      return;
+    }
+    const result = await readWebpageSafely(body.url.trim());
+    if (result.ok) {
+      recordSearchHistory({ kind: 'page', query: result.title || result.url, resultCount: 1 });
+    }
+    res.status(result.ok ? 200 : 400).json(result);
+  });
+
+  app.get('/api/v2/research/news', optionalAuth, async (req: AuthRequest, res) => {
+    const cfg = getDualBrainConfig();
+    if (cfg.offlineLock) {
+      res.status(423).json({
+        ok: false,
+        code: 'OFFLINE_LOCKED',
+        error: 'Offline Lock is enabled. Live news feeds are blocked while offline.',
+      });
+      return;
+    }
+    const category = typeof req.query.category === 'string' ? req.query.category : 'breaking';
+    const customTopic = typeof req.query.topic === 'string' ? req.query.topic : undefined;
+    const forceRefresh = req.query.refresh === '1' || req.query.refresh === 'true';
+    const data = await fetchNewsIntelligence({ category, customTopic, forceRefresh });
+    if (customTopic) {
+      recordSearchHistory({ kind: 'news', query: customTopic, resultCount: data.items.length });
+    }
+    res.status(data.ok || data.items.length > 0 ? 200 : 502).json(data);
+  });
+
+  app.post('/api/v2/research/academic', optionalAuth, async (req: AuthRequest, res) => {
+    const cfg = getDualBrainConfig();
+    if (cfg.offlineLock) {
+      res.status(423).json({
+        ok: false,
+        code: 'OFFLINE_LOCKED',
+        error: 'Offline Lock is enabled. Live academic database queries are blocked.',
+      });
+      return;
+    }
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as AcademicSearchQuery & {
+      refresh?: boolean;
+    };
+    const data = await searchAcademicPapers(body, Boolean(body.refresh));
+    if (data.query) {
+      recordSearchHistory({ kind: 'academic', query: data.query, resultCount: data.papers.length });
+    }
+    res.status(data.ok || data.papers.length > 0 ? 200 : 502).json(data);
+  });
+
+  app.post('/api/v2/research/paper/read', optionalAuth, async (req: AuthRequest, res) => {
+    const cfg = getDualBrainConfig();
+    if (cfg.offlineLock) {
+      res.status(423).json({
+        ok: false,
+        code: 'OFFLINE_LOCKED',
+        error: 'Offline Lock is enabled. Live paper lookup is blocked while offline.',
+      });
+      return;
+    }
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as {
+      paper?: Record<string, unknown>;
+      doi?: string;
+      url?: string;
+      useAi?: boolean;
+    };
+    const report = await analyzeResearchPaper({
+      paper: body.paper as Parameters<typeof analyzeResearchPaper>[0]['paper'],
+      doi: typeof body.doi === 'string' ? body.doi : undefined,
+      url: typeof body.url === 'string' ? body.url : undefined,
+      synthesizeWithAi: body.useAi !== false ? makeOnlineSynthesizer(req) : undefined,
+    });
+    res.json(report);
+  });
+
+  app.post('/api/v2/research/investigate', optionalAuth, async (req: AuthRequest, res) => {
+    const cfg = getDualBrainConfig();
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as {
+      question?: string;
+      mode?: 'online' | 'offline';
+    };
+    const mode: 'online' | 'offline' =
+      cfg.offlineLock || cfg.mode === 'offline' || body.mode === 'offline' ? 'offline' : 'online';
+    const report = await runResearchInvestigation({
+      question: typeof body.question === 'string' ? body.question : '',
+      mode,
+      offlineLock: Boolean(cfg.offlineLock),
+      keys: resolveResearchKeys(req),
+      synthesizeWithAi: mode === 'online' ? makeOnlineSynthesizer(req) : undefined,
+    });
+    if (report.question) {
+      recordSearchHistory({ kind: 'agent', query: report.question, resultCount: report.citations.length });
+      recordInvestigation(report);
+    }
+    res.status(report.ok ? 200 : 502).json(report);
+  });
+
+  // Persistent Research Vault & Offline Library API
+  app.get('/api/v2/research/vault', optionalAuth, (_req, res) => {
+    res.json({ ok: true, ...getResearchVaultSnapshot() });
+  });
+
+  app.post('/api/v2/research/vault/sources', optionalAuth, (req, res) => {
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Parameters<typeof saveResearchSource>[0];
+    const saved = saveResearchSource(body);
+    res.status(saved.ok ? 200 : 400).json(saved);
+  });
+
+  app.patch('/api/v2/research/vault/sources/:id', optionalAuth, (req, res) => {
+    const updated = updateResearchSource(req.params.id, (req.body || {}) as Parameters<typeof updateResearchSource>[1]);
+    if (!updated) {
+      res.status(404).json({ ok: false, error: 'Saved source not found.' });
+      return;
+    }
+    res.json({ ok: true, source: updated });
+  });
+
+  app.delete('/api/v2/research/vault/sources/:id', optionalAuth, (req, res) => {
+    res.json({ ok: deleteResearchSource(req.params.id) });
+  });
+
+  app.post('/api/v2/research/vault/collections', optionalAuth, (req, res) => {
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as { name?: string; description?: string };
+    const col = createResearchCollection(String(body.name || ''), String(body.description || ''));
+    if (!col) {
+      res.status(400).json({ ok: false, error: 'Collection name is required.' });
+      return;
+    }
+    res.json({ ok: true, collection: col });
+  });
+
+  app.delete('/api/v2/research/vault/collections/:id', optionalAuth, (req, res) => {
+    res.json({ ok: deleteResearchCollection(req.params.id) });
+  });
+
+  app.get('/api/v2/research/vault/offline-search', optionalAuth, (req, res) => {
+    const q = typeof req.query.q === 'string' ? req.query.q : '';
+    res.json({ ok: true, mode: 'offline', query: q, ...searchOfflineVault(q) });
+  });
+
+  app.post('/api/v2/research/vault/export-citations', optionalAuth, (req, res) => {
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as {
+      sourceIds?: string[];
+      format?: CitationFormat;
+    };
+    const valid = new Set<CitationFormat>(['apa', 'mla', 'ieee', 'chicago', 'bibtex']);
+    const fmt: CitationFormat = valid.has(body.format as CitationFormat) ? (body.format as CitationFormat) : 'apa';
+    const text = exportCitationsBundle(Array.isArray(body.sourceIds) ? body.sourceIds : [], fmt);
+    res.json({ ok: true, format: fmt, text });
+  });
+
+  // Unified Notification Centre API
+  app.get('/api/v2/notifications', (req, res) => {
+    const sourceRaw = typeof req.query.source === 'string' ? req.query.source : 'all';
+    const validSources = new Set(['all', 'gmail', 'whatsapp', 'instagram', 'calendar', 'pc_agent', 'system']);
+    const source = (validSources.has(sourceRaw) ? sourceRaw : 'all') as NotificationSource | 'all';
+    const query = typeof req.query.q === 'string' ? req.query.q : '';
+    const includeDismissed = req.query.includeDismissed === '1';
+    res.json({ ok: true, ...listUnifiedNotifications({ source, query, includeDismissed }) });
+  });
+
+  app.post('/api/v2/notifications/read', (req, res) => {
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as { id?: string };
+    if (!body.id) {
+      res.status(400).json({ ok: false, error: 'id is required.' });
+      return;
+    }
+    res.json({ ok: markNotificationRead(String(body.id)) });
+  });
+
+  app.post('/api/v2/notifications/dismiss', (req, res) => {
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as { id?: string };
+    res.json(dismissNotification(typeof body.id === 'string' ? body.id : undefined));
+  });
+
+  app.get('/api/v2/notifications/preferences', (_req, res) => {
+    res.json({ ok: true, preferences: getNotificationPreferences() });
+  });
+
+  app.post('/api/v2/notifications/preferences', (req, res) => {
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Partial<NotificationPreferences>;
+    res.json({ ok: true, preferences: updateNotificationPreferences(body) });
+  });
+
+  app.get('/api/v2/notifications/summary', (req, res) => {
+    const gmailConnected = req.query.gmailConnected === '1' || req.query.gmailConnected === 'true';
+    const whatsappConnected = req.query.whatsappConnected === '1' || req.query.whatsappConnected === 'true';
+    const instagramConnected = req.query.instagramConnected === '1' || req.query.instagramConnected === 'true';
+    const calendarConnected = req.query.calendarConnected === '1' || req.query.calendarConnected === 'true';
+    res.json({
+      ok: true,
+      ...buildConversationalNotificationSummary({
+        gmailConnected,
+        whatsappConnected,
+        instagramConnected,
+        calendarConnected,
+      }),
+    });
   });
 
   app.post('/api/v2/pc/dev/run', async (req, res) => {

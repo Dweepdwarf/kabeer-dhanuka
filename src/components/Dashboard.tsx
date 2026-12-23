@@ -1,16 +1,26 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Activity,
   ArrowRight,
+  Bell,
+  ChevronLeft,
+  ChevronRight,
   Command,
+  Cpu,
   ExternalLink,
-  GraduationCap,
+  Eye,
+  EyeOff,
+  Globe,
   Laptop,
   Mail,
+  Maximize2,
   MessageSquare,
   Mic,
   MicOff,
   Minimize2,
+  Newspaper,
   PlugZap,
+  RefreshCw,
   RotateCcw,
   Search,
   Send,
@@ -21,6 +31,7 @@ import {
 } from 'lucide-react';
 import type { MicPrivacyInfo } from '../services/voiceEngine';
 import type {
+  ActivityEvent,
   ConversationThread,
   EmotionKey,
   JarvisSettings,
@@ -32,10 +43,40 @@ import type {
 import type { EducationWorkspaceTab } from '../types/education';
 import { getEmotionProfile } from '../controllers/EmotionController';
 import { resolveLiveSpherePalette } from '../services/colorIntelligence';
+import { getWorkspaceAccessToken } from '../lib/firebase';
 import { AtomicSphere } from './sphere/AtomicSphere';
+import { EmotionalWaves } from './sphere/EmotionalWaves';
 import { ConversationDrawer } from './chat/ConversationDrawer';
 import { MessageMarkdown } from './chat/MessageMarkdown';
 import { VoiceInterface } from './VoiceInterface';
+
+interface SystemMetricsPayload {
+  platform?: string;
+  hostname?: string;
+  uptimeHours?: number;
+  cpuCores?: number;
+  loadAvg1m?: number;
+  cpuBusyPctEstimate?: number;
+  totalRamGb?: number;
+  usedRamGb?: number;
+  ramUsedPct?: number;
+  alerts?: string[];
+}
+
+interface NewsItem {
+  id: string;
+  title: string;
+  link: string;
+  source: string;
+  topic: 'ai' | 'tech' | 'science' | 'world';
+  publishedAt: string | null;
+}
+
+interface NotificationSummaryPayload {
+  totalUnread: number;
+  unreadBySource: Record<string, number>;
+  spokenSummary: string;
+}
 
 interface DashboardProps {
   emotion: EmotionKey;
@@ -68,10 +109,19 @@ interface DashboardProps {
     fallbackUsed?: boolean;
     failoverReason?: string | null;
   } | null;
+  aiEngineStatus?: {
+    mode: 'online' | 'offline' | 'auto';
+    offlineLock?: boolean;
+    model: string;
+    provider: string;
+    connected: boolean;
+    phase: 'idle' | 'online' | 'offline' | 'switching';
+  } | null;
   threads: ConversationThread[];
   activeThreadId: string;
   drawerOpen: boolean;
   pendingSensitive?: PendingSensitiveMemory[];
+  activityEvents?: ActivityEvent[];
   onToggleDrawer: () => void;
   onCloseDrawer: () => void;
   onSelectThread: (id: string) => void;
@@ -97,6 +147,7 @@ interface DashboardProps {
   onOpenEducation?: (tab?: EducationWorkspaceTab, subjectId?: string | null) => void;
   onQuickStartTeach?: (prompt: string) => void;
   onOpenDiagnostics?: () => void;
+  onOpenAiEngine?: () => void;
 }
 
 interface QuickAppEntry {
@@ -123,6 +174,9 @@ const QUICK_APPS: QuickAppEntry[] = [
   { id: 'notion', label: 'Notion', keywords: ['notion', 'docs', 'wiki'], desktopApp: 'Notion', webUrl: 'https://www.notion.so', category: 'app' },
   { id: 'instagram', label: 'Instagram', keywords: ['instagram', 'ig'], desktopApp: 'Instagram', webUrl: 'https://www.instagram.com', category: 'app' },
   { id: 'x', label: 'X', keywords: ['twitter', 'x'], desktopApp: 'X', webUrl: 'https://x.com', category: 'app' },
+  { id: 'nav-research', label: 'Open Research', keywords: ['research', 'search', 'papers', 'news', 'web'], desktopApp: '', category: 'workspace', navTarget: 'research' },
+  { id: 'nav-connect', label: 'Open Connect', keywords: ['connect', 'browser', 'whatsapp', 'instagram', 'gmail'], desktopApp: '', category: 'workspace', navTarget: 'connect' },
+  { id: 'nav-alerts', label: 'Open Alerts', keywords: ['alerts', 'notifications', 'unread', 'bell'], desktopApp: '', category: 'workspace', navTarget: 'notifications' },
   { id: 'nav-chat', label: 'Open Chat', keywords: ['chat', 'conversation', 'ask'], desktopApp: '', category: 'workspace', navTarget: 'chat' },
   { id: 'nav-education', label: 'Open Education', keywords: ['study', 'learn', 'education', 'tutor'], desktopApp: '', category: 'workspace', navTarget: 'education' },
   { id: 'nav-integrations', label: 'Open Integrations', keywords: ['integrations', 'apps', 'pc agent', 'pair'], desktopApp: '', category: 'workspace', navTarget: 'integrations' },
@@ -130,11 +184,31 @@ const QUICK_APPS: QuickAppEntry[] = [
   { id: 'nav-settings', label: 'Open Settings', keywords: ['settings', 'preferences', 'neon', 'voice'], desktopApp: '', category: 'workspace', navTarget: 'settings' },
 ];
 
+const NEWS_TOPICS: Array<{ key: 'breaking' | 'ai_tech' | 'india' | 'assam' | 'science' | 'world'; label: string }> = [
+  { key: 'breaking', label: 'Top' },
+  { key: 'ai_tech', label: 'AI' },
+  { key: 'india', label: 'India' },
+  { key: 'assam', label: 'Assam' },
+  { key: 'science', label: 'Science' },
+  { key: 'world', label: 'World' },
+];
+
 function getGreeting(): string {
   const hour = new Date().getHours();
   if (hour < 12) return 'Good morning';
   if (hour < 17) return 'Good afternoon';
   return 'Good evening';
+}
+
+function formatRelativeTime(iso: string): string {
+  const ms = Date.now() - Date.parse(iso);
+  if (Number.isNaN(ms) || ms < 0) return '';
+  const mins = Math.floor(ms / 60000);
+  if (mins < 1) return 'just now';
+  if (mins < 60) return `${mins}m`;
+  const hrs = Math.floor(mins / 60);
+  if (hrs < 24) return `${hrs}h`;
+  return `${Math.floor(hrs / 24)}d`;
 }
 
 function matchQuickAppFromCommand(text: string): QuickAppEntry | null {
@@ -153,12 +227,110 @@ function matchQuickAppFromCommand(text: string): QuickAppEntry | null {
   );
 }
 
+function hexToRgba(hex: string, alpha: number): string {
+  const clean = hex.replace('#', '');
+  const full = clean.length === 3 ? clean.split('').map((c) => c + c).join('') : clean;
+  const num = parseInt(full, 16);
+  if (Number.isNaN(num)) return `rgba(124,58,237,${alpha})`;
+  return `rgba(${(num >> 16) & 255},${(num >> 8) & 255},${num & 255},${alpha})`;
+}
+
+/** Lightweight 2D canvas audio waveform reactive to audioLevel + sphereState + palette. */
+const LiveWaveformCanvas: React.FC<{
+  audioLevel: number;
+  sphereState: SphereState;
+  primaryHex: string;
+  highlightHex: string;
+  reducedMotion: boolean;
+}> = ({ audioLevel, sphereState, primaryHex, highlightHex, reducedMotion }) => {
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const liveRef = useRef({ audioLevel, sphereState, primaryHex, highlightHex, reducedMotion });
+  liveRef.current = { audioLevel, sphereState, primaryHex, highlightHex, reducedMotion };
+
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+
+    let raf = 0;
+    let phase = 0;
+    let smoothed = 0;
+    let disposed = false;
+
+    const draw = () => {
+      if (disposed) return;
+      const dpr = Math.min(window.devicePixelRatio || 1, 2);
+      const w = canvas.clientWidth || 220;
+      const h = canvas.clientHeight || 36;
+      if (canvas.width !== Math.round(w * dpr) || canvas.height !== Math.round(h * dpr)) {
+        canvas.width = Math.round(w * dpr);
+        canvas.height = Math.round(h * dpr);
+      }
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      ctx.clearRect(0, 0, w, h);
+
+      const { audioLevel: al, sphereState: st, primaryHex: pHex, highlightHex: hHex, reducedMotion: rm } = liveRef.current;
+      const baseIdle = st === 'speaking' ? 0.42 : st === 'listening' ? 0.28 : st === 'thinking' ? 0.22 : 0.08;
+      const targetAmp = Math.min(1, Math.max(al, baseIdle));
+      smoothed += (targetAmp - smoothed) * 0.16;
+      phase += rm ? 0.015 : st === 'speaking' ? 0.14 : st === 'thinking' ? 0.09 : 0.045;
+
+      const bars = 28;
+      const gap = 3;
+      const barW = Math.max(2, (w - gap * (bars - 1)) / bars);
+      const midY = h / 2;
+
+      for (let i = 0; i < bars; i += 1) {
+        const norm = i / (bars - 1);
+        const envelope = Math.sin(norm * Math.PI);
+        const wave = 0.55 + 0.45 * Math.sin(phase + i * 0.45);
+        const barH = Math.max(3, envelope * smoothed * h * 0.88 * wave);
+        ctx.fillStyle = i % 3 === 0 ? hHex : pHex;
+        ctx.globalAlpha = 0.45 + envelope * 0.5;
+        ctx.fillRect(i * (barW + gap), midY - barH / 2, barW, barH);
+      }
+      ctx.globalAlpha = 1;
+      raf = requestAnimationFrame(draw);
+    };
+
+    raf = requestAnimationFrame(draw);
+    return () => {
+      disposed = true;
+      cancelAnimationFrame(raf);
+    };
+  }, []);
+
+  return <canvas ref={canvasRef} className="h-9 w-full block" aria-hidden="true" />;
+};
+
 export const Dashboard: React.FC<DashboardProps> = (p) => {
   const [inputText, setInputText] = useState('');
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [paletteQuery, setPaletteQuery] = useState('');
   const [pcAgentOnline, setPcAgentOnline] = useState<boolean>(false);
   const [dbModeLabel, setDbModeLabel] = useState<string>('Local SQLite');
+  const [metrics, setMetrics] = useState<SystemMetricsPayload | null>(null);
+  const [newsTopic, setNewsTopic] = useState<'breaking' | 'ai_tech' | 'india' | 'assam' | 'science' | 'world'>('breaking');
+  const [newsItems, setNewsItems] = useState<NewsItem[]>([]);
+  const [newsLoading, setNewsLoading] = useState<boolean>(false);
+  const [newsError, setNewsError] = useState<string | null>(null);
+  const [notifSummary, setNotifSummary] = useState<NotificationSummaryPayload | null>(null);
+  const [leftDockOpen, setLeftDockOpen] = useState<boolean>(() => {
+    try {
+      return window.localStorage.getItem('jarvis.hud.leftDock') !== '0';
+    } catch {
+      return true;
+    }
+  });
+  const [rightDockOpen, setRightDockOpen] = useState<boolean>(() => {
+    try {
+      return window.localStorage.getItem('jarvis.hud.rightDock') !== '0';
+    } catch {
+      return true;
+    }
+  });
+  const [focusMode, setFocusMode] = useState<boolean>(false);
   const [launchFeedback, setLaunchFeedback] = useState<{
     ok: boolean;
     text: string;
@@ -166,30 +338,119 @@ export const Dashboard: React.FC<DashboardProps> = (p) => {
     label?: string;
   } | null>(null);
   const [voiceDockOpen, setVoiceDockOpen] = useState(false);
+  const [replyDismissed, setReplyDismissed] = useState(false);
+  const [disintegration, setDisintegration] = useState(0);
   const paletteInputRef = useRef<HTMLInputElement | null>(null);
 
-  // One-shot lightweight status check for PC Agent & database mode
-  useEffect(() => {
-    let active = true;
-    void fetch('/api/database/status')
-      .then((r) => (r.ok ? r.json() : null))
-      .then((data) => {
-        if (!active || !data) return;
-        setDbModeLabel(data.neon?.connected ? 'Neon Cloud' : 'Local SQLite');
-      })
-      .catch(() => {});
+  const googleConnected = Boolean(getWorkspaceAccessToken());
 
-    void fetch('/api/integrations/health')
-      .then((r) => (r.ok ? r.json() : null))
-      .then((data) => {
-        if (!active || !data) return;
-        setPcAgentOnline(Boolean(data.pcAgent?.online));
-      })
-      .catch(() => {});
-    return () => {
-      active = false;
-    };
+  // Reset reply dismissed state whenever a new assistant reply arrives
+  useEffect(() => {
+    if (p.lastAssistantReply) setReplyDismissed(false);
+  }, [p.lastAssistantReply]);
+
+  const toggleLeftDock = useCallback(() => {
+    setLeftDockOpen((v) => {
+      const next = !v;
+      try {
+        window.localStorage.setItem('jarvis.hud.leftDock', next ? '1' : '0');
+      } catch {
+        // Ignore
+      }
+      return next;
+    });
   }, []);
+
+  const toggleRightDock = useCallback(() => {
+    setRightDockOpen((v) => {
+      const next = !v;
+      try {
+        window.localStorage.setItem('jarvis.hud.rightDock', next ? '1' : '0');
+      } catch {
+        // Ignore
+      }
+      return next;
+    });
+  }, []);
+
+  // Poll lightweight system telemetry & status
+  const fetchSystemData = useCallback(async () => {
+    try {
+      const [dbRes, healthRes, metricsRes, notifRes] = await Promise.all([
+        fetch('/api/database/status').catch(() => null),
+        fetch('/api/integrations/health').catch(() => null),
+        fetch('/api/v2/pc/system/metrics').catch(() => null),
+        fetch(`/api/v2/notifications/summary?gmailConnected=${googleConnected ? '1' : '0'}&calendarConnected=${googleConnected ? '1' : '0'}&whatsappConnected=0&instagramConnected=0`).catch(() => null),
+      ]);
+      if (dbRes?.ok) {
+        const d = await dbRes.json();
+        setDbModeLabel(d.neon?.connected ? 'Neon Cloud' : 'Local SQLite');
+      }
+      if (healthRes?.ok) {
+        const h = await healthRes.json();
+        setPcAgentOnline(Boolean(h.pcAgent?.online));
+      }
+      if (metricsRes?.ok) {
+        const m = await metricsRes.json();
+        setMetrics(m.metrics ?? m);
+      }
+      if (notifRes?.ok) {
+        const n = await notifRes.json();
+        setNotifSummary(n);
+      }
+    } catch {
+      // Keep previous state cleanly
+    }
+  }, [googleConnected]);
+
+  useEffect(() => {
+    void fetchSystemData();
+    const timer = window.setInterval(() => void fetchSystemData(), 15000);
+    return () => window.clearInterval(timer);
+  }, [fetchSystemData]);
+
+  // Live intelligence news feed (clustered RSS via Research Engine)
+  const fetchNews = useCallback(async (topic: 'breaking' | 'ai_tech' | 'india' | 'assam' | 'science' | 'world', refresh = false) => {
+    setNewsLoading(true);
+    setNewsError(null);
+    try {
+      const res = await fetch(`/api/v2/research/news?category=${topic}${refresh ? '&refresh=1' : ''}`);
+      const data = await res.json().catch(() => null);
+      if (!res.ok || !data?.items) {
+        setNewsError(data?.error || 'Live feed unavailable.');
+        setNewsItems([]);
+      } else {
+        setNewsItems(
+          (data.items as Array<{
+            id: string;
+            title: string;
+            url?: string;
+            link?: string;
+            publisher?: string;
+            source?: string;
+            summary?: string;
+            publishedAt: string | null;
+          }>).slice(0, 6).map((n) => ({
+            id: n.id,
+            title: n.title,
+            link: n.url || n.link || '#',
+            source: n.publisher || n.source || 'News',
+            topic: 'world',
+            publishedAt: n.publishedAt,
+            summary: n.summary || '',
+          })) as NewsItem[],
+        );
+      }
+    } catch {
+      setNewsError('Unable to reach news feed.');
+    } finally {
+      setNewsLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void fetchNews(newsTopic, false);
+  }, [newsTopic, fetchNews]);
 
   // Global Ctrl/Cmd + K command & app launcher palette
   useEffect(() => {
@@ -293,10 +554,7 @@ export const Dashboard: React.FC<DashboardProps> = (p) => {
     );
   }, [paletteQuery]);
 
-  const firstName = p.userDisplayName
-    ? p.userDisplayName.split(/[\s@]/)[0]
-    : null;
-
+  const firstName = p.userDisplayName ? p.userDisplayName.split(/[\s@]/)[0] : null;
   const providerLabel = p.activeProviderInfo
     ? p.activeProviderInfo.provider === 'nvidia'
       ? 'NVIDIA Direct'
@@ -305,15 +563,22 @@ export const Dashboard: React.FC<DashboardProps> = (p) => {
       ? 'AI Ready'
       : 'No AI Key';
 
-  const statusMeta = [
-    providerLabel,
-    dbModeLabel,
-    pcAgentOnline ? 'PC Agent Connected' : 'Web Mode',
-  ].join(' · ');
-
+  const statusMeta = [providerLabel, dbModeLabel, pcAgentOnline ? 'PC Agent Online' : 'Web Mode'].join(' · ');
   const isSpeaking = p.sphereState === 'speaking' || p.voiceActive;
+  const effectivePerfMode = Boolean(p.settings.sphereAppearance?.performanceMode);
 
   const emotionProfile = useMemo(() => getEmotionProfile(p.emotion), [p.emotion]);
+  const secondaryProfile = useMemo(
+    () => (p.secondaryEmotion ? getEmotionProfile(p.secondaryEmotion) : null),
+    [p.secondaryEmotion],
+  );
+  const aiEnginePhase = p.aiEngineStatus?.phase ?? 'idle';
+  const effectiveDisintegration =
+    aiEnginePhase === 'switching' ? Math.max(disintegration, 0.42) : disintegration;
+  const shortEngineModel = p.aiEngineStatus?.model
+    ? (p.aiEngineStatus.model.split('/').pop() ?? p.aiEngineStatus.model).slice(0, 22)
+    : 'Not set';
+
   const livePalette = useMemo(
     () =>
       resolveLiveSpherePalette({
@@ -341,346 +606,729 @@ export const Dashboard: React.FC<DashboardProps> = (p) => {
     ],
   );
 
-  const hexToRgba = (hex: string, alpha: number) => {
-    const clean = hex.replace('#', '');
-    const full = clean.length === 3 ? clean.split('').map((c) => c + c).join('') : clean;
-    const num = parseInt(full, 16);
-    if (Number.isNaN(num)) return `rgba(124,58,237,${alpha})`;
-    return `rgba(${(num >> 16) & 255},${(num >> 8) & 255},${num & 255},${alpha})`;
-  };
+  const recentEvents = (p.activityEvents ?? []).slice(0, 5);
+  const unreadTotal = notifSummary?.totalUnread ?? 0;
+  const showLeft = !focusMode && leftDockOpen;
+  const showRight = !focusMode && rightDockOpen;
+
+  const cpuPct = typeof metrics?.cpuBusyPctEstimate === 'number' ? Math.max(0, Math.min(100, Math.round(metrics.cpuBusyPctEstimate))) : null;
+  const ramPct = typeof metrics?.ramUsedPct === 'number' ? Math.max(0, Math.min(100, Math.round(metrics.ramUsedPct))) : null;
 
   return (
-    <div className="relative flex h-full w-full flex-col overflow-hidden bg-[#050508] text-[#F4F3F8]">
-      {/* Subtle radial studio lighting synced live to sphere color */}
+    <div className="relative h-full w-full overflow-hidden bg-[#050508] text-[#F4F3F8]">
+      {/* Layer 0: Subtle ambient radial studio lighting synced live to sphere palette */}
       <div
         aria-hidden="true"
         className="pointer-events-none absolute inset-0 transition-all duration-700 ease-out"
         style={{
-          background: `radial-gradient(circle 540px at 50% 42%, ${hexToRgba(livePalette.primary, 0.16)}, transparent 68%), radial-gradient(circle 340px at 50% 44%, ${hexToRgba(livePalette.core, 0.09)}, transparent 70%)`,
+          background: `radial-gradient(circle 680px at 50% 48%, ${hexToRgba(livePalette.primary, 0.17)}, transparent 70%), radial-gradient(circle 360px at 50% 50%, ${hexToRgba(livePalette.core, 0.11)}, transparent 72%)`,
         }}
       />
 
-      {/* Minimal Top Bar */}
-      <header className="relative z-10 flex h-14 shrink-0 items-center justify-between gap-6 border-b border-white/[0.06] px-6">
-        <div className="flex min-w-0 items-center gap-3 text-[12.5px] text-[#9893AB]">
-          <span className="truncate font-medium text-[#F4F3F8]">
-            {getGreeting()}{firstName ? `, ${firstName}` : ''}
-          </span>
-          <span aria-hidden="true" className="hidden sm:inline text-[#524E63]">·</span>
-          <span className="hidden truncate sm:inline">{statusMeta}</span>
-        </div>
+      {/* Layer 1: Full-screen Emotional Environmental WebGL Waves */}
+      <div className="pointer-events-none absolute inset-0 z-[1]">
+        <EmotionalWaves
+          palette={livePalette}
+          emotion={p.emotion}
+          audioLevel={p.audioLevel}
+          sphereState={p.sphereState}
+          disintegration={disintegration}
+          reducedMotion={p.settings.reducedMotion}
+          performanceMode={effectivePerfMode}
+        />
+      </div>
 
-        <div className="flex shrink-0 items-center gap-2">
-          <button
-            type="button"
-            onClick={() => setPaletteOpen(true)}
-            className="inline-flex h-9 items-center gap-2 rounded-lg border border-white/[0.1] bg-white/[0.03] px-3.5 text-[12.5px] font-medium text-[#E4E1EE] transition-colors hover:bg-white/[0.07] whitespace-nowrap shrink-0"
-          >
-            <Command className="h-3.5 w-3.5 transition-colors duration-500" style={{ color: livePalette.core }} />
-            <span>Commands</span>
-            <span className="hidden font-mono text-[11px] text-[#7D7794] sm:inline">Ctrl+K</span>
-          </button>
-          <button
-            type="button"
-            onClick={p.onEnterFloatingMode}
-            title="Minimize to floating assistant"
-            aria-label="Minimize to floating assistant"
-            className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-white/[0.08] text-[#9893AB] transition-colors hover:bg-white/[0.06] hover:text-white"
-          >
-            <Minimize2 className="h-4 w-4" />
-          </button>
-        </div>
-      </header>
+      {/* Layer 2: Full-screen Interactive Three.js Atomic Neural Sphere */}
+      <div className="absolute inset-0 z-[2]">
+        <AtomicSphere
+          state={p.sphereState}
+          emotion={p.emotion}
+          blendEmotion={p.secondaryEmotion ?? null}
+          blendAmount={p.settings.sphereAppearance?.blendAmount ?? 0.28}
+          colorMode={p.settings.sphereAppearance?.mode ?? p.settings.sphereColorMode}
+          customPalette={p.settings.sphereCustomPalette}
+          appearance={p.settings.sphereAppearance}
+          brightness={p.settings.sphereBrightness}
+          sizeMultiplier={p.settings.sphereSize}
+          animationSpeed={p.settings.animationSpeed}
+          cursorFollow={p.settings.cursorFollowEnabled}
+          mouseSensitivity={p.settings.mouseSensitivity}
+          particleQuality={p.settings.particleQuality}
+          disintegration={effectiveDisintegration}
+          onDisintegrationChange={setDisintegration}
+          sphereOpacity={p.settings.sphereOpacity}
+          reducedMotion={p.settings.reducedMotion}
+          performanceMode={effectivePerfMode}
+          audioLevel={p.audioLevel}
+          brainCue={p.brainCue ?? null}
+          interactive
+          variant="hero"
+          className="h-full w-full"
+        />
+      </div>
 
-      {/* Main Centered Stage */}
-      <div className="relative z-10 flex flex-1 flex-col items-center justify-between overflow-y-auto px-6 py-8">
-        <div className="flex w-full max-w-2xl flex-1 flex-col items-center justify-center gap-6">
-          {/* Dominant Hero: Living 3D Atomic Sphere */}
-          <div className="relative flex h-[280px] w-[280px] sm:h-[330px] sm:w-[330px] items-center justify-center">
-            <AtomicSphere
-              emotion={p.emotion}
-              blendEmotion={p.secondaryEmotion ?? undefined}
-              state={p.sphereState}
-              sizeMultiplier={p.settings.sphereSize}
-              animationSpeed={p.settings.animationSpeed}
-              brightness={p.settings.sphereBrightness}
-              sphereOpacity={p.settings.sphereOpacity}
-              energyPulse={p.settings.sphereEnergyPulse}
-              colorMode={p.settings.sphereColorMode}
-              customPalette={p.settings.sphereCustomPalette}
-              appearance={p.settings.sphereAppearance}
-              particleQuality={p.settings.particleQuality}
-              reducedMotion={p.settings.reducedMotion}
-              audioLevel={p.audioLevel}
-              interactive
-            />
+      {/* Layer 3: Matte translucent Command Centre HUD (no backdrop-filter over WebGL) */}
+      <div className="pointer-events-none absolute inset-0 z-[10] flex flex-col justify-between">
+        {/* Top Bar */}
+        <header className="pointer-events-auto flex items-center justify-between gap-4 px-5 py-3.5">
+          <div className="min-w-0">
+            <h1 className="truncate text-[16px] font-semibold tracking-tight text-[#F4F3F8]">
+              {getGreeting()}
+              {firstName ? `, ${firstName}` : ''}
+            </h1>
+            <p className="mt-0.5 truncate text-[11px] font-medium text-[#9B97AD]">
+              {statusMeta}
+            </p>
           </div>
 
-          {/* Live Emotion Color Cue + Status Caption */}
-          <div className="flex flex-col items-center gap-1.5 text-center">
-            <div className="flex items-center gap-2 text-[11.5px] font-medium tracking-wide text-[#9893AB]">
-              <span
-                aria-hidden="true"
-                className="h-1.5 w-1.5 rounded-full transition-colors duration-700"
-                style={{ backgroundColor: livePalette.core }}
-              />
-              <span>
-                {p.settings.sphereAppearance?.locked
-                  ? `${p.settings.sphereAppearance.activePaletteName} · Locked`
-                  : emotionProfile.label}
-              </span>
-            </div>
-            <div className="min-h-[22px] text-[13px] text-[#9893AB]">
-              {p.isGenerating
-                ? p.liveTaskStatus?.stage || 'Thinking...'
-                : p.voiceCaption || (p.micActive ? 'Listening...' : p.wakeStandbyActive ? 'Wake standby active' : 'Ask anything or type "open Spotify"')}
-            </div>
-          </div>
-
-          {/* Error Notice */}
-          {p.chatError && (
-            <div
-              role="alert"
-              className="flex w-full items-center justify-between gap-3 rounded-xl border border-red-500/25 bg-red-950/20 px-4 py-3 text-[13px] text-red-200"
+          <div className="flex items-center gap-1.5">
+            {p.aiEngineStatus && (
+              <button
+                type="button"
+                onClick={() => p.onOpenAiEngine?.()}
+                title={`AI Engine: ${p.aiEngineStatus.mode.toUpperCase()} · ${p.aiEngineStatus.provider} · ${p.aiEngineStatus.model} (Click to configure)`}
+                className={`flex h-8 items-center gap-1.5 rounded-lg border px-2.5 text-[11px] font-medium transition ${
+                  p.aiEngineStatus.phase === 'switching'
+                    ? 'border-violet-400/60 bg-violet-500/20 text-violet-100'
+                    : p.aiEngineStatus.mode === 'offline' || p.aiEngineStatus.offlineLock
+                      ? 'border-emerald-500/35 bg-[#09080F]/90 text-emerald-200 hover:border-emerald-400/55'
+                      : 'border-white/[0.1] bg-[#09080F]/90 text-[#D4D0E6] hover:border-violet-400/45 hover:text-white'
+                }`}
+              >
+                <span
+                  className={`h-1.5 w-1.5 rounded-full ${
+                    p.aiEngineStatus.phase === 'switching'
+                      ? 'animate-pulse bg-violet-300'
+                      : p.aiEngineStatus.connected
+                        ? p.aiEngineStatus.mode === 'offline' || p.aiEngineStatus.offlineLock
+                          ? 'bg-emerald-400'
+                          : 'bg-violet-400'
+                        : 'bg-amber-400'
+                  }`}
+                />
+                <span className="font-mono text-[10px] font-semibold uppercase tracking-wide">
+                  {p.aiEngineStatus.phase === 'switching'
+                    ? 'Switching'
+                    : p.aiEngineStatus.offlineLock
+                      ? 'Offline Lock'
+                      : p.aiEngineStatus.mode}
+                </span>
+                <span className="hidden text-[#8E8A9E] xl:inline">·</span>
+                <span className="hidden max-w-[130px] truncate font-mono text-[10px] text-[#C8C3DA] xl:inline">
+                  {shortEngineModel}
+                </span>
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => setFocusMode((v) => !v)}
+              title={focusMode ? 'Show command panels' : 'Focus mode (full sphere)'}
+              className="flex h-8 items-center gap-1.5 rounded-lg border border-white/[0.08] bg-[#09080F]/86 px-2.5 text-[11px] font-medium text-[#C8C3DA] transition hover:border-white/[0.16] hover:text-white"
             >
-              <span className="min-w-0 flex-1">{p.chatError}</span>
+              {focusMode ? <Eye className="h-3.5 w-3.5" /> : <EyeOff className="h-3.5 w-3.5" />}
+              <span className="hidden sm:inline">{focusMode ? 'Panels' : 'Focus'}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => p.onNavigate?.('connect')}
+              title="Open JARVIS Connect"
+              className="hidden h-8 items-center gap-1.5 rounded-lg border border-white/[0.08] bg-[#09080F]/86 px-2.5 text-[11px] font-medium text-[#C8C3DA] transition hover:border-white/[0.16] hover:text-white sm:flex"
+            >
+              <Globe className="h-3.5 w-3.5" />
+              <span>Connect</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => p.onNavigate?.('notifications')}
+              title="Open Notification Centre"
+              className="relative flex h-8 items-center gap-1.5 rounded-lg border border-white/[0.08] bg-[#09080F]/86 px-2.5 text-[11px] font-medium text-[#C8C3DA] transition hover:border-white/[0.16] hover:text-white"
+            >
+              <Bell className="h-3.5 w-3.5" />
+              {unreadTotal > 0 && (
+                <span className="font-mono text-[10px] font-semibold text-violet-300">
+                  {unreadTotal}
+                </span>
+              )}
+            </button>
+            <button
+              type="button"
+              onClick={() => setPaletteOpen(true)}
+              className="flex h-8 items-center gap-1.5 rounded-lg border border-white/[0.08] bg-[#09080F]/86 px-2.5 text-[11px] font-medium text-[#C8C3DA] transition hover:border-white/[0.16] hover:text-white"
+              title="Open Command & App Launcher (Ctrl+K)"
+            >
+              <Command className="h-3.5 w-3.5" />
+              <span className="hidden md:inline">Ctrl+K</span>
+            </button>
+            <button
+              type="button"
+              onClick={p.onEnterFloatingMode}
+              title="Minimize to floating assistant"
+              className="flex h-8 w-8 items-center justify-center rounded-lg border border-white/[0.08] bg-[#09080F]/86 text-[#9B97AD] transition hover:border-white/[0.16] hover:text-white"
+            >
+              <Minimize2 className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        </header>
+
+        {/* Middle Edge Docks (leaving huge open interactive centre for the sphere!) */}
+        <div className="relative flex min-h-0 flex-1 items-center justify-between px-4 py-2">
+          {/* Left Dock Toggle + Panels */}
+          <div className="pointer-events-auto hidden h-full max-h-[540px] items-center gap-2 lg:flex">
+            {showLeft ? (
+              <aside className="flex h-full w-[268px] flex-col gap-2.5 overflow-y-auto pr-1">
+                {/* A. Neural Core */}
+                <section className="rounded-xl border border-white/[0.08] bg-[#09080F]/86 p-3.5">
+                  <div className="flex items-center justify-between">
+                    <span className="text-[10px] font-semibold uppercase tracking-[0.14em] text-[#8E8A9E]">
+                      Neural Core
+                    </span>
+                    <span
+                      className="h-2.5 w-2.5 rounded-full border border-white/25 transition-colors duration-500"
+                      style={{ backgroundColor: livePalette.primary }}
+                      title={`Active palette: ${livePalette.primary}`}
+                    />
+                  </div>
+                  <div className="mt-2 flex items-baseline justify-between gap-2">
+                    <p className="text-[15px] font-semibold tracking-tight text-white">
+                      {emotionProfile.label}
+                    </p>
+                    <span className="text-[11px] font-medium capitalize text-[#A78BFA]">
+                      {p.liveTaskStatus?.stage || p.sphereState}
+                    </span>
+                  </div>
+                  {secondaryProfile && (
+                    <p className="mt-0.5 text-[11px] text-[#8E8A9E]">
+                      Blending with {secondaryProfile.label}
+                    </p>
+                  )}
+                  <div className="mt-2.5 rounded-lg border border-white/[0.06] bg-black/35 px-2.5 py-1.5">
+                    <LiveWaveformCanvas
+                      audioLevel={p.audioLevel}
+                      sphereState={p.sphereState}
+                      primaryHex={livePalette.primary}
+                      highlightHex={livePalette.highlight}
+                      reducedMotion={Boolean(p.settings.reducedMotion)}
+                    />
+                  </div>
+                </section>
+
+                {/* B. System Monitor (honest metrics from /api/v2/pc/system/metrics) */}
+                <section className="rounded-xl border border-white/[0.08] bg-[#09080F]/86 p-3.5">
+                  <div className="flex items-center justify-between">
+                    <span className="flex items-center gap-1.5 text-[10px] font-semibold uppercase tracking-[0.14em] text-[#8E8A9E]">
+                      <Cpu className="h-3 w-3" />
+                      System Monitor
+                    </span>
+                    <span className="text-[10px] font-mono text-[#7E7A90]">
+                      {metrics?.cpuCores ? `${metrics.cpuCores}c` : 'Host'}
+                    </span>
+                  </div>
+
+                  <div className="mt-2.5 space-y-2.5">
+                    <div>
+                      <div className="flex items-center justify-between text-[11px]">
+                        <span className="text-[#A8A3BA]">CPU</span>
+                        <span className="font-mono text-[#F4F3F8]">
+                          {cpuPct !== null ? `${cpuPct}%` : 'Unavailable'}
+                        </span>
+                      </div>
+                      <div className="mt-1 h-1.5 w-full overflow-hidden rounded-full bg-white/[0.06]">
+                        <div
+                          className="h-full rounded-full transition-all duration-500"
+                          style={{
+                            width: `${cpuPct ?? 0}%`,
+                            backgroundColor: livePalette.primary,
+                          }}
+                        />
+                      </div>
+                    </div>
+
+                    <div>
+                      <div className="flex items-center justify-between text-[11px]">
+                        <span className="text-[#A8A3BA]">Memory</span>
+                        <span className="font-mono text-[#F4F3F8]">
+                          {ramPct !== null
+                            ? `${metrics?.usedRamGb?.toFixed(1) ?? '?'} / ${metrics?.totalRamGb?.toFixed(1) ?? '?'} GB`
+                            : 'Unavailable'}
+                        </span>
+                      </div>
+                      <div className="mt-1 h-1.5 w-full overflow-hidden rounded-full bg-white/[0.06]">
+                        <div
+                          className="h-full rounded-full bg-violet-400/90 transition-all duration-500"
+                          style={{ width: `${ramPct ?? 0}%` }}
+                        />
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-2 gap-1.5 pt-1 text-[10px] text-[#7F7B91]">
+                      <div className="rounded-md bg-white/[0.03] px-2 py-1">
+                        GPU: <span className="text-[#9E99B2]">N/A on host</span>
+                      </div>
+                      <div className="rounded-md bg-white/[0.03] px-2 py-1">
+                        Temp: <span className="text-[#9E99B2]">N/A on host</span>
+                      </div>
+                      <div className="rounded-md bg-white/[0.03] px-2 py-1">
+                        Uptime:{' '}
+                        <span className="font-mono text-[#C8C3DA]">
+                          {typeof metrics?.uptimeHours === 'number'
+                            ? `${metrics.uptimeHours.toFixed(1)}h`
+                            : '—'}
+                        </span>
+                      </div>
+                      <div className="rounded-md bg-white/[0.03] px-2 py-1">
+                        Net/Disk: <span className="text-[#9E99B2]">PC Agent</span>
+                      </div>
+                    </div>
+                  </div>
+                </section>
+
+                {/* F. Activity Timeline */}
+                <section className="rounded-xl border border-white/[0.08] bg-[#09080F]/86 p-3.5">
+                  <div className="flex items-center justify-between">
+                    <span className="flex items-center gap-1.5 text-[10px] font-semibold uppercase tracking-[0.14em] text-[#8E8A9E]">
+                      <Activity className="h-3 w-3" />
+                      Activity
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => p.onNavigate?.('memory')}
+                      className="text-[10px] text-[#A78BFA] hover:text-[#C4B5FD]"
+                    >
+                      Memory
+                    </button>
+                  </div>
+                  {recentEvents.length === 0 ? (
+                    <p className="mt-2 text-[11px] text-[#7F7B91]">
+                      No recent events recorded in this session yet.
+                    </p>
+                  ) : (
+                    <ul className="mt-2 space-y-1.5">
+                      {recentEvents.map((ev) => (
+                        <li
+                          key={ev.id}
+                          className="flex items-start justify-between gap-2 text-[11px]"
+                        >
+                          <span className="truncate text-[#C8C3DA]">{ev.title}</span>
+                          <span className="shrink-0 font-mono text-[10px] text-[#777389]">
+                            {formatRelativeTime(ev.timestamp)}
+                          </span>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                </section>
+              </aside>
+            ) : null}
+
+            {!focusMode && (
+              <button
+                type="button"
+                onClick={toggleLeftDock}
+                title={leftDockOpen ? 'Collapse left dock' : 'Expand left dock'}
+                className="flex h-12 w-5 items-center justify-center rounded-md border border-white/[0.06] bg-[#09080F]/80 text-[#8E8A9E] transition hover:border-white/[0.15] hover:text-white"
+              >
+                {leftDockOpen ? <ChevronLeft className="h-3.5 w-3.5" /> : <ChevronRight className="h-3.5 w-3.5" />}
+              </button>
+            )}
+          </div>
+
+          {/* Right Dock Toggle + Panels */}
+          <div className="pointer-events-auto hidden h-full max-h-[540px] items-center gap-2 lg:flex">
+            {!focusMode && (
+              <button
+                type="button"
+                onClick={toggleRightDock}
+                title={rightDockOpen ? 'Collapse right dock' : 'Expand right dock'}
+                className="flex h-12 w-5 items-center justify-center rounded-md border border-white/[0.06] bg-[#09080F]/80 text-[#8E8A9E] transition hover:border-white/[0.15] hover:text-white"
+              >
+                {rightDockOpen ? <ChevronRight className="h-3.5 w-3.5" /> : <ChevronLeft className="h-3.5 w-3.5" />}
+              </button>
+            )}
+
+            {showRight ? (
+              <aside className="flex h-full w-[284px] flex-col gap-2.5 overflow-y-auto pl-1">
+                {/* C. Intelligence Feed */}
+                <section className="rounded-xl border border-white/[0.08] bg-[#09080F]/86 p-3.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="flex items-center gap-1.5 text-[10px] font-semibold uppercase tracking-[0.14em] text-[#8E8A9E]">
+                      <Newspaper className="h-3 w-3" />
+                      Intelligence Feed
+                    </span>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => p.onNavigate?.('research')}
+                        className="text-[10px] text-[#A78BFA] hover:text-[#C4B5FD]"
+                      >
+                        Research Hub
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void fetchNews(newsTopic, true)}
+                        disabled={newsLoading}
+                        title="Refresh live headlines"
+                        className="text-[#8E8A9E] transition hover:text-white disabled:opacity-50"
+                      >
+                        <RefreshCw className={`h-3 w-3 ${newsLoading ? 'animate-spin' : ''}`} />
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="mt-2 flex flex-wrap gap-1">
+                    {NEWS_TOPICS.map((t) => (
+                      <button
+                        key={t.key}
+                        type="button"
+                        onClick={() => setNewsTopic(t.key)}
+                        className={`rounded-md px-1.5 py-0.5 text-[10px] font-medium transition ${
+                          newsTopic === t.key
+                            ? 'bg-violet-500/25 text-violet-200'
+                            : 'text-[#8E8A9E] hover:bg-white/[0.05] hover:text-[#E4E0F0]'
+                        }`}
+                      >
+                        {t.label}
+                      </button>
+                    ))}
+                  </div>
+
+                  {newsError ? (
+                    <p className="mt-2 text-[11px] text-[#9E99B2]">{newsError}</p>
+                  ) : newsItems.length === 0 && !newsLoading ? (
+                    <p className="mt-2 text-[11px] text-[#7F7B91]">No headlines available right now.</p>
+                  ) : (
+                    <ul className="mt-2.5 space-y-2">
+                      {newsItems.slice(0, 5).map((item) => (
+                        <li key={item.id}>
+                          <a
+                            href={item.link}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="group block rounded-md px-1.5 py-1 transition hover:bg-white/[0.04]"
+                          >
+                            <p className="line-clamp-2 text-[11px] font-medium leading-snug text-[#DDD8EA] group-hover:text-white">
+                              {item.title}
+                            </p>
+                            <p className="mt-0.5 text-[10px] text-[#7E7A90]">
+                              {item.source}
+                              {item.publishedAt ? ` · ${formatRelativeTime(item.publishedAt)}` : ''}
+                            </p>
+                          </a>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                </section>
+
+                {/* D. Communication Overview */}
+                <section className="rounded-xl border border-white/[0.08] bg-[#09080F]/86 p-3.5">
+                  <div className="flex items-center justify-between">
+                    <span className="flex items-center gap-1.5 text-[10px] font-semibold uppercase tracking-[0.14em] text-[#8E8A9E]">
+                      <Mail className="h-3 w-3" />
+                      Communications
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => p.onNavigate?.('connect')}
+                      className="text-[10px] text-[#A78BFA] hover:text-[#C4B5FD]"
+                    >
+                      Open Connect
+                    </button>
+                  </div>
+
+                  <div className="mt-2.5 space-y-1.5 text-[11px]">
+                    {[
+                      {
+                        label: 'Gmail',
+                        connected: googleConnected,
+                        unread: notifSummary?.unreadBySource?.gmail ?? 0,
+                        note: googleConnected ? 'OAuth active' : 'Sign in via Connect',
+                      },
+                      {
+                        label: 'WhatsApp',
+                        connected: false,
+                        unread: notifSummary?.unreadBySource?.whatsapp ?? 0,
+                        note: 'Desktop WebView2',
+                      },
+                      {
+                        label: 'Instagram',
+                        connected: false,
+                        unread: notifSummary?.unreadBySource?.instagram ?? 0,
+                        note: 'Desktop WebView2',
+                      },
+                    ].map((svc) => (
+                      <div
+                        key={svc.label}
+                        className="flex items-center justify-between rounded-md bg-white/[0.03] px-2.5 py-1.5"
+                      >
+                        <div className="min-w-0">
+                          <span className="font-medium text-[#E4E0F0]">{svc.label}</span>
+                          <span className="ml-2 text-[10px] text-[#7F7B91]">{svc.note}</span>
+                        </div>
+                        <span className={`font-mono text-[10px] ${svc.connected ? 'text-violet-300' : 'text-[#7F7B91]'}`}>
+                          {svc.unread > 0 ? svc.unread : svc.connected ? '0' : 'Off'}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                </section>
+
+                {/* E. Personal Briefing */}
+                <section className="rounded-xl border border-white/[0.08] bg-[#09080F]/86 p-3.5">
+                  <div className="flex items-center justify-between">
+                    <span className="flex items-center gap-1.5 text-[10px] font-semibold uppercase tracking-[0.14em] text-[#8E8A9E]">
+                      <Bell className="h-3 w-3" />
+                      Personal Briefing
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => p.onNavigate?.('notifications')}
+                      className="text-[10px] text-[#A78BFA] hover:text-[#C4B5FD]"
+                    >
+                      All Alerts
+                    </button>
+                  </div>
+                  <p className="mt-2 text-[11px] leading-relaxed text-[#C8C3DA]">
+                    {notifSummary?.spokenSummary || 'All quiet right now. No unread alerts logged.'}
+                  </p>
+                  {metrics?.alerts && metrics.alerts.length > 0 && (
+                    <p className="mt-1.5 text-[10px] text-amber-300/90">
+                      {metrics.alerts[0]}
+                    </p>
+                  )}
+                </section>
+              </aside>
+            ) : null}
+          </div>
+        </div>
+
+        {/* Bottom Centre Controls: Reply Overlay + Minimal Disintegration Slider + Command Bar */}
+        <footer className="pointer-events-auto mx-auto flex w-full max-w-[680px] flex-col items-center gap-2.5 px-4 pb-4">
+          {/* Assistant reply overlay (dismissible, never blocks full-screen sphere) */}
+          {p.replyVisible !== false && !replyDismissed && p.lastAssistantReply && (
+            <div className="relative max-h-36 w-full overflow-y-auto rounded-xl border border-white/[0.1] bg-[#09080F]/92 px-4 py-3 text-[13px] leading-relaxed text-[#ECE9F5]">
+              <div className="mb-1 flex items-center justify-between gap-2">
+                <span className="text-[10px] font-semibold uppercase tracking-[0.12em] text-[#A78BFA]">
+                  {emotionProfile.label}
+                </span>
+                <div className="flex items-center gap-1.5">
+                  {isSpeaking && (
+                    <button
+                      type="button"
+                      onClick={p.onInterruptSpeech}
+                      className="text-[#9B97AD] hover:text-white"
+                      title="Stop speaking"
+                    >
+                      <VolumeX className="h-3.5 w-3.5" />
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => setReplyDismissed(true)}
+                    className="text-[#8E8A9E] hover:text-white"
+                    title="Dismiss reply"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+              </div>
+              <MessageMarkdown content={p.lastAssistantReply} />
+            </div>
+          )}
+
+          {/* Launch / Error Feedback */}
+          {launchFeedback && (
+            <div className="flex w-full items-center justify-between gap-2 rounded-lg border border-white/[0.1] bg-[#0D0C14]/94 px-3 py-2 text-[12px] text-[#DEDAE8]">
+              <div className="flex flex-wrap items-center gap-2">
+                <span>{launchFeedback.text}</span>
+                {launchFeedback.webUrl && (
+                  <a
+                    href={launchFeedback.webUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1 font-medium text-violet-300 underline hover:text-violet-200"
+                  >
+                    {launchFeedback.label || 'Open link'}
+                    <ExternalLink className="h-3 w-3" />
+                  </a>
+                )}
+              </div>
+              <button
+                type="button"
+                onClick={() => setLaunchFeedback(null)}
+                className="text-[#8E8A9E] hover:text-white"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            </div>
+          )}
+
+          {p.chatError && (
+            <div className="flex w-full items-center justify-between gap-2 rounded-lg border border-red-400/25 bg-red-950/55 px-3 py-2 text-[12px] text-red-100">
+              <span className="truncate">{p.chatError}</span>
               {p.chatErrorRetryable && p.onRetryLastError && (
                 <button
                   type="button"
                   onClick={p.onRetryLastError}
-                  className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-red-400/30 px-3 py-1.5 text-[12px] font-medium text-red-100 hover:bg-red-500/15 whitespace-nowrap"
+                  className="shrink-0 font-medium underline hover:text-white"
                 >
-                  <RotateCcw className="h-3.5 w-3.5" />
                   Retry
                 </button>
               )}
             </div>
           )}
 
-          {/* Launch Feedback (Iframe-safe link instead of window.open) */}
-          {launchFeedback && (
-            <div
-              className={`flex w-full flex-wrap items-center justify-between gap-3 rounded-xl border px-4 py-3 text-[13px] ${
-                launchFeedback.ok
-                  ? 'border-white/[0.1] bg-[#0F0E16] text-[#E4E1EE]'
-                  : 'border-amber-500/25 bg-amber-950/20 text-amber-200'
-              }`}
-            >
-              <span className="min-w-0 flex-1">{launchFeedback.text}</span>
-              <div className="flex items-center gap-2 shrink-0">
-                {launchFeedback.webUrl && (
-                  <a
-                    href={launchFeedback.webUrl}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="inline-flex items-center gap-1.5 rounded-lg bg-[#F4F3F8] px-3 py-1.5 text-[12px] font-medium text-[#09080E] hover:bg-white whitespace-nowrap"
-                  >
-                    <ExternalLink className="h-3.5 w-3.5" />
-                    {launchFeedback.label || 'Open Link'}
-                  </a>
-                )}
-                <button
-                  type="button"
-                  onClick={() => setLaunchFeedback(null)}
-                  aria-label="Dismiss notice"
-                  className="rounded-lg p-1 text-[#7D7794] hover:text-white"
-                >
-                  <X className="h-4 w-4" />
-                </button>
-              </div>
-            </div>
-          )}
-
-          {/* Assistant Reply Preview */}
-          {p.replyVisible !== false && p.lastAssistantReply && (
-            <div className="w-full max-h-[200px] overflow-y-auto rounded-xl border border-white/[0.08] bg-[#0C0B12] px-5 py-4">
-              <div className="prose prose-invert max-w-none text-[14px] leading-relaxed text-[#E4E1EE]">
-                <MessageMarkdown content={p.lastAssistantReply} />
-              </div>
-              <div className="mt-3 flex items-center gap-4 text-[12px] text-[#8B86A0]">
-                <button
-                  type="button"
-                  onClick={() => p.onNavigate?.('chat')}
-                  className="inline-flex items-center gap-1 hover:text-white transition-colors"
-                >
-                  Continue in Chat
-                  <ArrowRight className="h-3.5 w-3.5" />
-                </button>
-                {p.onRegenerateLast && !p.isGenerating && (
-                  <button
-                    type="button"
-                    onClick={p.onRegenerateLast}
-                    className="inline-flex items-center gap-1 hover:text-white transition-colors"
-                  >
-                    <RotateCcw className="h-3.5 w-3.5" />
-                    Regenerate
-                  </button>
-                )}
-                {isSpeaking && (
-                  <button
-                    type="button"
-                    onClick={p.onInterruptSpeech}
-                    className="inline-flex items-center gap-1 text-red-300 hover:text-red-200 transition-colors"
-                  >
-                    <VolumeX className="h-3.5 w-3.5" />
-                    Stop Voice
-                  </button>
-                )}
-              </div>
-            </div>
-          )}
-
-          {/* Pending Sensitive Memory Approvals */}
-          {p.pendingSensitive && p.pendingSensitive.length > 0 && (
-            <div className="w-full space-y-2">
-              {p.pendingSensitive.map((item, idx) => (
-                <div
-                  key={`${item.title}-${idx}`}
-                  className="flex items-center justify-between gap-3 rounded-xl border border-amber-500/25 bg-amber-950/15 px-4 py-3 text-[12.5px] text-amber-100"
-                >
-                  <span className="min-w-0 flex-1 truncate">
-                    Save memory: {item.title}
-                  </span>
-                  <div className="flex items-center gap-2 shrink-0">
-                    <button
-                      type="button"
-                      onClick={() => void p.onApprovePending?.(idx)}
-                      className="rounded-lg bg-white px-3 py-1 text-[12px] font-medium text-[#09080E]"
-                    >
-                      Save
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => p.onDismissPending?.(idx)}
-                      className="rounded-lg border border-white/[0.14] px-3 py-1 text-[12px] text-[#E4E1EE]"
-                    >
-                      Dismiss
-                    </button>
-                  </div>
-                </div>
-              ))}
-            </div>
-          )}
-
-          {/* Single Unified AI Command & Voice Bar */}
-          <form onSubmit={handleSubmit} className="w-full">
-            <div className="flex items-center gap-2 rounded-2xl border border-white/[0.12] bg-[#0D0C14] p-2 transition-colors focus-within:border-white/[0.26]">
+          {/* Translucent Minimal Atomic Disintegration Slider — brightens on hover / focus */}
+          <div className="group flex w-full max-w-[360px] items-center gap-2.5 rounded-full border border-white/[0.08] bg-[#09080F]/68 px-3.5 py-1.5 opacity-45 transition-opacity duration-300 hover:opacity-100 focus-within:opacity-100">
+            <span className="text-[10px] font-medium uppercase tracking-[0.12em] text-[#A9A4BC]">
+              Atom Scatter
+            </span>
+            <input
+              type="range"
+              min={0}
+              max={1}
+              step={0.01}
+              value={disintegration}
+              onChange={(e) => setDisintegration(Number(e.target.value))}
+              aria-label="Atomic sphere disintegration"
+              className="h-1 flex-1 cursor-pointer appearance-none rounded-full bg-white/[0.14] accent-violet-400"
+            />
+            <span className="w-8 text-right font-mono text-[10px] text-[#DEDAE8]">
+              {Math.round(disintegration * 100)}%
+            </span>
+            {disintegration > 0.01 && (
               <button
                 type="button"
-                onClick={p.onToggleConversationMic}
-                aria-label={p.micActive ? 'Stop microphone' : 'Start voice input'}
-                className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-xl transition-colors ${
-                  p.micActive
-                    ? 'bg-red-600 text-white hover:bg-red-500'
-                    : 'text-[#9893AB] hover:bg-white/[0.06] hover:text-white'
-                }`}
+                onClick={() => setDisintegration(0)}
+                title="Reform sphere"
+                className="text-[#A9A4BC] hover:text-white"
               >
-                {p.micActive ? <MicOff className="h-4 w-4" /> : <Mic className="h-4 w-4" />}
+                <RotateCcw className="h-3 w-3" />
               </button>
+            )}
+          </div>
 
-              <input
-                type="text"
-                value={inputText}
-                onChange={(e) => setInputText(e.target.value)}
-                placeholder="Ask VISION anything, or try &quot;open Spotify&quot;..."
-                aria-label="Command or message"
-                className="min-w-0 flex-1 bg-transparent px-2 text-[14.5px] text-[#F4F3F8] placeholder-[#6F6A82] outline-none"
-              />
+          {/* Primary Command & Voice Bar */}
+          <form
+            onSubmit={handleSubmit}
+            className="flex w-full items-center gap-2 rounded-2xl border border-white/[0.1] bg-[#09080F]/90 px-2.5 py-2"
+          >
+            <button
+              type="button"
+              onClick={p.onToggleMasterMic}
+              title={p.micActive ? 'Mute microphone' : 'Unmute microphone'}
+              className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-xl transition ${
+                p.micActive
+                  ? 'bg-violet-500/20 text-violet-200 hover:bg-violet-500/30'
+                  : 'bg-white/[0.04] text-[#8E8A9E] hover:bg-white/[0.08] hover:text-white'
+              }`}
+            >
+              {p.micActive ? <Mic className="h-4 w-4" /> : <MicOff className="h-4 w-4" />}
+            </button>
 
-              {p.isGenerating ? (
-                <button
-                  type="button"
-                  onClick={p.onCancelTask}
-                  aria-label="Stop generation"
-                  className="inline-flex h-10 items-center gap-1.5 rounded-xl bg-red-600 px-4 text-[13px] font-medium text-white hover:bg-red-500 whitespace-nowrap shrink-0"
-                >
-                  <Square className="h-3.5 w-3.5 fill-current" />
-                  Stop
-                </button>
-              ) : (
-                <button
-                  type="submit"
-                  disabled={!inputText.trim()}
-                  className="inline-flex h-10 items-center gap-1.5 rounded-xl bg-[#F4F3F8] px-4 text-[13px] font-medium text-[#09080E] transition-colors hover:bg-white disabled:bg-white/[0.08] disabled:text-[#635E75] whitespace-nowrap shrink-0"
-                >
-                  <Send className="h-3.5 w-3.5" />
-                  Send
-                </button>
-              )}
-            </div>
-          </form>
+            <input
+              type="text"
+              value={inputText}
+              onChange={(e) => setInputText(e.target.value)}
+              placeholder='Ask VISION anything, "search the web for...", or "open spotify"...'
+              className="min-w-0 flex-1 bg-transparent px-2 text-[13px] text-[#F4F3F8] placeholder:text-[#7E7A90] focus:outline-none"
+            />
 
-          {/* Clean Quick Actions Row */}
-          <div className="flex flex-wrap items-center justify-center gap-2">
-            <button
-              type="button"
-              onClick={() => void launchApp(QUICK_APPS[0])}
-              className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-white/[0.08] px-3.5 text-[12.5px] text-[#C8C3D9] transition-colors hover:border-white/[0.18] hover:text-white whitespace-nowrap"
-            >
-              <Laptop className="h-3.5 w-3.5" />
-              Open Spotify
-            </button>
-            <button
-              type="button"
-              onClick={() => void launchApp(QUICK_APPS[7])}
-              className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-white/[0.08] px-3.5 text-[12.5px] text-[#C8C3D9] transition-colors hover:border-white/[0.18] hover:text-white whitespace-nowrap"
-            >
-              <Mail className="h-3.5 w-3.5" />
-              Open Gmail
-            </button>
-            <button
-              type="button"
-              onClick={() => p.onOpenEducation?.('dashboard')}
-              className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-white/[0.08] px-3.5 text-[12.5px] text-[#C8C3D9] transition-colors hover:border-white/[0.18] hover:text-white whitespace-nowrap"
-            >
-              <GraduationCap className="h-3.5 w-3.5" />
-              Resume Study
-            </button>
-            <button
-              type="button"
-              onClick={() => p.onNavigate?.('integrations')}
-              className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-white/[0.08] px-3.5 text-[12.5px] text-[#C8C3D9] transition-colors hover:border-white/[0.18] hover:text-white whitespace-nowrap"
-            >
-              <PlugZap className="h-3.5 w-3.5" />
-              Integrations
-            </button>
+            {isSpeaking && (
+              <button
+                type="button"
+                onClick={p.onInterruptSpeech}
+                title="Stop speech"
+                className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-white/[0.05] text-[#C8C3DA] transition hover:bg-white/[0.1] hover:text-white"
+              >
+                <VolumeX className="h-4 w-4" />
+              </button>
+            )}
+
             <button
               type="button"
               onClick={() => setVoiceDockOpen((v) => !v)}
-              className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-white/[0.08] px-3.5 text-[12.5px] text-[#C8C3D9] transition-colors hover:border-white/[0.18] hover:text-white whitespace-nowrap"
+              title="Voice controls"
+              className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-xl transition ${
+                voiceDockOpen || p.conversationActive
+                  ? 'bg-violet-500/25 text-violet-200'
+                  : 'bg-white/[0.04] text-[#8E8A9E] hover:bg-white/[0.08] hover:text-white'
+              }`}
             >
-              <Mic className="h-3.5 w-3.5" />
-              Voice Controls
+              <Maximize2 className="h-3.5 w-3.5" />
             </button>
-          </div>
-        </div>
 
-        {/* Optional Collapsible Voice Controls */}
-        {voiceDockOpen && (
-          <div className="mt-6 w-full max-w-2xl rounded-2xl border border-white/[0.08] bg-[#0C0B12] p-4">
-            <VoiceInterface
-              sphereState={p.sphereState}
-              audioLevel={p.audioLevel}
-              micActive={p.micActive}
-              wakeStandbyActive={p.wakeStandbyActive}
-              conversationActive={p.conversationActive}
-              voiceActive={p.voiceActive}
-              isGenerating={p.isGenerating}
-              micPrivacyInfo={p.micPrivacyInfo}
-              transportMode={p.transportMode}
-              voiceCaption={p.voiceCaption}
-              onSendMessage={p.onSendMessage}
-              onToggleConversationMic={p.onToggleConversationMic}
-              onToggleWakeStandby={p.onToggleWakeStandby}
-              onToggleMasterMic={p.onToggleMasterMic}
-              onInterruptSpeech={p.onInterruptSpeech}
-              onEnterFloatingMode={p.onEnterFloatingMode}
-            />
-          </div>
-        )}
+            <button
+              type="button"
+              onClick={p.onToggleDrawer}
+              title="Toggle conversation drawer"
+              className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-xl transition ${
+                p.drawerOpen
+                  ? 'bg-violet-500/25 text-violet-200'
+                  : 'bg-white/[0.04] text-[#8E8A9E] hover:bg-white/[0.08] hover:text-white'
+              }`}
+            >
+              <MessageSquare className="h-4 w-4" />
+            </button>
+
+            {p.isGenerating ? (
+              <button
+                type="button"
+                onClick={p.onCancelTask}
+                title="Stop generating"
+                className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-white/[0.12] text-white transition hover:bg-white/[0.18]"
+              >
+                <Square className="h-3.5 w-3.5 fill-current" />
+              </button>
+            ) : (
+              <button
+                type="submit"
+                disabled={!inputText.trim()}
+                title="Send command"
+                className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-violet-600 text-white transition hover:bg-violet-500 disabled:bg-white/[0.06] disabled:text-[#6E6A80]"
+              >
+                <Send className="h-4 w-4" />
+              </button>
+            )}
+          </form>
+        </footer>
       </div>
 
-      {/* Conversation Drawer (preserved) */}
+      {/* Expandable Voice Interface Dock */}
+      {voiceDockOpen && (
+        <div className="fixed bottom-24 right-5 z-[40] w-[300px] rounded-2xl border border-white/[0.1] bg-[#0B0A12]/96 p-3.5">
+          <div className="mb-2 flex items-center justify-between">
+            <span className="text-[11px] font-semibold uppercase tracking-[0.12em] text-[#A8A3BA]">
+              Voice Engine
+            </span>
+            <button
+              type="button"
+              onClick={() => setVoiceDockOpen(false)}
+              className="text-[#8E8A9E] hover:text-white"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
+          <VoiceInterface
+            voiceActive={p.voiceActive}
+            micActive={p.micActive}
+            wakeStandbyActive={p.wakeStandbyActive}
+            conversationActive={p.conversationActive}
+            micPrivacyInfo={p.micPrivacyInfo}
+            transportMode={p.transportMode}
+            voiceCaption={p.voiceCaption}
+            sphereState={p.sphereState}
+            audioLevel={p.audioLevel}
+            onSendMessage={p.onSendMessage}
+            onToggleMasterMic={p.onToggleMasterMic}
+            onToggleConversationMic={p.onToggleConversationMic}
+            onToggleWakeStandby={p.onToggleWakeStandby}
+            onInterruptSpeech={p.onInterruptSpeech}
+            onEnterFloatingMode={p.onEnterFloatingMode}
+          />
+        </div>
+      )}
+
+      {/* Conversation Drawer */}
       <ConversationDrawer
         open={p.drawerOpen}
         threads={p.threads}
@@ -694,78 +1342,70 @@ export const Dashboard: React.FC<DashboardProps> = (p) => {
         onDeleteThread={p.onDeleteThread}
         onImportThread={p.onImportThread}
         onSendMessage={p.onSendMessage}
-        onStopGeneration={p.onCancelTask}
         onRegenerateLast={p.onRegenerateLast}
         onApprovePending={p.onApprovePending}
         onDismissPending={p.onDismissPending}
-        onOpenEducation={p.onOpenEducation ? () => p.onOpenEducation?.() : undefined}
       />
 
-      {/* Command & App Launcher Palette (Ctrl+K) */}
+      {/* Global Ctrl+K Command & App Launcher Palette */}
       {paletteOpen && (
         <div
-          className="fixed inset-0 z-50 flex items-start justify-center bg-black/70 px-4 pt-[12vh] backdrop-blur-sm"
+          className="fixed inset-0 z-[80] flex items-start justify-center bg-black/72 px-4 pt-24"
           onClick={() => setPaletteOpen(false)}
         >
           <div
-            className="w-full max-w-lg overflow-hidden rounded-2xl border border-white/[0.12] bg-[#0C0B12] shadow-2xl"
+            className="w-full max-w-[520px] overflow-hidden rounded-2xl border border-white/[0.12] bg-[#0B0A12]"
             onClick={(e) => e.stopPropagation()}
           >
-            <div className="flex items-center gap-3 border-b border-white/[0.08] px-4 py-3">
-              <Search className="h-4 w-4 shrink-0 text-[#8B86A0]" />
+            <div className="flex items-center gap-2.5 border-b border-white/[0.08] px-4 py-3">
+              <Search className="h-4 w-4 text-[#8E8A9E]" />
               <input
                 ref={paletteInputRef}
                 type="text"
                 value={paletteQuery}
                 onChange={(e) => setPaletteQuery(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter' && filteredPalette.length > 0) {
-                    e.preventDefault();
-                    void launchApp(filteredPalette[0]);
-                  }
-                }}
-                placeholder="Launch an app or jump to a section..."
-                className="min-w-0 flex-1 bg-transparent text-[14px] text-[#F4F3F8] placeholder-[#6F6A82] outline-none"
+                placeholder="Search desktop apps, Connect, alerts, or workspaces..."
+                className="flex-1 bg-transparent text-[13px] text-white placeholder:text-[#7E7A90] focus:outline-none"
               />
               <button
                 type="button"
                 onClick={() => setPaletteOpen(false)}
-                className="rounded-lg p-1 text-[#7D7794] hover:text-white"
+                className="text-[#8E8A9E] hover:text-white"
               >
                 <X className="h-4 w-4" />
               </button>
             </div>
             <div className="max-h-[340px] overflow-y-auto p-2">
               {filteredPalette.length === 0 ? (
-                <div className="px-3 py-6 text-center text-[13px] text-[#7D7794]">
-                  No matching app or command. Press Enter to ask in chat.
-                </div>
+                <p className="px-3 py-6 text-center text-[12px] text-[#7F7B91]">
+                  No matching apps or workspaces.
+                </p>
               ) : (
-                filteredPalette.map((item) => (
+                filteredPalette.map((entry) => (
                   <button
-                    key={item.id}
+                    key={entry.id}
                     type="button"
-                    onClick={() => void launchApp(item)}
-                    className="flex w-full items-center justify-between gap-3 rounded-xl px-3.5 py-2.5 text-left text-[13.5px] text-[#E4E1EE] transition-colors hover:bg-white/[0.06]"
+                    onClick={() => void launchApp(entry)}
+                    className="flex w-full items-center justify-between rounded-xl px-3 py-2.5 text-left text-[13px] text-[#E4E0F0] transition hover:bg-white/[0.06]"
                   >
-                    <span className="flex items-center gap-2.5 min-w-0">
-                      {item.category === 'app' ? (
-                        <Laptop className="h-4 w-4 shrink-0 text-[#9893AB]" />
-                      ) : item.navTarget === 'settings' ? (
-                        <Settings className="h-4 w-4 shrink-0 text-[#9893AB]" />
+                    <span className="flex items-center gap-2.5">
+                      {entry.category === 'app' ? (
+                        <Laptop className="h-4 w-4 text-violet-300" />
+                      ) : entry.navTarget === 'connect' ? (
+                        <Globe className="h-4 w-4 text-violet-300" />
+                      ) : entry.navTarget === 'notifications' ? (
+                        <Bell className="h-4 w-4 text-violet-300" />
+                      ) : entry.navTarget === 'settings' ? (
+                        <Settings className="h-4 w-4 text-violet-300" />
+                      ) : entry.navTarget === 'integrations' ? (
+                        <PlugZap className="h-4 w-4 text-violet-300" />
                       ) : (
-                        <MessageSquare className="h-4 w-4 shrink-0 text-[#9893AB]" />
+                        <ArrowRight className="h-4 w-4 text-violet-300" />
                       )}
-                      <span className="truncate">{item.label}</span>
+                      <span>{entry.label}</span>
                     </span>
-                    <span className="shrink-0 text-[11.5px] text-[#7D7794]">
-                      {item.category === 'app'
-                        ? pcAgentOnline
-                          ? 'Desktop App'
-                          : item.webUrl
-                            ? 'Web Link'
-                            : 'Needs PC Agent'
-                        : 'Navigate'}
+                    <span className="text-[10px] text-[#7E7A90]">
+                      {entry.category === 'app' ? (pcAgentOnline ? 'PC Agent' : 'Web / Agent') : 'Workspace'}
                     </span>
                   </button>
                 ))
