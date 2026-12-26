@@ -80,8 +80,12 @@ _KILL_SWITCH = False
 
 
 def _verify_token(authorization: Optional[str] = Header(default=None)) -> None:
+    """Fail closed: refuse all privileged requests unless JARVIS_PC_AGENT_TOKEN is configured."""
     if not _AGENT_TOKEN:
-        return
+        raise HTTPException(
+            status_code=503,
+            detail="PC Agent is locked until JARVIS_PC_AGENT_TOKEN is configured.",
+        )
     expected = f"Bearer {_AGENT_TOKEN}"
     if not authorization or not hmac.compare_digest(authorization.strip(), expected):
         raise HTTPException(status_code=401, detail="Invalid or missing PC agent token.")
@@ -231,19 +235,10 @@ def metrics() -> Dict[str, Any]:
 
 
 def _win_open_app(app_name: str) -> str:
-    target = APP_MAP_WIN.get(app_name.strip().lower())
-    if not target:
-        return f"App '{app_name}' is not on the local launch allowlist."
-    if not IS_WINDOWS:
-        return f"[Preview on {platform.system()}] Would launch {target}."
-    if target.startswith("https://"):
-        import webbrowser
-        webbrowser.open(target)
-    elif target.endswith(":") or target.startswith("ms-settings:"):
-        os.startfile(target)  # type: ignore[attr-defined]
-    else:
-        subprocess.Popen([target], shell=False)
-    return f"Launched {app_name}."
+    from app_launcher import launch_and_verify_app
+
+    result = launch_and_verify_app(app_name)
+    return str(result.get("message") or f"Processed {app_name}.")
 
 
 def _win_snap_window(position: str, window_title: str = "") -> str:
@@ -548,8 +543,254 @@ def desktop_app_inspect(app_id: str, max_controls: int = Query(default=80, ge=1,
         raise HTTPException(status_code=501, detail=str(exc)[:220]) from exc
 
 
+def _allowed_file_roots() -> List[str]:
+    configured = os.environ.get("JARVIS_FILE_SANDBOX", "").strip()
+    if configured:
+        return [os.path.realpath(p.strip()) for p in configured.split(os.pathsep) if p.strip()]
+    home = os.path.expanduser("~")
+    return [
+        os.path.realpath(os.path.join(home, sub))
+        for sub in ("Documents", "Downloads", "Desktop", "Pictures")
+    ]
+
+
+def _resolve_confined_path(raw_path: str) -> str:
+    candidate = os.path.realpath(os.path.expanduser(raw_path.strip()))
+    for root in _allowed_file_roots():
+        root_prefix = root if root.endswith(os.sep) else root + os.sep
+        if candidate == root or candidate.startswith(root_prefix):
+            return candidate
+    raise HTTPException(status_code=403, detail="Path is outside permitted user directories.")
+
+
+@app.get("/window/active", dependencies=[Depends(_verify_token)])
+def active_window() -> Dict[str, Any]:
+    if _KILL_SWITCH:
+        raise HTTPException(status_code=423, detail="Kill switch engaged.")
+    if not IS_WINDOWS:
+        return {"ok": True, "platform": platform.system(), "title": None, "supported": False}
+    try:
+        import win32gui  # type: ignore
+
+        hwnd = win32gui.GetForegroundWindow()
+        title = win32gui.GetWindowText(hwnd) if hwnd else ""
+        return {"ok": True, "platform": "windows", "title": title, "hwnd": int(hwnd or 0), "supported": True}
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=str(exc)[:200]) from exc
+
+
+@app.get("/apps/running", dependencies=[Depends(_verify_token)])
+def running_apps() -> Dict[str, Any]:
+    if _KILL_SWITCH:
+        raise HTTPException(status_code=423, detail="Kill switch engaged.")
+    apps: List[Dict[str, Any]] = []
+    if psutil is not None:
+        seen = set()
+        for proc in psutil.process_iter(attrs=["pid", "name"]):
+            name = str(proc.info.get("name") or "").strip()
+            if not name or name.lower() in seen:
+                continue
+            seen.add(name.lower())
+            apps.append({"pid": int(proc.info.get("pid") or 0), "name": name})
+            if len(apps) >= 80:
+                break
+    return {"ok": True, "count": len(apps), "apps": apps}
+
+
+@app.get("/screen/capture", dependencies=[Depends(_verify_token)])
+def screen_capture_base64() -> Dict[str, Any]:
+    """On-demand desktop screenshot capture ONLY (never accesses webcam/camera)."""
+    if _KILL_SWITCH:
+        raise HTTPException(status_code=423, detail="Kill switch engaged.")
+    try:
+        import base64
+        import mss  # type: ignore
+        import mss.tools  # type: ignore
+
+        with mss.mss() as sct:
+            monitor = sct.monitors[1] if len(sct.monitors) > 1 else sct.monitors[0]
+            raw = sct.grab(monitor)
+            png_bytes = mss.tools.to_png(raw.rgb, raw.size)
+        return {
+            "ok": True,
+            "mimeType": "image/png",
+            "width": raw.width,
+            "height": raw.height,
+            "base64": base64.b64encode(png_bytes).decode("ascii"),
+            "treatAsUntrustedData": True,
+            "source": "desktop_screen_only",
+        }
+    except Exception as exc:
+        raise HTTPException(status_code=501, detail=f"Screen capture unavailable: {str(exc)[:180]}") from exc
+
+
+@app.get("/files/list", dependencies=[Depends(_verify_token)])
+def files_list(path: str = Query(..., min_length=1, max_length=500)) -> Dict[str, Any]:
+    if _KILL_SWITCH:
+        raise HTTPException(status_code=423, detail="Kill switch engaged.")
+    target = _resolve_confined_path(path)
+    if not os.path.isdir(target):
+        raise HTTPException(status_code=404, detail="Directory not found.")
+    entries = []
+    for name in sorted(os.listdir(target))[:200]:
+        full = os.path.join(target, name)
+        try:
+            st = os.stat(full)
+            entries.append({
+                "name": name,
+                "isDir": os.path.isdir(full),
+                "sizeBytes": int(st.st_size),
+            })
+        except OSError:
+            continue
+    return {"ok": True, "path": target, "entries": entries}
+
+
+class FileOpPayload(BaseModel):
+    path: str = Field(..., min_length=1, max_length=500)
+    destination: Optional[str] = Field(default=None, max_length=500)
+    confirmOverwrite: bool = False
+
+
+@app.post("/files/mkdir", dependencies=[Depends(_verify_token)])
+def files_mkdir(payload: FileOpPayload) -> Dict[str, Any]:
+    if _KILL_SWITCH:
+        raise HTTPException(status_code=423, detail="Kill switch engaged.")
+    target = _resolve_confined_path(payload.path)
+    os.makedirs(target, exist_ok=True)
+    return {"ok": True, "created": target}
+
+
+@app.post("/files/move", dependencies=[Depends(_verify_token)])
+def files_move(payload: FileOpPayload) -> Dict[str, Any]:
+    if _KILL_SWITCH:
+        raise HTTPException(status_code=423, detail="Kill switch engaged.")
+    if not payload.destination:
+        raise HTTPException(status_code=400, detail="destination is required.")
+    src = _resolve_confined_path(payload.path)
+    dst = _resolve_confined_path(payload.destination)
+    if not os.path.exists(src):
+        raise HTTPException(status_code=404, detail="Source path does not exist.")
+    if os.path.exists(dst) and not payload.confirmOverwrite:
+        raise HTTPException(status_code=409, detail="Destination exists; explicit confirmation required to overwrite.")
+    import shutil
+
+    shutil.move(src, dst)
+    return {"ok": True, "from": src, "to": dst}
+
+
+class AppLaunchPayload(BaseModel):
+    app: str = Field(..., min_length=1, max_length=100)
+    fallbackUrl: Optional[str] = Field(default=None, max_length=500)
+
+
+class UrlOpenPayload(BaseModel):
+    url: str = Field(..., min_length=1, max_length=1000)
+
+
+class FolderOpenPayload(BaseModel):
+    folder: str = Field(..., min_length=1, max_length=40)
+
+
+class WindowSwitchPayload(BaseModel):
+    window: str = Field(..., min_length=1, max_length=120)
+
+
+class InputActionPayload(BaseModel):
+    kind: str = Field(..., min_length=1, max_length=32)  # click | scroll | type
+    x: Optional[int] = None
+    y: Optional[int] = None
+    delta: Optional[int] = None
+    text: Optional[str] = Field(default=None, max_length=500)
+    userApproved: bool = False
+
+
+@app.post("/apps/resolve", dependencies=[Depends(_verify_token)])
+def apps_resolve(payload: AppLaunchPayload) -> Dict[str, Any]:
+    if _KILL_SWITCH:
+        raise HTTPException(status_code=423, detail="Kill switch engaged.")
+    from app_launcher import resolve_windows_app
+
+    return {"ok": True, **resolve_windows_app(payload.app, payload.fallbackUrl)}
+
+
+@app.post("/apps/launch", dependencies=[Depends(_verify_token)])
+def apps_launch(payload: AppLaunchPayload) -> Dict[str, Any]:
+    if _KILL_SWITCH:
+        raise HTTPException(status_code=423, detail="Kill switch engaged.")
+    from app_launcher import launch_and_verify_app
+
+    res = launch_and_verify_app(payload.app, payload.fallbackUrl)
+    if not res.get("ok"):
+        raise HTTPException(status_code=404, detail=str(res.get("message") or "App launch failed."))
+    return res
+
+
+@app.post("/urls/open", dependencies=[Depends(_verify_token)])
+def urls_open(payload: UrlOpenPayload) -> Dict[str, Any]:
+    if _KILL_SWITCH:
+        raise HTTPException(status_code=423, detail="Kill switch engaged.")
+    from app_launcher import open_safe_url
+
+    res = open_safe_url(payload.url)
+    if not res.get("ok"):
+        raise HTTPException(status_code=400, detail=str(res.get("message") or "URL open failed."))
+    return res
+
+
+@app.post("/folders/open", dependencies=[Depends(_verify_token)])
+def folders_open(payload: FolderOpenPayload) -> Dict[str, Any]:
+    if _KILL_SWITCH:
+        raise HTTPException(status_code=423, detail="Kill switch engaged.")
+    from app_launcher import open_allowlisted_folder
+
+    res = open_allowlisted_folder(payload.folder)
+    if not res.get("ok"):
+        raise HTTPException(status_code=403, detail=str(res.get("message") or "Folder open failed."))
+    return res
+
+
+@app.post("/windows/switch", dependencies=[Depends(_verify_token)])
+def windows_switch(payload: WindowSwitchPayload) -> Dict[str, Any]:
+    if _KILL_SWITCH:
+        raise HTTPException(status_code=423, detail="Kill switch engaged.")
+    from app_launcher import switch_to_window
+
+    res = switch_to_window(payload.window)
+    if not res.get("ok"):
+        raise HTTPException(status_code=404, detail=str(res.get("message") or "Window not found."))
+    return res
+
+
+@app.post("/input/action", dependencies=[Depends(_verify_token)])
+def input_action(payload: InputActionPayload) -> Dict[str, Any]:
+    if _KILL_SWITCH:
+        raise HTTPException(status_code=423, detail="Kill switch engaged.")
+    if not payload.userApproved:
+        raise HTTPException(status_code=409, detail="Explicit user approval is required before mouse or keyboard control.")
+    if not IS_WINDOWS:
+        return {"ok": False, "verified": False, "message": f"Mouse/keyboard automation requires Windows (current: {platform.system()})."}
+    try:
+        import pyautogui  # type: ignore
+    except ImportError as exc:
+        raise HTTPException(status_code=501, detail="Install pyautogui inside pc_agent to enable mouse/keyboard control.") from exc
+
+    kind = payload.kind.strip().lower()
+    if kind == "click" and payload.x is not None and payload.y is not None:
+        pyautogui.click(int(payload.x), int(payload.y))
+        return {"ok": True, "verified": True, "message": f"Clicked ({payload.x}, {payload.y})."}
+    if kind == "scroll":
+        pyautogui.scroll(int(payload.delta or -400))
+        return {"ok": True, "verified": True, "message": f"Scrolled {int(payload.delta or -400)}."}
+    if kind == "type" and payload.text is not None:
+        pyautogui.write(payload.text, interval=0.01)
+        return {"ok": True, "verified": True, "message": f"Typed {len(payload.text)} character(s)."}
+    raise HTTPException(status_code=400, detail="Unsupported input action or missing coordinates/text.")
+
+
 if __name__ == "__main__":
     import uvicorn
 
     uvicorn.run(app, host="127.0.0.1", port=8788, log_level="warning")
+
 

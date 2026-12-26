@@ -1,9 +1,10 @@
 import React from 'react';
-import { GraduationCap, MessageSquare } from 'lucide-react';
+import { Globe, GraduationCap, MessageSquare } from 'lucide-react';
 import type { ConversationThread, PendingSensitiveMemory } from '../../types/jarvis';
 import type { EducationWorkspaceTab } from '../../types/education';
 import { ChatInterface } from '../ChatInterface';
 import { EducationWorkspace } from '../education/EducationWorkspace';
+import { BrowserWorkspace } from './BrowserWorkspace';
 
 interface ChatWorkspaceProps {
   mode: 'chat' | 'learning';
@@ -29,6 +30,11 @@ interface ChatWorkspaceProps {
   educationSubjectId: string | null;
   educationPendingPrompt: string | null;
   onConsumeEducationPrompt: () => void;
+  browserPanelOpen?: boolean;
+  browserPanelExpanded?: boolean;
+  browserFocusTabId?: string | null;
+  onToggleBrowserPanel?: (open?: boolean) => void;
+  onToggleBrowserExpanded?: () => void;
 }
 
 export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
@@ -55,7 +61,14 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
   educationSubjectId,
   educationPendingPrompt,
   onConsumeEducationPrompt,
+  browserPanelOpen = false,
+  browserPanelExpanded = false,
+  browserFocusTabId = null,
+  onToggleBrowserPanel,
+  onToggleBrowserExpanded,
 }) => {
+  const showSplitBrowser = mode === 'chat' && browserPanelOpen;
+
   return (
     <div className="flex h-full w-full flex-col overflow-hidden bg-[#050507]">
       {/* Unified Chat / Learning Switcher Bar */}
@@ -87,36 +100,91 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
           </button>
         </div>
 
-        <span className="hidden text-[11.5px] text-[#6E6E7A] sm:inline">
-          {mode === 'learning'
-            ? 'Subjects, documents, quizzes & revision'
-            : 'Type “Teach me …” to open Learning automatically'}
-        </span>
+        <div className="flex items-center gap-2">
+          {mode === 'chat' && onToggleBrowserPanel && (
+            <button
+              type="button"
+              onClick={() => onToggleBrowserPanel(!browserPanelOpen)}
+              title={browserPanelOpen ? 'Hide browser panel (keeps tabs & session)' : 'Show browser panel'}
+              className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-[11.5px] font-medium transition ${
+                browserPanelOpen
+                  ? 'border-violet-500/40 bg-violet-600/15 text-violet-200'
+                  : 'border-white/[0.08] bg-transparent text-[#8B8B96] hover:border-white/[0.18] hover:text-[#E4E4EA]'
+              }`}
+            >
+              <Globe className="h-3.5 w-3.5" />
+              <span>{browserPanelOpen ? 'Hide Browser' : 'Browser'}</span>
+            </button>
+          )}
+          <span className="hidden text-[11.5px] text-[#6E6E7A] md:inline">
+            {mode === 'learning'
+              ? 'Subjects, documents, quizzes & revision'
+              : 'Say “Open Instagram” to browse inside Chat'}
+          </span>
+        </div>
       </div>
 
       {/* Main workspace area */}
       <div className="min-h-0 flex-1 overflow-hidden">
         {mode === 'chat' ? (
-          <ChatInterface
-            threads={threads}
-            activeThreadId={activeThreadId}
-            isGenerating={isGenerating}
-            liveStatusStage={liveStatusStage}
-            pendingSensitive={pendingSensitive}
-            onApprovePending={onApprovePending}
-            onDismissPending={onDismissPending}
-            onSelectThread={onSelectThread}
-            onCreateThread={onCreateThread}
-            onRenameThread={onRenameThread}
-            onDeleteThread={onDeleteThread}
-            onSendMessage={onSendMessage}
-            onFollowUpPrompt={onFollowUpPrompt}
-            onStopGeneration={onStopGeneration}
-            onRegenerateLast={onRegenerateLast}
-            onOpenSettings={onOpenSettings}
-            activeProviderLabel={activeProviderLabel}
-            onOpenEducation={() => onModeChange('learning')}
-          />
+          showSplitBrowser ? (
+            <div className="flex h-full w-full flex-col lg:flex-row overflow-hidden">
+              {!browserPanelExpanded && (
+                <div className="min-h-[42%] flex-1 lg:min-h-0 lg:w-[48%] lg:flex-none border-b lg:border-b-0 lg:border-r border-white/[0.08] overflow-hidden">
+                  <ChatInterface
+                    threads={threads}
+                    activeThreadId={activeThreadId}
+                    isGenerating={isGenerating}
+                    liveStatusStage={liveStatusStage}
+                    pendingSensitive={pendingSensitive}
+                    onApprovePending={onApprovePending}
+                    onDismissPending={onDismissPending}
+                    onSelectThread={onSelectThread}
+                    onCreateThread={onCreateThread}
+                    onRenameThread={onRenameThread}
+                    onDeleteThread={onDeleteThread}
+                    onSendMessage={onSendMessage}
+                    onFollowUpPrompt={onFollowUpPrompt}
+                    onStopGeneration={onStopGeneration}
+                    onRegenerateLast={onRegenerateLast}
+                    onOpenSettings={onOpenSettings}
+                    activeProviderLabel={activeProviderLabel}
+                    onOpenEducation={() => onModeChange('learning')}
+                  />
+                </div>
+              )}
+              <div className={`min-h-0 flex-1 overflow-hidden ${browserPanelExpanded ? 'w-full' : ''}`}>
+                <BrowserWorkspace
+                  embedded
+                  expanded={browserPanelExpanded}
+                  focusTabId={browserFocusTabId}
+                  onToggleExpand={onToggleBrowserExpanded}
+                  onClosePanel={() => onToggleBrowserPanel?.(false)}
+                />
+              </div>
+            </div>
+          ) : (
+            <ChatInterface
+              threads={threads}
+              activeThreadId={activeThreadId}
+              isGenerating={isGenerating}
+              liveStatusStage={liveStatusStage}
+              pendingSensitive={pendingSensitive}
+              onApprovePending={onApprovePending}
+              onDismissPending={onDismissPending}
+              onSelectThread={onSelectThread}
+              onCreateThread={onCreateThread}
+              onRenameThread={onRenameThread}
+              onDeleteThread={onDeleteThread}
+              onSendMessage={onSendMessage}
+              onFollowUpPrompt={onFollowUpPrompt}
+              onStopGeneration={onStopGeneration}
+              onRegenerateLast={onRegenerateLast}
+              onOpenSettings={onOpenSettings}
+              activeProviderLabel={activeProviderLabel}
+              onOpenEducation={() => onModeChange('learning')}
+            />
+          )
         ) : (
           <EducationWorkspace
             open

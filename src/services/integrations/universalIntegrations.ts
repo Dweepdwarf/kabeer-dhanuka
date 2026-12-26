@@ -15,6 +15,13 @@ import { optionalAuth, type AuthRequest } from '../../middleware/auth.ts';
 import { credentialVault, resolveScopeKey } from '../credentialStore.ts';
 import type { CredentialProviderId } from '../credentialVaultContract.ts';
 import { engageKillSwitch, getKillSwitchState } from '../pcControl/killSwitch.ts';
+import { broadcastKillSwitchToDevices, listDevicesForScope } from '../pcControl/deviceBridge.ts';
+import {
+  createSpotifyAuthorizationSession,
+  getSpotifyTokenRecord,
+  renderOAuthCallbackHtml,
+  resolveSpotifyRedirectUri,
+} from './spotifyService.ts';
 import { cancelQueuedRequests } from '../visionUnifiedClient.ts';
 import { getActiveNeonUrl } from '../../db/index.ts';
 
@@ -362,12 +369,9 @@ export async function testExternalCredential(
   }
 }
 
-function getCallbackRedirectUri(req: express.Request): string {
-  const configured = (process.env['APP_URL'] ?? '').trim().replace(/\/+$/, '');
-  if (configured) return `${configured}/auth/spotify/callback`;
-  const proto = req.get('x-forwarded-proto') || req.protocol || 'http';
-  const host = req.get('x-forwarded-host') || req.get('host') || 'localhost:3000';
-  return `${proto}://${host}/auth/spotify/callback`;
+function getCallbackRedirectUri(): string | null {
+  const info = resolveSpotifyRedirectUri();
+  return info.ok ? info.redirectUri : null;
 }
 
 export function mountUniversalIntegrationsRoutes(app: express.Express): void {
@@ -829,26 +833,32 @@ export function mountUniversalIntegrationsRoutes(app: express.Express): void {
       },
       {
         id: 'spotify',
-        name: 'Spotify Cloud Web API (Optional)',
+        name: 'Spotify Web API & Music Agent',
         category: 'media',
         mode: 'cloud_api',
         requiresKey: true,
-        state:
-          st('spotify_client_id').configured && st('spotify_client_secret').configured
-            ? st('spotify_refresh_token').configured
-              ? credState('spotify_refresh_token')
-              : 'requires_oauth'
-            : 'not_configured',
-        authMethod: 'Optional Spotify Developer OAuth',
-        detail: st('spotify_refresh_token').configured
-          ? 'Cloud playback API active (requires Spotify Premium).'
-          : 'Optional — Spotify Desktop already works with no API key above.',
-        lastVerifiedAt: st('spotify_refresh_token').lastVerifiedAt,
-        lastError: st('spotify_refresh_token').lastError,
+        state: (() => {
+          const hasClient = st('spotify_client_id').configured && st('spotify_client_secret').configured;
+          if (!hasClient) return 'not_configured';
+          const rec = getSpotifyTokenRecord(scopeKey);
+          if (rec && !rec.reauthRequired && rec.refreshToken) return 'connected';
+          return 'requires_oauth';
+        })(),
+        authMethod: 'Spotify OAuth 2.0 Authorization Code Flow',
+        detail: (() => {
+          const rec = getSpotifyTokenRecord(scopeKey);
+          if (rec && !rec.reauthRequired && rec.refreshToken) {
+            return `Connected${rec.account?.displayName ? ` as ${rec.account.displayName}` : ''}. Search, playlists, and device playback ready.`;
+          }
+          if (rec?.reauthRequired) return 'Spotify authorization expired. Reconnect in Settings → Integrations → Spotify.';
+          return 'Configure SPOTIFY_CLIENT_ID & SPOTIFY_CLIENT_SECRET and connect via OAuth popup.';
+        })(),
+        lastVerifiedAt: getSpotifyTokenRecord(scopeKey)?.lastRefreshedAt ?? null,
+        lastError: getSpotifyTokenRecord(scopeKey)?.lastError ?? null,
         latencyMs: null,
-        credentialIds: ['spotify_client_id', 'spotify_client_secret', 'spotify_refresh_token'],
+        credentialIds: ['spotify_client_id', 'spotify_client_secret'],
         permissionTier: 'SAFE',
-        capabilities: ['Cloud playlist API', 'Track search API'],
+        capabilities: ['Track/artist search', 'Create & edit playlists', 'Device listing & playback'],
       },
       {
         id: 'whatsapp_business',
@@ -901,7 +911,10 @@ export function mountUniversalIntegrationsRoutes(app: express.Express): void {
         cloudApiCount: items.filter((i) => i.mode === 'cloud_api').length,
       },
       items,
-      pcAgent: pcProbe,
+      pcAgent: {
+        ...pcProbe,
+        pairedDevicesOnline: listDevicesForScope(scopeKey).filter((d) => d.online).length,
+      },
       browserHost: pwProbe,
     });
   });
@@ -980,82 +993,30 @@ export function mountUniversalIntegrationsRoutes(app: express.Express): void {
 
   app.get('/api/integrations/spotify/auth-url', optionalAuth, (req: AuthRequest, res) => {
     const scopeKey = resolveScopeKey(req.user?.uid ?? null);
-    const clientId = credentialVault.getSecret(scopeKey, 'spotify_client_id');
-    const clientSecret = credentialVault.getSecret(scopeKey, 'spotify_client_secret');
-    if (!clientId || !clientSecret) {
-      res.status(400).json({ error: 'Save Spotify Client ID and Client Secret in VISION Key Vault first.' });
+    const session = createSpotifyAuthorizationSession(scopeKey);
+    if (!session.ok) {
+      res.status(session.status).json({ ok: false, error: session.error });
       return;
     }
-    const redirectUri = getCallbackRedirectUri(req);
-    const state = crypto.randomBytes(24).toString('hex');
-    spotifyStates.set(state, { scopeKey, redirectUri, expiresAt: Date.now() + 10 * 60 * 1000 });
-    const scopes = [
-      'user-read-private',
-      'user-read-playback-state',
-      'user-modify-playback-state',
-      'user-read-currently-playing',
-      'playlist-read-private',
-      'playlist-modify-private',
-      'playlist-modify-public',
-    ].join(' ');
-    const authUrl = new URL('https://accounts.spotify.com/authorize');
-    authUrl.searchParams.set('response_type', 'code');
-    authUrl.searchParams.set('client_id', clientId);
-    authUrl.searchParams.set('scope', scopes);
-    authUrl.searchParams.set('redirect_uri', redirectUri);
-    authUrl.searchParams.set('state', state);
-    res.json({ ok: true, authUrl: authUrl.toString(), redirectUri });
+    res.cookie('oauth_state_nonce', session.nonce, {
+      httpOnly: true,
+      secure: true,
+      sameSite: 'none',
+      path: '/auth/callback',
+      maxAge: 10 * 60 * 1000,
+    });
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({ ok: true, authUrl: session.authUrl, redirectUri: session.redirectUri });
   });
 
-  app.get('/auth/spotify/callback', async (req, res) => {
-    const code = String(req.query.code ?? '').trim();
-    const state = String(req.query.state ?? '').trim();
-    const error = String(req.query.error ?? '').trim();
-    const entry = spotifyStates.get(state);
-    spotifyStates.delete(state);
-
-    if (error || !code || !entry || Date.now() > entry.expiresAt) {
-      res.status(400).type('html').send(
-        `<!doctype html><html><body style="background:#050507;color:#f2f2f5;font-family:sans-serif;padding:24px;"><h3>Spotify connection failed</h3><p>${error ? error.replace(/</g, '&lt;') : 'Invalid or expired OAuth state.'}</p></body></html>`,
-      );
-      return;
-    }
-
-    const clientId = credentialVault.getSecret(entry.scopeKey, 'spotify_client_id');
-    const clientSecret = credentialVault.getSecret(entry.scopeKey, 'spotify_client_secret');
-    if (!clientId || !clientSecret) {
-      res.status(400).send('Spotify client credentials missing.');
-      return;
-    }
-
-    try {
-      const basic = Buffer.from(`${clientId}:${clientSecret}`).toString('base64');
-      const { res: tokRes } = await fetchWithTimeout('https://accounts.spotify.com/api/token', {
-        method: 'POST',
-        headers: {
-          Authorization: `Basic ${basic}`,
-          'Content-Type': 'application/x-www-form-urlencoded',
-        },
-        body: new URLSearchParams({
-          grant_type: 'authorization_code',
-          code,
-          redirect_uri: entry.redirectUri,
-        }).toString(),
-      });
-      const tokJson = (await tokRes.json().catch(() => ({}))) as { refresh_token?: string; error_description?: string };
-      if (!tokRes.ok || !tokJson.refresh_token) {
-        throw new Error(tokJson.error_description || 'Spotify did not return a refresh token.');
-      }
-      credentialVault.setSecret(entry.scopeKey, 'spotify_refresh_token', tokJson.refresh_token);
-      credentialVault.recordVerification(entry.scopeKey, 'spotify_refresh_token', true);
-      res.type('html').send(
-        `<!doctype html><html><body style="background:#050507;color:#f2f2f5;font-family:sans-serif;padding:24px;"><h3>Spotify connected!</h3><p>You can close this window and return to VISION.</p><script>if(window.opener){window.opener.postMessage({type:'spotify_oauth_done',ok:true},window.location.origin);setTimeout(()=>window.close(),800);}</script></body></html>`,
-      );
-    } catch (err) {
-      res.status(502).type('html').send(
-        `<!doctype html><html><body style="background:#050507;color:#f2f2f5;font-family:sans-serif;padding:24px;"><h3>Spotify OAuth Error</h3><p>${safeErrorText(err).replace(/</g, '&lt;')}</p></body></html>`,
-      );
-    }
+  app.get('/auth/spotify/callback', (_req, res) => {
+    const redirectUri = getCallbackRedirectUri();
+    res.status(400).type('html').send(
+      renderOAuthCallbackHtml(
+        false,
+        `Legacy callback path retired. Register ${redirectUri ?? '<APP_URL>/auth/callback'} in your Spotify Developer Dashboard and retry.`,
+      ),
+    );
   });
 
   app.get('/api/integrations/spotify/search', optionalAuth, async (req: AuthRequest, res) => {
@@ -1285,11 +1246,13 @@ export function mountUniversalIntegrationsRoutes(app: express.Express): void {
         });
     }
 
+    const notifiedDevices = broadcastKillSwitchToDevices(scopeKey);
     res.json({
       ok: true,
       killSwitch: ks,
       cancelledAiRequests,
       pcAgentHalted,
+      notifiedDevices,
     });
   });
 }

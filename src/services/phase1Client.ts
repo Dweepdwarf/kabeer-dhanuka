@@ -561,6 +561,7 @@ export async function streamChatV2(
   callbacks: {
     onRoute?: (meta: StreamMetaEvent) => void;
     onSearch?: (meta: StreamSearchEvent) => void;
+    onBrowserOpen?: (meta: { tabId?: string; url: string; title: string; action?: string }) => void;
     onToken: (delta: string) => void;
     onRetry?: (meta: StreamRetryEvent) => void;
     onFailover?: (meta: StreamFailoverEvent) => void;
@@ -655,6 +656,8 @@ export async function streamChatV2(
         callbacks.onRoute?.(parsed as unknown as StreamMetaEvent);
       } else if (currentEvent === 'search') {
         callbacks.onSearch?.(parsed as unknown as StreamSearchEvent);
+      } else if (currentEvent === 'browser_open') {
+        callbacks.onBrowserOpen?.(parsed as unknown as { tabId?: string; url: string; title: string; action?: string });
       } else if (currentEvent === 'token') {
         const rawDelta = typeof parsed.delta === 'string' ? parsed.delta : '';
         if (rawDelta) {

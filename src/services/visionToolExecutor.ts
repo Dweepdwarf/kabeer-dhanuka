@@ -19,6 +19,7 @@ import { scanForForbiddenSecrets } from './memory/piiGuard.ts';
 import { createP3Memory, listP3Memories } from '../db/phase3Store.ts';
 import { guardUntrustedData } from './pcControl/policyEngine.ts';
 import { executeOsAction, OS_TOOL_REGISTRY } from './pcControl/osActionRegistry.ts';
+import { getLiveControlCapabilities } from './pcControl/appLaunchService.ts';
 import {
   previewAutoSortDownloads,
   previewDeleteOlderThan,
@@ -28,6 +29,12 @@ import { getLiveSystemMetrics } from './pcControl/systemMonitor.ts';
 import { logAuditEvent } from './latencyProfiler.ts';
 import { performWebSearch } from './research/webSearchService.ts';
 import { isFreeSearchConfigured } from './research/freeSearchProvider.ts';
+import {
+  DEV_TOOL_NAMES,
+  executeDevTool,
+  getDevToolReadinessReport,
+  type DevToolName,
+} from './evolution/devTools.ts';
 
 export interface OpenAiToolDefinition {
   type: 'function';
@@ -45,7 +52,7 @@ export interface OpenAiToolDefinition {
 
 export interface VisionToolMetadata {
   name: string;
-  category: 'math' | 'memory' | 'pc' | 'files' | 'system' | 'research' | 'browser' | 'calendar' | 'document';
+  category: 'math' | 'memory' | 'pc' | 'files' | 'system' | 'research' | 'browser' | 'calendar' | 'document' | 'development';
   description: string;
   riskTier: 'SAFE' | 'ASK' | 'BLOCKED';
   requiresConfirmation: boolean;
@@ -67,8 +74,12 @@ export interface VisionToolExecutionResult {
   promptInjectionDetected?: boolean;
 }
 
-function getToolCatalog(): VisionToolMetadata[] {
-  const pcAgentConnected = Boolean((process.env.JARVIS_PC_AGENT_URL ?? '').trim() || (process.env.JARVIS_WINDOWS_HOST_URL ?? '').trim());
+function getToolCatalog(scopeKey = 'local_workspace'): VisionToolMetadata[] {
+  const controlCaps = getLiveControlCapabilities(scopeKey);
+  const pcAgentConnected =
+    controlCaps.windowsCompanion.status === 'connected' ||
+    controlCaps.localPcDaemon.loopbackOnly ||
+    Boolean((process.env.JARVIS_WINDOWS_HOST_URL ?? '').trim());
   const playwrightConnected = Boolean((process.env.JARVIS_PLAYWRIGHT_HOST_URL ?? '').trim());
 
   return [
@@ -415,7 +426,194 @@ function getToolCatalog(): VisionToolMetadata[] {
         },
       },
     },
+    ...buildDevToolMetadata(),
   ];
+}
+
+function buildDevToolMetadata(): VisionToolMetadata[] {
+  const readiness = getDevToolReadinessReport();
+  const availMap = new Map(readiness.tools.map((t) => [t.name, t]));
+  const devBrains = ['coder', 'debugger', 'planner', 'deep_reasoner', 'fast_chat', 'researcher', 'safety_guard', 'pc_operator'];
+
+  const specs: Array<{
+    name: DevToolName;
+    description: string;
+    riskTier: 'SAFE' | 'ASK';
+    requiresConfirmation: boolean;
+    properties: Record<string, unknown>;
+    required?: string[];
+  }> = [
+    {
+      name: 'inspect_repository',
+      description: 'Inspect VISION application repository metrics, subsystems, routes, tests, and dev-tool readiness.',
+      riskTier: 'SAFE',
+      requiresConfirmation: false,
+      properties: { refresh: { type: 'boolean', description: 'Force re-index repository files.' } },
+    },
+    {
+      name: 'search_codebase',
+      description: 'Search repository files, exports, routes, components, and env vars.',
+      riskTier: 'SAFE',
+      requiresConfirmation: false,
+      properties: { query: { type: 'string' }, limit: { type: 'number' } },
+      required: ['query'],
+    },
+    {
+      name: 'read_source_file',
+      description: 'Read a non-protected source file from the repository or an isolated workspace.',
+      riskTier: 'SAFE',
+      requiresConfirmation: false,
+      properties: { path: { type: 'string' }, workspaceId: { type: 'string' } },
+      required: ['path'],
+    },
+    {
+      name: 'create_feature_branch',
+      description: 'Open an isolated development workspace (branch) with a baseline SHA-256 snapshot.',
+      riskTier: 'SAFE',
+      requiresConfirmation: false,
+      properties: {
+        name: { type: 'string' },
+        objective: { type: 'string' },
+        seedFiles: { type: 'array', items: { type: 'string' } },
+      },
+      required: ['name'],
+    },
+    {
+      name: 'create_source_file',
+      description: 'Create a real source or test file inside an isolated development workspace.',
+      riskTier: 'SAFE',
+      requiresConfirmation: false,
+      properties: { workspaceId: { type: 'string' }, path: { type: 'string' }, content: { type: 'string' } },
+      required: ['path', 'content'],
+    },
+    {
+      name: 'edit_source_file',
+      description: 'Modify a source file inside an isolated development workspace (auto-seeds from live repo if needed).',
+      riskTier: 'SAFE',
+      requiresConfirmation: false,
+      properties: {
+        workspaceId: { type: 'string' },
+        path: { type: 'string' },
+        target: { type: 'string' },
+        replacement: { type: 'string' },
+        content: { type: 'string' },
+      },
+      required: ['path'],
+    },
+    {
+      name: 'execute_tests',
+      description: 'Execute real Node/TSX unit tests or Python syntax checks via execFile.',
+      riskTier: 'SAFE',
+      requiresConfirmation: false,
+      properties: { workspaceId: { type: 'string' }, path: { type: 'string' } },
+      required: ['path'],
+    },
+    {
+      name: 'run_build',
+      description: 'Execute the real TypeScript compiler check (tsc --noEmit) and return diagnostics.',
+      riskTier: 'SAFE',
+      requiresConfirmation: false,
+      properties: {},
+    },
+    {
+      name: 'inspect_errors',
+      description: 'Inspect recent failed test/build runs, architecture issues, and security findings.',
+      riskTier: 'SAFE',
+      requiresConfirmation: false,
+      properties: {},
+    },
+    {
+      name: 'debug_code',
+      description: 'Run an isolated test -> patch -> re-test self-repair cycle inside a development workspace.',
+      riskTier: 'SAFE',
+      requiresConfirmation: false,
+      properties: {
+        workspaceId: { type: 'string' },
+        targetFile: { type: 'string' },
+        testFile: { type: 'string' },
+        findText: { type: 'string' },
+        replaceText: { type: 'string' },
+      },
+      required: ['workspaceId', 'targetFile', 'testFile'],
+    },
+    {
+      name: 'create_ui_preview',
+      description: 'Generate an isolated React TSX component preview under .vision-evolution/ui-previews/.',
+      riskTier: 'SAFE',
+      requiresConfirmation: false,
+      properties: {
+        name: { type: 'string' },
+        prompt: { type: 'string' },
+        targetComponent: { type: 'string' },
+        accentColor: { type: 'string' },
+        tsxCode: { type: 'string' },
+      },
+      required: ['prompt'],
+    },
+    {
+      name: 'review_changes',
+      description: 'Compute real workspace diff vs live repository and run static security review.',
+      riskTier: 'SAFE',
+      requiresConfirmation: false,
+      properties: { workspaceId: { type: 'string' } },
+      required: ['workspaceId'],
+    },
+    {
+      name: 'create_backup',
+      description: 'Create an immutable SHA-256 backup snapshot of a development workspace.',
+      riskTier: 'SAFE',
+      requiresConfirmation: false,
+      properties: { workspaceId: { type: 'string' }, label: { type: 'string' }, summary: { type: 'string' } },
+      required: ['workspaceId'],
+    },
+    {
+      name: 'rollback_changes',
+      description: 'Roll back a workspace snapshot (versionId) or live deployment backup (deployId).',
+      riskTier: 'ASK',
+      requiresConfirmation: true,
+      properties: { versionId: { type: 'string' }, deployId: { type: 'string' } },
+    },
+    {
+      name: 'deploy_approved_changes',
+      description: 'Deploy verified isolated workspace changes to live repository files. Strictly requires explicit user confirmation and backs up overwritten files first.',
+      riskTier: 'ASK',
+      requiresConfirmation: true,
+      properties: {
+        workspaceId: { type: 'string' },
+        userApproved: { type: 'boolean' },
+        includePlanDocs: { type: 'boolean' },
+        verifyBuild: { type: 'boolean' },
+      },
+      required: ['workspaceId'],
+    },
+  ];
+
+  return specs.map((s) => {
+    const info = availMap.get(s.name);
+    return {
+      name: s.name,
+      category: 'development' as const,
+      description: s.description,
+      riskTier: s.riskTier,
+      requiresConfirmation: s.requiresConfirmation,
+      available: info?.available ?? true,
+      availabilityNote: info?.note ?? 'Connected to VISION Autonomous Evolution Engine.',
+      allowedBrains: devBrains,
+      schema: {
+        type: 'function' as const,
+        function: {
+          name: s.name,
+          description: s.description,
+          parameters: {
+            type: 'object' as const,
+            properties: s.properties,
+            required: s.required ?? [],
+            additionalProperties: false,
+          },
+        },
+      },
+    };
+  });
 }
 
 export function listVisionTools(): VisionToolMetadata[] {
@@ -820,8 +1018,24 @@ export async function executeVisionTool(input: {
           error: 'Calendar operations require active client-side Google Calendar OAuth authorization.',
         };
 
-      default:
+      default: {
+        if ((DEV_TOOL_NAMES as readonly string[]).includes(meta.name)) {
+          const devRes = await executeDevTool(meta.name as DevToolName, args, {
+            userConfirmed: input.userConfirmed === true,
+          });
+          recordAudit(devRes.ok, devRes.error || `${devRes.tool} (${devRes.status})`);
+          return {
+            ok: devRes.ok,
+            tool: devRes.tool,
+            status: devRes.status,
+            riskTier: devRes.riskTier,
+            requiresConfirmation: devRes.requiresConfirmation,
+            result: devRes.result,
+            error: devRes.error,
+          };
+        }
         return { ok: false, tool: meta.name, status: 'unavailable', riskTier: meta.riskTier, error: 'Tool handler not implemented.' };
+      }
     }
   } catch (err) {
     const message = err instanceof Error ? err.message : 'Tool execution error.';

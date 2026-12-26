@@ -170,6 +170,60 @@ function decryptSecret(entry: EncryptedEntry, saltHex: string): string | null {
   }
 }
 
+export function getVaultDataDir(): string {
+  ensureDataDir();
+  return DATA_DIR;
+}
+
+export function writeEncryptedJsonFile<T>(filename: string, payload: T): void {
+  const safeName = path.basename(filename);
+  const filePath = path.join(DATA_DIR, safeName);
+  const salt = crypto.randomBytes(16).toString('hex');
+  const encrypted = encryptSecret(JSON.stringify(payload), salt);
+  writeFileSecure(filePath, JSON.stringify({ version: 1, salt, ...encrypted }, null, 2));
+}
+
+export function readEncryptedJsonFile<T>(filename: string): T | null {
+  const safeName = path.basename(filename);
+  const filePath = path.join(DATA_DIR, safeName);
+  try {
+    if (!fs.existsSync(filePath)) return null;
+    const raw = JSON.parse(fs.readFileSync(filePath, 'utf8')) as {
+      version?: number;
+      salt?: string;
+      iv?: string;
+      tag?: string;
+      ciphertext?: string;
+    };
+    if (
+      raw?.version !== 1 ||
+      typeof raw.salt !== 'string' ||
+      typeof raw.iv !== 'string' ||
+      typeof raw.tag !== 'string' ||
+      typeof raw.ciphertext !== 'string'
+    ) {
+      return null;
+    }
+    const decrypted = decryptSecret(
+      {
+        iv: raw.iv,
+        tag: raw.tag,
+        ciphertext: raw.ciphertext,
+        mask: '',
+        updatedAt: '',
+        lastVerifiedAt: null,
+        lastVerificationOk: null,
+        lastError: null,
+      },
+      raw.salt,
+    );
+    if (!decrypted) return null;
+    return JSON.parse(decrypted) as T;
+  } catch {
+    return null;
+  }
+}
+
 export function maskSecretKey(raw: string): string {
   const trimmed = raw.trim();
   if (!trimmed) return '';
@@ -193,11 +247,11 @@ export function maskSecretKey(raw: string): string {
   if (trimmed.startsWith('sk_') && trimmed.length >= 10) {
     return `sk_••••••••${tail}`;
   }
-  if (/^[a-zA-Z0-9_-]{8,64}$/.test(trimmed)) {
-    return trimmed;
-  }
   if (trimmed.length <= 6) {
     return '••••••';
+  }
+  if (trimmed.length <= 12) {
+    return `${trimmed.slice(0, 2)}••••••${trimmed.slice(-2)}`;
   }
   return `••••••••${tail}`;
 }
@@ -274,6 +328,9 @@ export class EncryptedFileCredentialVault implements ICredentialVault {
       if (decrypted && decrypted.trim()) {
         return decrypted.trim();
       }
+    }
+    if (provider === 'spotify_refresh_token' && scopeKey !== 'local_workspace') {
+      return null;
     }
     return getEnvFallbackSecret(provider);
   }

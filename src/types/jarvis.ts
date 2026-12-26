@@ -16,6 +16,7 @@ export type NavSection =
   | 'activity'
   | 'diagnostics'
   | 'connect'
+  | 'studio'
   | 'notifications'
   | 'settings';
 

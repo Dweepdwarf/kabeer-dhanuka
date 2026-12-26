@@ -404,6 +404,23 @@ import {
   mountUniversalIntegrationsRoutes,
   testExternalCredential,
 } from './src/services/integrations/universalIntegrations.ts';
+import {
+  handleSpotifyNaturalCommand,
+  mountSpotifyRoutes,
+} from './src/services/integrations/spotifyService.ts';
+import { mountIntegrationManagerRoutes } from './src/services/integrations/integrationManager.ts';
+import {
+  attachCompanionBridge,
+  handleCombinedSpotifyDesktopCommand,
+  mountCompanionRoutes,
+} from './src/services/pcControl/deviceBridge.ts';
+import { mountEvolutionRoutes } from './src/services/evolution/evolutionRoutes.ts';
+import { mountBrowserRoutes } from './src/services/browser/browserRoutes.ts';
+import {
+  executeDesktopIntent,
+  getLiveControlCapabilities,
+} from './src/services/pcControl/appLaunchService.ts';
+import { handleEvolutionNaturalCommand } from './src/services/evolution/orchestratorAndAgents.ts';
 import { multiProviderOrchestrator } from './src/services/providers/orchestrator.ts';
 import { clearProviderCooldowns, listDiscoveredModels } from './src/services/providers/providerStore.ts';
 import type { TaskKind } from './src/services/providers/types.ts';
@@ -4270,6 +4287,19 @@ async function startServer() {
     const local = await getLocalRuntimeHealth(1200);
     const openRouterKey = resolvePhase1OpenRouterKey(req);
     const nvidiaKey = resolveNvidiaDirectKey(req);
+    const hasKey = (id: 'nvidia' | 'openrouter') => (id === 'nvidia' ? Boolean(nvidiaKey) : Boolean(openRouterKey));
+    const isEnabled = (id: 'nvidia' | 'openrouter') => (id === 'nvidia' ? policy.nvidiaEnabled : policy.openrouterEnabled);
+    const effectiveOnlineProvider: 'nvidia' | 'openrouter' =
+      isEnabled(policy.primaryProvider) && hasKey(policy.primaryProvider)
+        ? policy.primaryProvider
+        : policy.autoFailoverEnabled &&
+            policy.backupProvider &&
+            isEnabled(policy.backupProvider) &&
+            hasKey(policy.backupProvider)
+          ? policy.backupProvider
+          : policy.primaryProvider;
+    const effectiveOnlineModel =
+      effectiveOnlineProvider === 'nvidia' ? policy.nvidiaModelId : policy.openrouterModelId;
     res.json({
       ok: true,
       config,
@@ -4282,15 +4312,55 @@ async function startServer() {
       activeModel:
         config.offlineLock || config.mode === 'offline'
           ? config.preferredOfflineModel
-          : policy.primaryProvider === 'nvidia' && nvidiaKey
-            ? policy.nvidiaModelId
-            : policy.openrouterModelId,
+          : effectiveOnlineModel,
       activeProvider:
         config.offlineLock || config.mode === 'offline'
           ? local.runtime === 'openai-compat'
             ? 'llama.cpp'
             : 'ollama'
-          : policy.primaryProvider,
+          : effectiveOnlineProvider,
+    });
+  });
+
+  app.post('/api/v2/providers/routing/test', optionalAuth, (req, res) => {
+    const policy = getProviderRoutingPolicy();
+    const openRouterKey = resolvePhase1OpenRouterKey(req);
+    const nvidiaKey = resolveNvidiaDirectKey(req);
+    const statusOf = (id: 'nvidia' | 'openrouter') => {
+      const configured = id === 'nvidia' ? Boolean(nvidiaKey) : Boolean(openRouterKey);
+      const enabled = id === 'nvidia' ? policy.nvidiaEnabled : policy.openrouterEnabled;
+      const modelId = id === 'nvidia' ? policy.nvidiaModelId : policy.openrouterModelId;
+      return {
+        id,
+        name: id === 'nvidia' ? 'NVIDIA Direct' : 'OpenRouter',
+        modelId,
+        enabled,
+        configured,
+        ready: enabled && configured,
+      };
+    };
+    const primary = statusOf(policy.primaryProvider);
+    const secondary = policy.backupProvider ? statusOf(policy.backupProvider) : null;
+    const effectiveOrder = [
+      ...(primary.ready ? [primary] : []),
+      ...(policy.autoFailoverEnabled && secondary?.ready ? [secondary] : []),
+    ];
+    const resolvedProvider = effectiveOrder[0]?.id ?? null;
+    const failoverActive = Boolean(resolvedProvider && resolvedProvider !== policy.primaryProvider);
+    res.json({
+      ok: effectiveOrder.length > 0,
+      policy,
+      primary,
+      secondary,
+      effectiveOrder: effectiveOrder.map((p) => p.id),
+      resolvedProvider,
+      failoverActive,
+      message:
+        effectiveOrder.length === 0
+          ? 'Neither Primary nor Secondary provider has an enabled API key. Add NVIDIA_API_KEY or OPENROUTER_API_KEY in Settings → Secrets.'
+          : failoverActive
+            ? `Primary (${primary.name}) is unavailable; AI Engine will automatically fail over to Secondary (${effectiveOrder[0].name} · ${effectiveOrder[0].modelId}).`
+            : `Primary (${primary.name} · ${primary.modelId}) is ready${secondary ? (secondary.ready ? ` with Secondary failover to ${secondary.name} (${secondary.modelId}).` : ` (Secondary ${secondary.name} is missing key or disabled).`) : ' (no Secondary backup selected).'}`,
     });
   });
 
@@ -4481,7 +4551,10 @@ async function startServer() {
       verifyNote = 'No OpenRouter API key is configured yet. Add it in Settings → Secrets to run live verification.';
     }
 
-    updateProviderRoutingPolicy({ primaryProvider: 'openrouter', openrouterModelId: exact.id });
+    updateProviderRoutingPolicy({
+      ...(body.makePrimary === true ? { primaryProvider: 'openrouter' as const } : {}),
+      openrouterModelId: exact.id,
+    });
     updateDualBrainConfig({ mode: 'online', preferredOnlineModel: exact.id });
     res.json({
       ok: true,
@@ -4873,6 +4946,88 @@ async function startServer() {
       return;
     }
 
+    // Combined Spotify + Windows Desktop coordination (verified real actions only)
+    const combinedCmd = await handleCombinedSpotifyDesktopCommand(userId, message);
+    if (combinedCmd.handled) {
+      sendEvent('token', { delta: combinedCmd.summary });
+      sendEvent('done', {
+        task: 'spotify_desktop_combined',
+        brain: 'pc_operator',
+        brainName: 'Spotify + Desktop Coordinator',
+        model: 'local:integration-coordinator',
+        routeMs: Number((performance.now() - totalStart).toFixed(2)),
+        firstTokenMs: Number((performance.now() - totalStart).toFixed(2)),
+        totalMs: Number((performance.now() - totalStart).toFixed(2)),
+        fastPath: true,
+      });
+      res.end();
+      return;
+    }
+
+    // Real-world App Launching, Website Navigation & Computer Control pipeline
+    // UNDERSTAND -> PLAN -> AUTHORISE -> EXECUTE -> OBSERVE -> VERIFY -> REPORT
+    const desktopExec = await executeDesktopIntent(userId ?? 'local_workspace', message);
+    if (desktopExec.handled) {
+      sendEvent('pc_action', desktopExec);
+      if (desktopExec.openSection === 'chat_browser') {
+        sendEvent('browser_open', {
+          tabId: desktopExec.browserTabId ?? '',
+          url: desktopExec.intent?.url ?? desktopExec.intent?.app?.webUrl ?? '',
+          title: desktopExec.intent?.rawTarget ?? 'VISION Browser',
+          action: desktopExec.browserAction ?? 'open',
+        });
+      }
+      sendEvent('token', { delta: desktopExec.summary });
+      sendEvent('done', {
+        task: 'desktop_app_control',
+        brain: 'pc_operator',
+        brainName: 'PC & Browser Operator',
+        model: `local:${desktopExec.destinationUsed}`,
+        routeMs: Number((performance.now() - totalStart).toFixed(2)),
+        firstTokenMs: Number((performance.now() - totalStart).toFixed(2)),
+        totalMs: Number((performance.now() - totalStart).toFixed(2)),
+        fastPath: true,
+      });
+      res.end();
+      return;
+    }
+
+    // Spotify Music Agent (real OAuth Web API; honest errors when disconnected/no active device)
+    const spotifyCmd = await handleSpotifyNaturalCommand(userId, message);
+    if (spotifyCmd.handled) {
+      sendEvent('token', { delta: spotifyCmd.summary });
+      sendEvent('done', {
+        task: 'spotify_music',
+        brain: 'assistant',
+        brainName: 'Spotify Music Agent',
+        model: 'local:spotify-api',
+        routeMs: Number((performance.now() - totalStart).toFixed(2)),
+        firstTokenMs: Number((performance.now() - totalStart).toFixed(2)),
+        totalMs: Number((performance.now() - totalStart).toFixed(2)),
+        fastPath: true,
+      });
+      res.end();
+      return;
+    }
+
+    // Autonomous Evolution Engine natural-language commands (isolated, rollback-safe)
+    const evolutionCmd = await handleEvolutionNaturalCommand(message, userId ?? 'local_workspace');
+    if (evolutionCmd.handled) {
+      sendEvent('token', { delta: evolutionCmd.summary });
+      sendEvent('done', {
+        task: evolutionCmd.task || 'evolution_engine',
+        brain: 'development_orchestrator',
+        brainName: 'VISION Studio',
+        model: 'local:evolution-engine',
+        routeMs: Number((performance.now() - totalStart).toFixed(2)),
+        firstTokenMs: Number((performance.now() - totalStart).toFixed(2)),
+        totalMs: Number((performance.now() - totalStart).toFixed(2)),
+        fastPath: true,
+      });
+      res.end();
+      return;
+    }
+
     if (fastVoice.matched && fastVoice.action.type === 'offline_mode') {
       const nextOffline = setOfflineMode({
         manualOffline: Boolean(fastVoice.action.offline),
@@ -5128,6 +5283,7 @@ async function startServer() {
       live: cognitiveLive,
     });
 
+    const liveControlCaps = getLiveControlCapabilities(userId ?? 'local_workspace');
     const unifiedSystemPrompt =
       buildUnifiedVisionSystemPrompt({
         brainName: brainSpec.name,
@@ -5140,6 +5296,7 @@ async function startServer() {
         language: typeof body.language === 'string' ? body.language : undefined,
         viaVoice: body.viaVoice === true,
         cameraContext: cameraContextBlock || undefined,
+        extraContext: liveControlCaps.promptSummary,
       }) +
       personalityInstruction +
       cognitiveTurn.promptInjection;
@@ -7267,6 +7424,43 @@ async function startServer() {
 
   mountPhase5Routes(app);
   mountUniversalIntegrationsRoutes(app);
+  mountSpotifyRoutes(app);
+  mountIntegrationManagerRoutes(app);
+  mountCompanionRoutes(app);
+  app.get('/api/pc/capabilities', optionalAuth, (req: AuthRequest, res) => {
+    const scopeKey = getScopeFromReq(req);
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({ ok: true, capabilities: getLiveControlCapabilities(scopeKey) });
+  });
+  mountEvolutionRoutes(app);
+  mountBrowserRoutes(app, {
+    askAi: async (req, { systemPrompt, userPrompt }) => {
+      try {
+        const apiKey = resolvePhase1OpenRouterKey(req);
+        const nvidiaApiKey = resolveNvidiaDirectKey(req);
+        if (!apiKey && !nvidiaApiKey) return null;
+        const result = await callVisionUnifiedModel({
+          brainId: 'research',
+          brainName: 'VISION Browser',
+          task: 'research',
+          systemPrompt,
+          message: userPrompt,
+          history: [],
+          apiKey,
+          nvidiaApiKey,
+          temperature: 0.2,
+          stream: false,
+          priority: 'normal',
+          useCache: false,
+          enableTools: false,
+          userId: req.user?.uid,
+        });
+        return result.content?.trim() || null;
+      } catch {
+        return null;
+      }
+    },
+  });
   mountEducationRoutes(app, {
     getScopeFromReq,
     resolveOpenRouterKey: resolvePhase1OpenRouterKey,
@@ -7393,6 +7587,7 @@ async function startServer() {
 
   const server = http.createServer(app);
   attachAudioEngineBridge(server);
+  attachCompanionBridge(server);
 
   server.listen(PORT, '0.0.0.0', () => {
     console.log(`VISION server listening on http://localhost:${PORT} (ElevenLabs + local STT bridge ready)`);

@@ -12,6 +12,8 @@ import {
 } from 'lucide-react';
 import { optionalAuthHeaders } from '../../lib/firebase';
 import { Phase5ConnectionsPanel } from './Phase5ConnectionsPanel';
+import { SpotifySettingsSection } from './SpotifySettingsSection';
+import { CompanionDevicesPanel } from './CompanionDevicesPanel';
 
 interface IntegrationHealthItem {
   id: string;
@@ -86,7 +88,7 @@ export const IntegrationsCentrePanel: React.FC<IntegrationsCentrePanelProps> = (
   onOpenKeyVault,
   onOpenDatabase,
 }) => {
-  const [tab, setTab] = useState<'apps' | 'google'>('apps');
+  const [tab, setTab] = useState<'apps' | 'spotify' | 'devices' | 'google'>('apps');
   const [filter, setFilter] = useState<'all' | 'connected' | 'desktop_supported' | 'cloud_google'>('all');
   const [health, setHealth] = useState<HealthResponse | null>(null);
   const [loading, setLoading] = useState(true);
@@ -303,7 +305,7 @@ export const IntegrationsCentrePanel: React.FC<IntegrationsCentrePanelProps> = (
 
       {/* Primary View Switch */}
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex items-center gap-1 rounded-lg bg-white/[0.04] p-1">
+        <div className="flex flex-wrap items-center gap-1 rounded-lg bg-white/[0.04] p-1">
           <button
             type="button"
             onClick={() => setTab('apps')}
@@ -312,6 +314,24 @@ export const IntegrationsCentrePanel: React.FC<IntegrationsCentrePanelProps> = (
             }`}
           >
             App Directory
+          </button>
+          <button
+            type="button"
+            onClick={() => setTab('spotify')}
+            className={`rounded-md px-3.5 py-1.5 text-[12.5px] font-medium transition-colors ${
+              tab === 'spotify' ? 'bg-[#181622] text-white' : 'text-[#8B86A0] hover:text-white'
+            }`}
+          >
+            Spotify
+          </button>
+          <button
+            type="button"
+            onClick={() => setTab('devices')}
+            className={`rounded-md px-3.5 py-1.5 text-[12.5px] font-medium transition-colors ${
+              tab === 'devices' ? 'bg-[#181622] text-white' : 'text-[#8B86A0] hover:text-white'
+            }`}
+          >
+            Windows &amp; Custom APIs
           </button>
           <button
             type="button"
@@ -348,6 +368,10 @@ export const IntegrationsCentrePanel: React.FC<IntegrationsCentrePanelProps> = (
 
       {tab === 'google' ? (
         <Phase5ConnectionsPanel />
+      ) : tab === 'spotify' ? (
+        <SpotifySettingsSection onOpenSecrets={onOpenKeyVault} />
+      ) : tab === 'devices' ? (
+        <CompanionDevicesPanel />
       ) : (
         <>
           {/* Filter Controls */}

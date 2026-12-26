@@ -122,6 +122,32 @@ const REQUIRED_GROUPS: Array<{
       },
     ],
   },
+  {
+    title: 'Spotify Web API',
+    description: 'Configure your Spotify Developer app credentials strictly on the server, then connect your account in Settings → Integrations → Spotify.',
+    rows: [
+      {
+        id: 'spotify_client_id',
+        label: 'Spotify Client ID',
+        envVar: 'SPOTIFY_CLIENT_ID',
+        placeholder: '32-char client id',
+        purpose: 'Identifies your Spotify Developer app during OAuth Authorization Code Flow.',
+        requiredLabel: 'Required',
+        isSecret: false,
+        supportsTest: false,
+      },
+      {
+        id: 'spotify_client_secret',
+        label: 'Spotify Client Secret',
+        envVar: 'SPOTIFY_CLIENT_SECRET',
+        placeholder: '32-char client secret',
+        purpose: 'Server-side secret for exchanging authorization codes and refreshing tokens.',
+        requiredLabel: 'Required',
+        isSecret: true,
+        supportsTest: false,
+      },
+    ],
+  },
 ];
 
 interface RowFeedback {

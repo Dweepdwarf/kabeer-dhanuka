@@ -13,6 +13,7 @@ import {
   PanelLeftOpen,
   PlugZap,
   Settings,
+  Sparkles,
   X,
 } from 'lucide-react';
 import { onAuthStateChanged, type User } from 'firebase/auth';
@@ -24,6 +25,7 @@ import { SettingsPanel, type SettingsTab } from './components/SettingsPanel';
 import { SetupWizard } from './components/SetupWizard';
 import { ChatWorkspace } from './components/workspaces/ChatWorkspace';
 import { AutomationWorkspace } from './components/workspaces/AutomationWorkspace';
+import { VisionStudioWorkspace } from './components/workspaces/VisionStudioWorkspace';
 import { IntegrationsCentrePanel } from './components/settings/IntegrationsCentrePanel';
 import { classifyEducationIntent } from './services/education/educationIntent';
 import {
@@ -175,6 +177,7 @@ const NAV_ITEMS: Array<{
   { key: 'notifications', label: 'Alerts', icon: Bell },
   { key: 'education', label: 'Education', icon: GraduationCap },
   { key: 'integrations', label: 'Integrations', icon: PlugZap },
+  { key: 'studio', label: 'Studio', icon: Sparkles },
   { key: 'memory', label: 'Memory', icon: Database },
   { key: 'settings', label: 'Settings', icon: Settings },
 ];
@@ -295,6 +298,9 @@ export default function App() {
   const [educationSubjectId, setEducationSubjectId] = useState<string | null>(null);
   const [educationPendingPrompt, setEducationPendingPrompt] = useState<string | null>(null);
   const [educationNotice, setEducationNotice] = useState<string | null>(null);
+  const [chatBrowserOpen, setChatBrowserOpen] = useState(false);
+  const [chatBrowserExpanded, setChatBrowserExpanded] = useState(false);
+  const [chatBrowserFocusTabId, setChatBrowserFocusTabId] = useState<string | null>(null);
   const [liveTaskStatus, setLiveTaskStatus] = useState<{
     stage: string;
     brainName?: string;
@@ -1648,6 +1654,21 @@ export default function App() {
                     : `Temporary issue (HTTP ${retryMeta.httpStatus}). Retrying (${retryMeta.attempt}/${retryMeta.maxRetries} · ~${waitSec}s)…`;
                 setLiveTaskStatus({ stage });
                 setVoiceCaption(stage);
+              },
+              onBrowserOpen: (browserMeta) => {
+                if (requestId !== requestIdRef.current) return;
+                if (browserMeta?.tabId) {
+                  try {
+                    window.sessionStorage.setItem('vision.browser.focusTabId', browserMeta.tabId);
+                  } catch {
+                    // ignore storage errors
+                  }
+                  setChatBrowserFocusTabId(browserMeta.tabId);
+                  window.dispatchEvent(new CustomEvent('vision:browser-open-tab', { detail: browserMeta }));
+                }
+                setEducationOpen(false);
+                setChatBrowserOpen(true);
+                setSection('chat');
               },
               onSearch: (searchMeta) => {
                 if (requestId !== requestIdRef.current) return;
@@ -3096,6 +3117,15 @@ export default function App() {
             educationPendingPrompt={educationPendingPrompt}
             onConsumeEducationPrompt={() => setEducationPendingPrompt(null)}
             liveStatusStage={liveTaskStatus?.stage ?? null}
+            browserPanelOpen={chatBrowserOpen}
+            browserPanelExpanded={chatBrowserExpanded}
+            browserFocusTabId={chatBrowserFocusTabId}
+            onToggleBrowserPanel={(nextOpen) => {
+              const target = typeof nextOpen === 'boolean' ? nextOpen : !chatBrowserOpen;
+              setChatBrowserOpen(target);
+              if (!target) setChatBrowserExpanded(false);
+            }}
+            onToggleBrowserExpanded={() => setChatBrowserExpanded((v) => !v)}
           />
         )}
 
@@ -3143,6 +3173,8 @@ export default function App() {
             />
           </Suspense>
         )}
+
+        {section === 'studio' && <VisionStudioWorkspace />}
 
         {section === 'integrations' && (
           <div className="h-full overflow-y-auto bg-[#030208] px-6 py-8 md:px-10">

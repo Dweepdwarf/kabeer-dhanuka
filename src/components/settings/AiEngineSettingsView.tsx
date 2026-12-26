@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  ArrowLeftRight,
   Check,
   Cloud,
   Cpu,
@@ -10,6 +11,7 @@ import {
   RefreshCw,
   Search,
   Server,
+  ShieldCheck,
   Trash2,
   WifiOff,
   Zap,
@@ -70,9 +72,31 @@ interface LocalRuntimeHealth {
   checkedAtIso: string;
 }
 
+type AiProviderId = 'nvidia' | 'openrouter';
+
+interface ProviderRoutingPolicy {
+  primaryProvider: AiProviderId;
+  backupProvider: AiProviderId | null;
+  autoFailoverEnabled: boolean;
+  openrouterEnabled: boolean;
+  nvidiaEnabled: boolean;
+  nvidiaModelId: string;
+  openrouterModelId: string;
+  updatedAt: string;
+}
+
+interface RoutingTestResult {
+  ok: boolean;
+  resolvedProvider: AiProviderId | null;
+  failoverActive: boolean;
+  effectiveOrder: AiProviderId[];
+  message: string;
+}
+
 interface EngineStatusResponse {
   ok: boolean;
   config: DualBrainConfig;
+  policy?: ProviderRoutingPolicy;
   local: LocalRuntimeHealth;
   onlineConfigured: boolean;
   openRouterConfigured: boolean;
@@ -125,6 +149,12 @@ export const AiEngineSettingsView: React.FC<AiEngineSettingsViewProps> = ({
   const [ollamaUrlDraft, setOllamaUrlDraft] = useState('http://127.0.0.1:11434');
   const [compatUrlDraft, setCompatUrlDraft] = useState('');
 
+  // Primary / Secondary provider routing drafts
+  const [nvidiaModelDraft, setNvidiaModelDraft] = useState('');
+  const [openrouterModelDraft, setOpenrouterModelDraft] = useState('');
+  const [routingTesting, setRoutingTesting] = useState(false);
+  const [routingTest, setRoutingTest] = useState<RoutingTestResult | null>(null);
+
   const loadStatus = useCallback(async () => {
     try {
       const res = await fetch('/api/v2/ai-engine/status');
@@ -133,6 +163,10 @@ export const AiEngineSettingsView: React.FC<AiEngineSettingsViewProps> = ({
         setStatus(data);
         setOllamaUrlDraft(data.config.ollamaBaseUrl);
         setCompatUrlDraft(data.config.openAiCompatBaseUrl);
+        if (data.policy) {
+          setNvidiaModelDraft(data.policy.nvidiaModelId);
+          setOpenrouterModelDraft(data.policy.openrouterModelId);
+        }
       }
     } catch {
       setNotice({ kind: 'err', text: 'Failed to load AI Engine status.' });
@@ -192,6 +226,55 @@ export const AiEngineSettingsView: React.FC<AiEngineSettingsViewProps> = ({
     },
     [loadStatus, onEngineChanged, onSaveStateChange],
   );
+
+  const patchProviderPolicy = useCallback(
+    async (patch: Partial<Omit<ProviderRoutingPolicy, 'updatedAt'>>, successText?: string) => {
+      onSaveStateChange?.('saving');
+      setNotice(null);
+      try {
+        const res = await fetch('/api/v2/providers/policy', {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(patch),
+        });
+        const data = (await res.json()) as { ok?: boolean; error?: string };
+        if (!res.ok || !data.ok) {
+          throw new Error(data.error || 'Could not update provider priority.');
+        }
+        setRoutingTest(null);
+        await loadStatus();
+        onEngineChanged?.();
+        onSaveStateChange?.('saved');
+        if (successText) setNotice({ kind: 'ok', text: successText });
+      } catch (err) {
+        onSaveStateChange?.('error');
+        setNotice({
+          kind: 'err',
+          text: err instanceof Error ? err.message : 'Failed to update provider routing.',
+        });
+      }
+    },
+    [loadStatus, onEngineChanged, onSaveStateChange],
+  );
+
+  const handleTestRouting = useCallback(async () => {
+    setRoutingTesting(true);
+    try {
+      const res = await fetch('/api/v2/providers/routing/test', { method: 'POST' });
+      const data = (await res.json()) as RoutingTestResult;
+      setRoutingTest(data);
+    } catch {
+      setRoutingTest({
+        ok: false,
+        resolvedProvider: null,
+        failoverActive: false,
+        effectiveOrder: [],
+        message: 'Could not reach the routing probe endpoint.',
+      });
+    } finally {
+      setRoutingTesting(false);
+    }
+  }, []);
 
   const handleSwitchModel = useCallback(
     async (mode: 'online' | 'offline', modelId: string) => {
@@ -523,6 +606,200 @@ export const AiEngineSettingsView: React.FC<AiEngineSettingsViewProps> = ({
         </div>
       </section>
 
+      {/* Cloud Provider Priority: Primary & Secondary (NVIDIA Direct / OpenRouter) */}
+      <section className="rounded-xl border border-white/[0.08] bg-[#09080F] p-5">
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div>
+            <h3 className="flex items-center gap-2 text-[14px] font-semibold text-white">
+              <ArrowLeftRight className="h-4 w-4 text-violet-400" />
+              Primary &amp; Secondary AI Providers
+            </h3>
+            <p className="mt-0.5 text-[11.5px] text-[#8E8A9E]">
+              Choose whether NVIDIA Direct or OpenRouter handles requests first, and which provider serves as automatic backup.
+            </p>
+          </div>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                const cur = status?.policy?.primaryProvider ?? 'nvidia';
+                const nextPrimary: AiProviderId = cur === 'nvidia' ? 'openrouter' : 'nvidia';
+                void patchProviderPolicy(
+                  { primaryProvider: nextPrimary, backupProvider: cur },
+                  `Swapped priority: ${nextPrimary === 'nvidia' ? 'NVIDIA Direct' : 'OpenRouter'} is now Primary.`,
+                );
+              }}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-white/[0.1] bg-[#0E0C17] px-2.5 py-1.5 text-[11.5px] font-medium text-[#D4D0E6] transition hover:border-violet-400/45 hover:text-white"
+            >
+              <ArrowLeftRight className="h-3.5 w-3.5" />
+              Swap
+            </button>
+            <button
+              type="button"
+              disabled={routingTesting}
+              onClick={() => void handleTestRouting()}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-violet-400/40 bg-violet-500/15 px-3 py-1.5 text-[11.5px] font-medium text-violet-100 transition hover:bg-violet-500/25 disabled:opacity-50"
+            >
+              {routingTesting ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <ShieldCheck className="h-3.5 w-3.5" />}
+              Test Routing
+            </button>
+          </div>
+        </div>
+
+        <div className="mt-4 grid gap-4 md:grid-cols-2">
+          {/* Primary Provider */}
+          <div className="rounded-lg border border-white/[0.07] bg-[#0D0B14] p-3.5">
+            <div className="text-[10.5px] font-semibold uppercase tracking-[0.12em] text-violet-300">
+              Primary Provider (1st)
+            </div>
+            <div className="mt-2.5 grid grid-cols-2 gap-2">
+              {(['nvidia', 'openrouter'] as AiProviderId[]).map((pid) => {
+                const selected = (status?.policy?.primaryProvider ?? 'nvidia') === pid;
+                const keyReady = pid === 'nvidia' ? status?.nvidiaConfigured : status?.openRouterConfigured;
+                return (
+                  <button
+                    key={`primary-${pid}`}
+                    type="button"
+                    onClick={() => {
+                      const nextBackup: AiProviderId = pid === 'nvidia' ? 'openrouter' : 'nvidia';
+                      const keepNone = status?.policy?.backupProvider === null;
+                      void patchProviderPolicy(
+                        { primaryProvider: pid, backupProvider: keepNone ? null : nextBackup },
+                        `${pid === 'nvidia' ? 'NVIDIA Direct' : 'OpenRouter'} set as Primary.`,
+                      );
+                    }}
+                    className={`rounded-lg border px-3 py-2 text-left transition ${
+                      selected
+                        ? 'border-violet-400/60 bg-violet-500/20 text-white'
+                        : 'border-white/[0.08] bg-black/25 text-[#9E99B2] hover:border-white/[0.2] hover:text-white'
+                    }`}
+                  >
+                    <div className="text-[12px] font-medium">
+                      {pid === 'nvidia' ? 'NVIDIA Direct' : 'OpenRouter'}
+                    </div>
+                    <div className={`mt-0.5 text-[10.5px] ${keyReady ? 'text-emerald-400' : 'text-amber-300'}`}>
+                      {keyReady ? 'Key ready' : 'Key missing'}
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* Secondary / Backup Provider */}
+          <div className="rounded-lg border border-white/[0.07] bg-[#0D0B14] p-3.5">
+            <div className="flex items-center justify-between">
+              <span className="text-[10.5px] font-semibold uppercase tracking-[0.12em] text-[#A8A3BA]">
+                Secondary / Backup (2nd)
+              </span>
+              <button
+                type="button"
+                onClick={() =>
+                  void patchProviderPolicy(
+                    { autoFailoverEnabled: !(status?.policy?.autoFailoverEnabled ?? true) },
+                    `Auto-failover ${!(status?.policy?.autoFailoverEnabled ?? true) ? 'enabled' : 'disabled'}.`,
+                  )
+                }
+                className={`text-[10.5px] font-medium transition ${
+                  status?.policy?.autoFailoverEnabled !== false ? 'text-emerald-300' : 'text-[#8E8A9E]'
+                }`}
+              >
+                Auto-failover: {status?.policy?.autoFailoverEnabled !== false ? 'ON' : 'OFF'}
+              </button>
+            </div>
+            <div className="mt-2.5 grid grid-cols-3 gap-2">
+              {(['openrouter', 'nvidia', null] as Array<AiProviderId | null>).map((bid) => {
+                const primary = status?.policy?.primaryProvider ?? 'nvidia';
+                const disabled = bid !== null && bid === primary;
+                const selected = (status?.policy?.backupProvider ?? 'openrouter') === bid;
+                return (
+                  <button
+                    key={`backup-${bid ?? 'none'}`}
+                    type="button"
+                    disabled={disabled}
+                    onClick={() =>
+                      void patchProviderPolicy(
+                        { backupProvider: bid },
+                        bid
+                          ? `${bid === 'nvidia' ? 'NVIDIA Direct' : 'OpenRouter'} set as Secondary backup.`
+                          : 'Secondary backup disabled.',
+                      )
+                    }
+                    className={`rounded-lg border px-2.5 py-2 text-center text-[11.5px] font-medium transition ${
+                      selected
+                        ? 'border-emerald-400/55 bg-emerald-500/15 text-emerald-100'
+                        : 'border-white/[0.08] bg-black/25 text-[#9E99B2] hover:border-white/[0.2] hover:text-white'
+                    } disabled:cursor-not-allowed disabled:opacity-30`}
+                  >
+                    {bid === 'nvidia' ? 'NVIDIA' : bid === 'openrouter' ? 'OpenRouter' : 'None'}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        </div>
+
+        {/* Model IDs for both providers */}
+        <div className="mt-4 grid gap-3 sm:grid-cols-2">
+          <div>
+            <label className="text-[11px] font-medium text-[#A8A3BA]">NVIDIA Direct Model ID</label>
+            <div className="mt-1 flex gap-1.5">
+              <input
+                type="text"
+                value={nvidiaModelDraft}
+                onChange={(e) => setNvidiaModelDraft(e.target.value)}
+                placeholder="nvidia/nemotron-..."
+                className="min-w-0 flex-1 rounded-lg border border-white/[0.1] bg-[#0E0C17] px-2.5 py-1.5 font-mono text-[11.5px] text-white outline-none focus:border-violet-400/50"
+              />
+              <button
+                type="button"
+                onClick={() =>
+                  void patchProviderPolicy({ nvidiaModelId: nvidiaModelDraft.trim() }, 'NVIDIA model ID saved.')
+                }
+                className="rounded-lg border border-white/[0.1] bg-white/[0.04] px-2.5 py-1.5 text-[11px] text-[#E4E0F0] hover:text-white"
+              >
+                Save
+              </button>
+            </div>
+          </div>
+          <div>
+            <label className="text-[11px] font-medium text-[#A8A3BA]">OpenRouter Model ID</label>
+            <div className="mt-1 flex gap-1.5">
+              <input
+                type="text"
+                value={openrouterModelDraft}
+                onChange={(e) => setOpenrouterModelDraft(e.target.value)}
+                placeholder="meta-llama/..."
+                className="min-w-0 flex-1 rounded-lg border border-white/[0.1] bg-[#0E0C17] px-2.5 py-1.5 font-mono text-[11.5px] text-white outline-none focus:border-violet-400/50"
+              />
+              <button
+                type="button"
+                onClick={() =>
+                  void patchProviderPolicy({ openrouterModelId: openrouterModelDraft.trim() }, 'OpenRouter model ID saved.')
+                }
+                className="rounded-lg border border-white/[0.1] bg-white/[0.04] px-2.5 py-1.5 text-[11px] text-[#E4E0F0] hover:text-white"
+              >
+                Save
+              </button>
+            </div>
+          </div>
+        </div>
+
+        {routingTest && (
+          <div
+            className={`mt-3 rounded-lg border px-3.5 py-2.5 text-[12px] ${
+              routingTest.ok
+                ? routingTest.failoverActive
+                  ? 'border-amber-400/35 bg-amber-500/10 text-amber-100'
+                  : 'border-emerald-400/35 bg-emerald-500/10 text-emerald-100'
+                : 'border-red-400/35 bg-red-500/10 text-red-200'
+            }`}
+          >
+            {routingTest.message}
+          </div>
+        )}
+      </section>
+
       {/* Offline Runtime & Local Models */}
       <section className="rounded-xl border border-white/[0.08] bg-[#09080F] p-5">
         <div className="flex flex-wrap items-center justify-between gap-3">
@@ -757,7 +1034,7 @@ export const AiEngineSettingsView: React.FC<AiEngineSettingsViewProps> = ({
             </div>
           ) : (
             filteredCatalog.map((m) => {
-              const isSelected = cfg?.preferredOnlineModel === m.id;
+              const isSelected = (status?.policy?.openrouterModelId ?? cfg?.preferredOnlineModel) === m.id;
               return (
                 <div key={m.id} className="flex items-center justify-between gap-3 px-3.5 py-2.5 hover:bg-white/[0.02]">
                   <div className="min-w-0">

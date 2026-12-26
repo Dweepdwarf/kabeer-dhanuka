@@ -1320,7 +1320,7 @@ function resolveOrderedProviderTargets(params: UnifiedCallParams): {
   const allowFailover = params.allowFailover !== false && (params.backupProvider !== undefined || policy.autoFailoverEnabled);
 
   const targets: ProviderTarget[] = [];
-  if (isEnabled(primaryId) || primary.apiKey) {
+  if (isEnabled(primaryId) && primary.apiKey) {
     targets.push(primary);
   }
   if (backupId && allowFailover && isEnabled(backupId) && allTargets[backupId].apiKey) {
