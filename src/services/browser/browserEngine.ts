@@ -2,8 +2,8 @@
  * VISION — Universal AI Browser: Unified Engine Controller.
  *
  * Reuses existing VISION services (zero duplication):
- *   - `performWebSearch` & `readWebpageSafely` from `src/services/research/webSearchService.ts`
- *   - `isFreeSearchConfigured` from `src/services/research/freeSearchProvider.ts`
+ *   - `performWebSearch`, `buildGoogleSearchUrl`, `readWebpageSafely` from `src/services/research/webSearchService.ts`
+ *   - `isGoogleCseConfigured` from `src/services/research/webSearchService.ts`
  *   - `validateExternalHttpUrl`, `extractDomain` from `src/services/research/security.ts`
  *   - `guardUntrustedData` from `src/services/pcControl/policyEngine.ts`
  *   - `getKillSwitchState` from `src/services/pcControl/killSwitch.ts`
@@ -11,17 +11,20 @@
  * Honest Chromium / Playwright strategy:
  *   - Uses real remote/local Playwright Chromium host when `JARVIS_PLAYWRIGHT_HOST_URL` is configured.
  *   - Reports local Chromium availability honestly when running inside a cloud/container sandbox.
- *   - Falls back to the SSRF-safe server-side live reader (`readWebpageSafely`) + FreeSearch
- *     so browsing, search, link traversal, page understanding, and Q&A work immediately
- *     with NO iframe hacks and NO fake Chromium screenshots.
+ *   - Falls back to the SSRF-safe server-side live reader (`readWebpageSafely`) + open public APIs
+ *     and direct Google Search links — NO iframe hacks and NO fake Chromium screenshots.
  */
 
 import fs from 'node:fs';
 import path from 'node:path';
 import { guardUntrustedData } from '../pcControl/policyEngine.ts';
 import { getKillSwitchState } from '../pcControl/killSwitch.ts';
-import { isFreeSearchConfigured } from '../research/freeSearchProvider.ts';
-import { performWebSearch, readWebpageSafely } from '../research/webSearchService.ts';
+import {
+  buildGoogleSearchUrl,
+  isGoogleCseConfigured,
+  performWebSearch,
+  readWebpageSafely,
+} from '../research/webSearchService.ts';
 import { extractDomain, validateExternalHttpUrl } from '../research/security.ts';
 import {
   appendBrowserAudit,
@@ -69,10 +72,10 @@ function maskUrl(raw: string): string {
   }
 }
 
-export function getBrowserRuntimeStatus(scopeKey = 'local_workspace'): BrowserRuntimeStatus {
+export function getBrowserRuntimeStatus(_scopeKey = 'local_workspace'): BrowserRuntimeStatus {
   const pwUrl = (process.env.JARVIS_PLAYWRIGHT_HOST_URL ?? '').trim() || null;
   const chromiumPath = detectLocalChromium();
-  const fsConfigured = isFreeSearchConfigured(scopeKey);
+  const cseConfigured = isGoogleCseConfigured();
   const electronPkg = fs.existsSync(path.resolve(process.cwd(), 'desktop-browser', 'package.json'));
   const ks = getKillSwitchState();
 
@@ -83,8 +86,8 @@ export function getBrowserRuntimeStatus(scopeKey = 'local_workspace'): BrowserRu
   const honestSummary = pwUrl
     ? `Playwright Chromium host configured (${maskUrl(pwUrl)}). Live interactive rendering and automation enabled.`
     : chromiumPath
-      ? `Local Chromium detected (${path.basename(chromiumPath)}). Start the Standalone Windows Electron Browser (desktop-browser/) or configure JARVIS_PLAYWRIGHT_HOST_URL for full interactive rendering.`
-      : 'Running in Safe Live Reader mode inside this sandbox (no Chromium binary installed). Real webpages and FreeSearch results load cleanly without iframes. Run desktop-browser/ on Windows for the standalone Electron + Chromium engine.';
+      ? `Local Chromium detected (${path.basename(chromiumPath)}). Launch the Standalone Windows Electron Browser (desktop-browser/) or configure JARVIS_PLAYWRIGHT_HOST_URL for full interactive rendering.`
+      : 'Running in Safe Live Reader mode inside this sandbox (no Chromium binary installed). Address-bar searches link directly to genuine Google Search while structured results load from open public APIs. Run desktop-browser/ on Windows for the standalone Electron + Chromium engine.';
 
   return {
     engineMode,
@@ -92,7 +95,8 @@ export function getBrowserRuntimeStatus(scopeKey = 'local_workspace'): BrowserRu
     chromiumPath,
     playwrightHostConfigured: Boolean(pwUrl),
     playwrightHostUrlMasked: pwUrl ? maskUrl(pwUrl) : null,
-    freeSearchConfigured: fsConfigured,
+    googleCseConfigured: cseConfigured,
+    defaultSearchEngine: 'google',
     electronPackagePresent: electronPkg,
     killSwitchEngaged: ks.engaged,
     honestSummary,
@@ -218,7 +222,8 @@ async function fetchSnapshotForTarget(
   }
 
   if (resolved.kind === 'search') {
-    const searchUrl = `vision://search?q=${encodeURIComponent(resolved.value)}`;
+    const googleUrl = buildGoogleSearchUrl(resolved.value, 'all');
+    const searchUrl = googleUrl;
     const res = await performWebSearch({ query: resolved.value, limit: 12, scopeKey, instantAnswer: true });
     const results = res.results.map((r) => ({
       title: r.title,
@@ -228,22 +233,25 @@ async function fetchSnapshotForTarget(
       credibility: r.credibility,
       publishedAt: r.publishedAt ?? null,
     }));
-    const links: BrowserLinkItem[] = results.map((r) => ({ text: r.title, url: r.url, domain: r.domain }));
-    const content = results
-      .map((r, i) => `${i + 1}. ${r.title} (${r.domain})\n${r.snippet}`)
-      .join('\n\n');
+    const links: BrowserLinkItem[] = [
+      { text: `Open "${resolved.value}" on Google Search`, url: googleUrl, domain: 'www.google.com' },
+      ...results.map((r) => ({ text: r.title, url: r.url, domain: r.domain })),
+    ];
+    const content = results.length
+      ? results.map((r, i) => `${i + 1}. ${r.title} (${r.domain})\n${r.snippet}`).join('\n\n')
+      : `No open-API summary snippets matched "${resolved.value}". Use the direct Google Search link above (or launch desktop-browser/ on Windows for native Google Search rendering).`;
 
     return {
       url: searchUrl,
-      title: `${resolved.value} — Search`,
+      title: `${resolved.value} — Google Search`,
       engineMode: 'safe_reader_fallback',
       snapshot: {
         url: searchUrl,
         kind: 'search',
-        title: `Search: ${resolved.value}`,
-        domain: res.providerUsed === 'freesearch' ? 'FreeSearch' : 'Open Web Search',
-        excerpt: res.instantAnswer?.answer || `${results.length} live result(s) via ${res.providerUsed}.`,
-        content: content || (res.errors[0] ?? 'No results found.'),
+        title: `${resolved.value} — Google Search`,
+        domain: res.providerUsed === 'google_cse' ? 'Google Custom Search' : 'Google Search + Open APIs',
+        excerpt: res.instantAnswer?.answer || `${results.length} structured result(s) via ${res.providerUsed}. Direct Google Search link ready.`,
+        content,
         headings: [],
         links,
         searchResults: results,
@@ -254,12 +262,12 @@ async function fetchSnapshotForTarget(
         engineMode: 'safe_reader_fallback',
         screenshotDataUrl: null,
         fetchedAtIso: nowIso,
-        error: !res.ok && results.length === 0 ? res.errors[0] || 'No search results returned.' : undefined,
+        error: !res.ok && results.length === 0 ? res.errors[0] || undefined : undefined,
       },
     };
   }
 
-  // Real URL: read live page through SSRF-safe reader (Wikipedia API / FreeSearch /extract / HTML)
+  // Real URL: read live page through SSRF-safe reader (Wikipedia API / guarded HTML)
   const page = await readWebpageSafely(resolved.value, scopeKey);
   if (!page.ok) {
     return {

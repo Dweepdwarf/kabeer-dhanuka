@@ -2,7 +2,7 @@
  * VISION Education Mode — Verified Scholarly & Web Research Helper.
  *
  * Completely free architecture (zero paid search API keys):
- *  - Uses hosted FreeSearch API (when configured) via `performWebSearch`
+ *  - Uses optional official Google Custom Search JSON API + open public APIs via `performWebSearch`
  *  - Queries live public scholarly/encyclopedic endpoints:
  *      1. OpenAlex Works API (peer-reviewed papers, universities, DOIs)
  *      2. Wikipedia MediaWiki API (background encyclopedic verification)
@@ -139,7 +139,7 @@ export async function searchAcademicAndWebSources(query: string, limit = 5): Pro
     errors.push(`OpenAlex unavailable (${err instanceof Error ? err.message : 'network error'})`);
   }
 
-  // Unified free search (hosted FreeSearch API if configured, else Wikipedia/Wikimedia/DDG/HN)
+  // Unified search (optional official Google CSE, else Wikipedia/Wikimedia/DDG/HN)
   if (citations.length < limit) {
     try {
       const web = await performWebSearch({
@@ -149,7 +149,7 @@ export async function searchAcademicAndWebSources(query: string, limit = 5): Pro
         limit,
       });
       if (web.results.length > 0) {
-        providersUsed.push(web.providerUsed === 'freesearch' ? 'FreeSearch API' : 'Free Public APIs (Wikipedia/Wikimedia/DDG)');
+        providersUsed.push(web.providerUsed === 'google_cse' ? 'Google Custom Search JSON API' : 'Free Public APIs (Wikipedia/Wikimedia/DDG)');
         pushUnique(
           web.results.map((r) => ({
             id: r.id,

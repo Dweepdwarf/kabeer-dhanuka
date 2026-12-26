@@ -276,7 +276,7 @@ export function buildSearchUnavailableSystemBlock(notice: string, query: string)
     '\n\nLIVE SEARCH STATUS (no external results retrieved):',
     `Attempted query: "${query}"`,
     `Reason: ${notice}`,
-    'Instructions: Be completely honest. Do NOT pretend to have searched or retrieved live data. Do NOT invent headlines, prices, dates, or links. Briefly report the exact reason above and tell the user they can configure or test FreeSearch in Settings → Secrets.',
+    'Instructions: Be completely honest. Do NOT pretend to have searched or retrieved live data. Do NOT invent headlines, prices, dates, or links. Briefly report the exact reason above and offer to open genuine Google Search directly in the browser (or mention optional GOOGLE_CSE_API_KEY / GOOGLE_CSE_CX server configuration for structured backend results).',
   ].join('\n');
 }
 

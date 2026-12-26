@@ -164,11 +164,14 @@ function ensureTables(): void {
   db.prepare(
     `INSERT OR IGNORE INTO browser_profiles
      (id, name, accent_color, default_search_engine, owner_scope_key, is_default, automation_paused, clear_partition_requested_at, created_at_iso)
-     VALUES (?, 'Personal', '#8B5CF6', 'freesearch', 'local_workspace', 1, 0, NULL, ?)`,
+     VALUES (?, 'Personal', '#8B5CF6', 'google', 'local_workspace', 1, 0, NULL, ?)`,
   ).run(DEFAULT_PROFILE_ID, nowIso);
   db.prepare(
     `UPDATE browser_profiles SET is_default = 1 WHERE id = ? AND owner_scope_key = 'local_workspace'`,
   ).run(DEFAULT_PROFILE_ID);
+  // Migrate any legacy 'freesearch' default rows cleanly to 'google'
+  db.exec(`UPDATE browser_profiles SET default_search_engine = 'google' WHERE default_search_engine = 'freesearch'`);
+  db.exec(`UPDATE browser_settings SET default_search_engine = 'google' WHERE default_search_engine = 'freesearch'`);
 
   db.prepare(
     `INSERT OR IGNORE INTO browser_sessions (id, profile_id, name, active_tab_id, updated_at_iso)
@@ -213,7 +216,7 @@ function hydrateProfileRow(r: Record<string, unknown>): BrowserProfile {
       (r.defaultSearchEngine ?? r.default_search_engine) === 'duckduckgo' ||
       (r.defaultSearchEngine ?? r.default_search_engine) === 'wikipedia'
         ? ((r.defaultSearchEngine ?? r.default_search_engine) as BrowserProfile['defaultSearchEngine'])
-        : 'freesearch',
+        : 'google',
     ownerScopeKey: String(r.ownerScopeKey ?? r.owner_scope_key ?? 'local_workspace'),
     isDefault: Boolean(r.isDefault ?? r.is_default),
     automationPaused: Boolean(r.automationPaused ?? r.automation_paused),
@@ -286,7 +289,7 @@ export function ensureDefaultProfileForScope(rawScopeKey?: string | null): {
     db.prepare(
       `INSERT OR IGNORE INTO browser_profiles
        (id, name, accent_color, default_search_engine, owner_scope_key, is_default, automation_paused, clear_partition_requested_at, created_at_iso)
-       VALUES (?, 'Personal', '#8B5CF6', 'freesearch', ?, 1, 0, NULL, ?)`,
+       VALUES (?, 'Personal', '#8B5CF6', 'google', ?, 1, 0, NULL, ?)`,
     ).run(id, scopeKey, nowIso);
     profile = getProfile(id)!;
   }
@@ -349,7 +352,7 @@ export function createProfile(input: {
   const engine: BrowserProfile['defaultSearchEngine'] =
     input.defaultSearchEngine === 'duckduckgo' || input.defaultSearchEngine === 'wikipedia'
       ? input.defaultSearchEngine
-      : 'freesearch';
+      : 'google';
   const ownerScopeKey = input.ownerScopeKey?.trim() || 'local_workspace';
   const createdAtIso = new Date().toISOString();
 
@@ -692,6 +695,59 @@ export function deleteBookmark(id: string): boolean {
   return getLocalSqliteDb().prepare('DELETE FROM browser_bookmarks WHERE id = ?').run(id).changes > 0;
 }
 
+export function updateBookmark(
+  id: string,
+  patch: { title?: string; folder?: string; url?: string },
+): BrowserBookmark | null {
+  ensureTables();
+  const db = getLocalSqliteDb();
+  const existing = db
+    .prepare(
+      `SELECT id, profile_id AS profileId, url, title, folder, created_at_iso AS createdAtIso
+       FROM browser_bookmarks WHERE id = ?`,
+    )
+    .get(id) as unknown as BrowserBookmark | undefined;
+  if (!existing) return null;
+  const nextUrl =
+    typeof patch.url === 'string' && /^https?:\/\//i.test(patch.url.trim())
+      ? patch.url.trim().slice(0, 1000)
+      : existing.url;
+  const nextTitle =
+    typeof patch.title === 'string' && patch.title.trim()
+      ? patch.title.trim().slice(0, 160)
+      : existing.title;
+  const nextFolder =
+    typeof patch.folder === 'string' && patch.folder.trim()
+      ? patch.folder.trim().slice(0, 60)
+      : existing.folder;
+  db.prepare(
+    `UPDATE browser_bookmarks SET url = ?, title = ?, folder = ? WHERE id = ?`,
+  ).run(nextUrl, nextTitle, nextFolder, id);
+  return { ...existing, url: nextUrl, title: nextTitle, folder: nextFolder };
+}
+
+export function duplicateTab(tabId: string): BrowserTab | null {
+  ensureTables();
+  const existing = getTab(tabId);
+  if (!existing) return null;
+  const dup = createTab({
+    sessionId: existing.sessionId,
+    profileId: existing.profileId,
+    url: existing.url,
+    title: existing.title,
+    groupName: existing.groupName,
+  });
+  if (existing.snapshot) {
+    return updateTabState(dup.id, {
+      url: existing.url,
+      title: existing.title,
+      snapshot: existing.snapshot,
+      engineMode: existing.engineMode,
+    });
+  }
+  return dup;
+}
+
 export function recordHistory(input: {
   profileId?: string;
   url: string;
@@ -721,6 +777,27 @@ export function listHistory(profileId = DEFAULT_PROFILE_ID, limit = 80, query?: 
     .all(profileId, cap) as unknown as BrowserHistoryEntry[];
   if (!q) return rows;
   return rows.filter((r) => r.url.toLowerCase().includes(q) || r.title.toLowerCase().includes(q));
+}
+
+export function deleteHistoryEntry(profileId: string, id: string): boolean {
+  ensureTables();
+  return (
+    getLocalSqliteDb()
+      .prepare('DELETE FROM browser_history WHERE profile_id = ? AND id = ?')
+      .run(profileId, id).changes > 0
+  );
+}
+
+export function deleteHistoryEntries(profileId: string, ids: string[]): number {
+  ensureTables();
+  if (!ids.length) return 0;
+  const db = getLocalSqliteDb();
+  let total = 0;
+  const stmt = db.prepare('DELETE FROM browser_history WHERE profile_id = ? AND id = ?');
+  for (const id of ids.slice(0, 100)) {
+    total += Number(stmt.run(profileId, id).changes);
+  }
+  return total;
 }
 
 export function clearHistory(profileId = DEFAULT_PROFILE_ID): number {
@@ -831,7 +908,7 @@ export function getBrowserSettings(profileId = DEFAULT_PROFILE_ID): BrowserSetti
   if (!row) {
     return {
       profileId,
-      defaultSearchEngine: 'freesearch',
+      defaultSearchEngine: 'google',
       homepageUrl: VISION_HOME_URL,
       restoreSessionsOnStartup: true,
       sidebarDefaultOpen: true,
@@ -846,7 +923,7 @@ export function getBrowserSettings(profileId = DEFAULT_PROFILE_ID): BrowserSetti
     defaultSearchEngine:
       row.defaultSearchEngine === 'duckduckgo' || row.defaultSearchEngine === 'wikipedia'
         ? row.defaultSearchEngine
-        : 'freesearch',
+        : 'google',
     homepageUrl: String(row.homepageUrl || VISION_HOME_URL),
     restoreSessionsOnStartup: Boolean(row.restoreSessionsOnStartup),
     sidebarDefaultOpen: Boolean(row.sidebarDefaultOpen),
@@ -872,7 +949,7 @@ export function updateBrowserSettings(
   const next: BrowserSettings = {
     profileId,
     defaultSearchEngine:
-      patch.defaultSearchEngine === 'freesearch' ||
+      patch.defaultSearchEngine === 'google' ||
       patch.defaultSearchEngine === 'duckduckgo' ||
       patch.defaultSearchEngine === 'wikipedia'
         ? patch.defaultSearchEngine

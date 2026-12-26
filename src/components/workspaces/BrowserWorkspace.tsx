@@ -6,10 +6,12 @@ import {
   Bookmark,
   BookmarkPlus,
   Compass,
+  Copy,
   Cpu,
   Download,
   ExternalLink,
   Globe,
+  Grid,
   History,
   Home,
   Laptop,
@@ -20,6 +22,7 @@ import {
   PanelRightClose,
   PanelRightOpen,
   Pause,
+  Pencil,
   Pin,
   Play,
   Plus,
@@ -30,10 +33,12 @@ import {
   Shield,
   ShoppingBag,
   Sparkles,
+  Square,
   Trash2,
   Undo2,
   X,
 } from 'lucide-react';
+import { AtomicSphere } from '../sphere/AtomicSphere';
 import { authFetch } from '../../lib/firebase';
 import type {
   BrowserAuditEntry,
@@ -84,12 +89,68 @@ async function apiJson<T>(url: string, init?: RequestInit): Promise<{ ok: boolea
   return { ok: res.ok, status: res.status, data };
 }
 
+interface AgentTaskView {
+  id: string;
+  objective: string;
+  status: 'running' | 'completed' | 'paused' | 'requires_confirmation' | 'blocked' | 'stopped' | 'failed';
+  summary: string;
+  steps: Array<{ id: string; label: string; status: string; detail: string; url?: string }>;
+  sources: Array<{ title: string; url: string; domain: string }>;
+  uncertainties?: string[];
+  confirmationRequiredAction?: string | null;
+}
+
+const GOOGLE_VERTICALS: Array<{ id: 'all' | 'images' | 'videos' | 'news' | 'maps' | 'shopping'; label: string }> = [
+  { id: 'all', label: 'All' },
+  { id: 'images', label: 'Images' },
+  { id: 'videos', label: 'Videos' },
+  { id: 'news', label: 'News' },
+  { id: 'maps', label: 'Maps' },
+  { id: 'shopping', label: 'Shopping' },
+];
+
+function buildGoogleVerticalUrl(
+  query: string,
+  vertical: 'all' | 'images' | 'videos' | 'news' | 'maps' | 'shopping' = 'all',
+): string {
+  const q = query.trim();
+  if (!q) return 'https://www.google.com/';
+  const encoded = encodeURIComponent(q);
+  switch (vertical) {
+    case 'images':
+      return `https://www.google.com/search?tbm=isch&q=${encoded}`;
+    case 'videos':
+      return `https://www.google.com/search?tbm=vid&q=${encoded}`;
+    case 'news':
+      return `https://www.google.com/search?tbm=nws&q=${encoded}`;
+    case 'maps':
+      return `https://www.google.com/maps/search/${encoded}`;
+    case 'shopping':
+      return `https://www.google.com/search?tbm=shop&q=${encoded}`;
+    default:
+      return `https://www.google.com/search?q=${encoded}`;
+  }
+}
+
+const WORKSPACE_MODULES: Array<{ id: string; label: string; desc: string }> = [
+  { id: 'home', label: 'AI Sphere Home', desc: 'Voice & atomic sphere hub' },
+  { id: 'chat', label: 'Chat', desc: 'Full VISION conversations' },
+  { id: 'memory', label: 'Memory', desc: 'Long-term memory bank' },
+  { id: 'integrations', label: 'Integrations', desc: 'Spotify, APIs & desktop control' },
+  { id: 'studio', label: 'Studio', desc: 'Autonomous Evolution Engine' },
+  { id: 'education', label: 'Education', desc: 'Study & research workspace' },
+  { id: 'notifications', label: 'Alerts', desc: 'Notifications & reminders' },
+  { id: 'connect', label: 'Connect', desc: 'Remote device hub' },
+  { id: 'settings', label: 'Settings', desc: 'Voice, models, secrets & UI' },
+];
+
 export interface BrowserWorkspaceProps {
   embedded?: boolean;
   expanded?: boolean;
   onToggleExpand?: () => void;
   onClosePanel?: () => void;
   focusTabId?: string | null;
+  onOpenWorkspaceModule?: (section: string) => void;
 }
 
 export const BrowserWorkspace: React.FC<BrowserWorkspaceProps> = ({
@@ -98,6 +159,7 @@ export const BrowserWorkspace: React.FC<BrowserWorkspaceProps> = ({
   onToggleExpand,
   onClosePanel,
   focusTabId = null,
+  onOpenWorkspaceModule,
 }) => {
   const [status, setStatus] = useState<BrowserRuntimeStatus | null>(null);
   const [profiles, setProfiles] = useState<BrowserProfile[]>([]);
@@ -147,6 +209,21 @@ export const BrowserWorkspace: React.FC<BrowserWorkspaceProps> = ({
     message: string;
   } | null>(null);
   const [actionFeedback, setActionFeedback] = useState<string | null>(null);
+
+  // Desktop-first Browser Controls & Comet Agent State
+  const [findOpen, setFindOpen] = useState(false);
+  const [findQuery, setFindQuery] = useState('');
+  const [sideWidth, setSideWidth] = useState(360);
+  const [appMenuOpen, setAppMenuOpen] = useState(false);
+  const [showSphereOnNewTab, setShowSphereOnNewTab] = useState(true);
+  const [selectedHistoryIds, setSelectedHistoryIds] = useState<string[]>([]);
+  const [editingBookmarkId, setEditingBookmarkId] = useState<string | null>(null);
+  const [editBookmarkTitle, setEditBookmarkTitle] = useState('');
+  const [editBookmarkFolder, setEditBookmarkFolder] = useState('');
+  const [agentInput, setAgentInput] = useState('');
+  const [agentBusy, setAgentBusy] = useState(false);
+  const [activeAgentTask, setActiveAgentTask] = useState<AgentTaskView | null>(null);
+  const [pendingAgentObjective, setPendingAgentObjective] = useState<string | null>(null);
 
   const activeTab = useMemo(
     () => tabs.find((t) => t.id === activeTabId) ?? tabs[0] ?? null,
@@ -438,6 +515,149 @@ export const BrowserWorkspace: React.FC<BrowserWorkspaceProps> = ({
     [replaceTab],
   );
 
+  const handleDuplicateTab = useCallback(
+    async (tabId: string) => {
+      const res = await apiJson<{ ok: boolean; tab?: BrowserTab }>(
+        `/api/browser/tabs/${encodeURIComponent(tabId)}/duplicate`,
+        { method: 'POST' },
+      );
+      if (res.ok && res.data.tab) {
+        setTabs((prev) => [...prev, res.data.tab!]);
+        setActiveTabId(res.data.tab.id);
+        setStatusNotice(`Duplicated tab: ${res.data.tab.title}`);
+      }
+    },
+    [],
+  );
+
+  const handleEmergencyStop = useCallback(async () => {
+    await Promise.all([
+      apiJson('/api/browser/agent/stop', {
+        method: 'POST',
+        body: JSON.stringify({ profileId: activeProfileId || undefined }),
+      }),
+      apiJson('/api/browser/automation/pause', {
+        method: 'POST',
+        body: JSON.stringify({ profileId: activeProfileId || undefined }),
+      }),
+    ]);
+    setAutomationPaused(true);
+    setAgentBusy(false);
+    setActiveAgentTask((prev) =>
+      prev && prev.status === 'running' ? { ...prev, status: 'stopped', summary: 'Stopped by Emergency Stop.' } : prev,
+    );
+    setStatusNotice('Emergency Stop activated — autonomous actions paused and manual control restored.');
+    await refreshAux();
+  }, [activeProfileId, refreshAux]);
+
+  const handleRunAgentTask = useCallback(
+    async (objectiveRaw: string, userConfirmed = false) => {
+      const objective = objectiveRaw.trim();
+      if (!objective) return;
+      setAgentBusy(true);
+      setPendingAgentObjective(null);
+      setSideOpen(true);
+      setSideTab('ask');
+      try {
+        const res = await apiJson<{ ok: boolean; task?: AgentTaskView; error?: string }>(
+          '/api/browser/agent/run',
+          {
+            method: 'POST',
+            body: JSON.stringify({
+              profileId: activeProfileId || undefined,
+              sessionId: activeSessionId || undefined,
+              activeTabId: activeTab?.id ?? null,
+              objective,
+              userConfirmed,
+            }),
+          },
+        );
+        if (res.data.task) {
+          setActiveAgentTask(res.data.task);
+          if (res.data.task.status === 'requires_confirmation') {
+            setPendingAgentObjective(objective);
+          }
+          setMessages((prev) => [
+            ...prev,
+            { id: `u_${Date.now()}`, role: 'user', text: `Agent: ${objective}` },
+            {
+              id: `a_${Date.now() + 1}`,
+              role: 'assistant',
+              text: res.data.task!.summary,
+              meta: `Agent task · ${res.data.task!.status.replace(/_/g, ' ')}`,
+              warning: res.data.task!.uncertainties?.length ? res.data.task!.uncertainties[0] : null,
+            },
+          ]);
+          await loadAll(activeProfileId || undefined);
+        } else if (!res.ok) {
+          setBannerError(res.data.error || 'Agent task failed.');
+        }
+      } finally {
+        setAgentBusy(false);
+      }
+    },
+    [activeProfileId, activeSessionId, activeTab?.id, loadAll],
+  );
+
+  const handleSaveBookmarkEdit = useCallback(async (id: string) => {
+    const res = await apiJson<{ ok: boolean; bookmark?: BrowserBookmark }>(
+      `/api/browser/bookmarks/${encodeURIComponent(id)}`,
+      {
+        method: 'PATCH',
+        body: JSON.stringify({
+          title: editBookmarkTitle.trim(),
+          folder: editBookmarkFolder.trim() || 'General',
+        }),
+      },
+    );
+    if (res.ok && res.data.bookmark) {
+      setBookmarks((prev) => prev.map((b) => (b.id === id ? res.data.bookmark! : b)));
+      setEditingBookmarkId(null);
+    }
+  }, [editBookmarkFolder, editBookmarkTitle]);
+
+  const handleDeleteSelectedHistory = useCallback(async () => {
+    if (selectedHistoryIds.length === 0) return;
+    const res = await apiJson<{ ok: boolean }>('/api/browser/history/delete-selected', {
+      method: 'POST',
+      body: JSON.stringify({ profileId: activeProfileId, ids: selectedHistoryIds }),
+    });
+    if (res.ok) {
+      setHistory((prev) => prev.filter((h) => !selectedHistoryIds.includes(h.id)));
+      setSelectedHistoryIds([]);
+      setStatusNotice(`Removed ${selectedHistoryIds.length} history item(s).`);
+    }
+  }, [activeProfileId, selectedHistoryIds]);
+
+  const startResizeSidePanel = useCallback((e: React.MouseEvent) => {
+    e.preventDefault();
+    const onMove = (ev: MouseEvent) => {
+      const next = Math.min(540, Math.max(300, window.innerWidth - ev.clientX));
+      setSideWidth(next);
+    };
+    const onUp = () => {
+      window.removeEventListener('mousemove', onMove);
+      window.removeEventListener('mouseup', onUp);
+    };
+    window.addEventListener('mousemove', onMove);
+    window.addEventListener('mouseup', onUp);
+  }, []);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const ctrl = e.ctrlKey || e.metaKey;
+      if (ctrl && e.shiftKey && e.key.toLowerCase() === 'escape') {
+        e.preventDefault();
+        void handleEmergencyStop();
+      } else if (ctrl && e.key.toLowerCase() === 'f' && !embedded) {
+        e.preventDefault();
+        setFindOpen(true);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [embedded, handleEmergencyStop]);
+
   const handleStep = useCallback(
     async (direction: 'back' | 'forward' | 'reload') => {
       if (!activeTab) return;
@@ -616,6 +836,19 @@ export const BrowserWorkspace: React.FC<BrowserWorkspaceProps> = ({
 
   const snap = activeTab?.snapshot ?? null;
   const isLoading = activeTab ? loadingTabId === activeTab.id : false;
+  const zoomPercent = settings?.zoomPercent ?? 100;
+  const findMatchCount = useMemo(() => {
+    const q = findQuery.trim().toLowerCase();
+    if (!q || !snap?.content) return 0;
+    const hay = snap.content.toLowerCase();
+    let count = 0;
+    let idx = 0;
+    while ((idx = hay.indexOf(q, idx)) !== -1) {
+      count += 1;
+      idx += q.length;
+    }
+    return count;
+  }, [findQuery, snap?.content]);
 
   return (
     <div className="flex h-full flex-col bg-[#050507] text-[#F4F3F8]">
@@ -640,7 +873,23 @@ export const BrowserWorkspace: React.FC<BrowserWorkspaceProps> = ({
               ) : (
                 <Globe className="h-3 w-3 shrink-0 text-[#8B86A0]" />
               )}
+              {tab.groupName && (
+                <span className="shrink-0 rounded bg-violet-500/20 px-1 py-0.5 text-[9px] text-violet-200">
+                  {tab.groupName}
+                </span>
+              )}
               <span className="flex-1 truncate">{tab.title || 'New Tab'}</span>
+              <button
+                type="button"
+                title="Duplicate tab"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  void handleDuplicateTab(tab.id);
+                }}
+                className="rounded p-0.5 text-[#8B86A0] opacity-0 transition group-hover:opacity-100 hover:text-white"
+              >
+                <Copy className="h-2.5 w-2.5" />
+              </button>
               <button
                 type="button"
                 title={tab.pinned ? 'Unpin tab' : 'Pin tab'}
@@ -701,6 +950,19 @@ export const BrowserWorkspace: React.FC<BrowserWorkspaceProps> = ({
           >
             {automationPaused ? <Play className="h-3 w-3" /> : <Pause className="h-3 w-3" />}
             <span>{automationPaused ? 'Paused' : 'Manual'}</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => void handleEmergencyStop()}
+            title="Emergency Stop (Ctrl+Shift+Esc) — halts AI agent tasks & pauses automation"
+            className={`inline-flex h-7 items-center gap-1 rounded-md border px-2 text-[10px] font-medium transition ${
+              automationPaused
+                ? 'border-red-500/60 bg-red-900/45 text-red-100'
+                : 'border-red-500/35 bg-red-950/25 text-red-300 hover:bg-red-900/40'
+            }`}
+          >
+            <Square className="h-2.5 w-2.5 fill-current" />
+            <span className="hidden sm:inline">Stop</span>
           </button>
           <span
             className="hidden sm:inline-flex items-center gap-1.5 rounded-md border border-white/[0.08] bg-[#0C0B12] px-2 py-1 text-[10px] font-medium text-[#9893AB]"
@@ -791,7 +1053,7 @@ export const BrowserWorkspace: React.FC<BrowserWorkspaceProps> = ({
             type="text"
             value={omnibox}
             onChange={(e) => setOmnibox(e.target.value)}
-            placeholder="Search the live web or enter a URL (e.g. wikipedia.org)"
+            placeholder="Search Google or enter a URL (e.g. wikipedia.org)"
             className="h-9 w-full bg-transparent text-xs text-[#F4F3F8] placeholder-[#8B86A0] focus:outline-none"
           />
           {activeTab && activeTab.url !== 'vision://newtab' && (
@@ -807,6 +1069,87 @@ export const BrowserWorkspace: React.FC<BrowserWorkspaceProps> = ({
             </button>
           )}
         </form>
+
+        <div className="hidden lg:flex items-center gap-0.5 rounded-lg border border-white/[0.08] bg-[#0C0B12] px-1">
+          <button
+            type="button"
+            onClick={() => {
+              const next = Math.max(75, zoomPercent - 10);
+              void apiJson<{ ok: boolean; settings: BrowserSettings }>('/api/browser/settings', {
+                method: 'PUT',
+                body: JSON.stringify({ profileId: activeProfileId, zoomPercent: next }),
+              }).then((r) => r.ok && r.data.settings && setSettings(r.data.settings));
+            }}
+            className="px-1.5 text-xs text-[#9893AB] hover:text-white"
+            title="Zoom out"
+          >
+            -
+          </button>
+          <span className="text-[10px] text-[#C9C4DC] min-w-[30px] text-center">{zoomPercent}%</span>
+          <button
+            type="button"
+            onClick={() => {
+              const next = Math.min(150, zoomPercent + 10);
+              void apiJson<{ ok: boolean; settings: BrowserSettings }>('/api/browser/settings', {
+                method: 'PUT',
+                body: JSON.stringify({ profileId: activeProfileId, zoomPercent: next }),
+              }).then((r) => r.ok && r.data.settings && setSettings(r.data.settings));
+            }}
+            className="px-1.5 text-xs text-[#9893AB] hover:text-white"
+            title="Zoom in"
+          >
+            +
+          </button>
+        </div>
+
+        <button
+          type="button"
+          onClick={() => setFindOpen((v) => !v)}
+          title="Find in page (Ctrl+F)"
+          className={`flex h-8 w-8 items-center justify-center rounded-lg border transition ${
+            findOpen
+              ? 'border-violet-500/50 bg-violet-600/20 text-violet-200'
+              : 'border-white/[0.08] bg-[#0C0B12] text-[#9893AB] hover:text-white'
+          }`}
+        >
+          <Search className="h-3.5 w-3.5" />
+        </button>
+
+        {onOpenWorkspaceModule && (
+          <div className="relative">
+            <button
+              type="button"
+              onClick={() => setAppMenuOpen((v) => !v)}
+              title="Open VISION modules"
+              className="flex h-8 w-8 items-center justify-center rounded-lg border border-white/[0.08] bg-[#0C0B12] text-[#9893AB] hover:border-violet-500/40 hover:text-white"
+            >
+              <Grid className="h-3.5 w-3.5" />
+            </button>
+            {appMenuOpen && (
+              <div className="absolute right-0 top-10 z-50 w-64 rounded-xl border border-white/[0.12] bg-[#0A0812] p-2 shadow-2xl">
+                <div className="px-2 pb-1.5 text-[10px] font-semibold uppercase tracking-wider text-[#8B86A0]">
+                  VISION Modules
+                </div>
+                <div className="grid gap-1">
+                  {WORKSPACE_MODULES.map((m) => (
+                    <button
+                      key={m.id}
+                      type="button"
+                      onClick={() => {
+                        setAppMenuOpen(false);
+                        onOpenWorkspaceModule(m.id);
+                      }}
+                      className="flex flex-col rounded-lg px-2.5 py-1.5 text-left hover:bg-violet-600/20"
+                    >
+                      <span className="text-xs font-medium text-[#F4F3F8]">{m.label}</span>
+                      <span className="text-[10px] text-[#8B86A0]">{m.desc}</span>
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+          </div>
+        )}
 
         <select
           value={activeProfileId}
@@ -838,6 +1181,31 @@ export const BrowserWorkspace: React.FC<BrowserWorkspaceProps> = ({
           <span className="hidden sm:inline">Assistant</span>
         </button>
       </div>
+
+      {findOpen && (
+        <div className="flex h-9 shrink-0 items-center gap-2 border-b border-violet-500/25 bg-[#0B0914] px-3 text-xs">
+          <Search className="h-3.5 w-3.5 text-violet-400" />
+          <input
+            value={findQuery}
+            onChange={(e) => setFindQuery(e.target.value)}
+            placeholder="Find in current page..."
+            className="h-6 w-64 rounded border border-white/[0.1] bg-[#050507] px-2 text-xs focus:border-violet-500/60 focus:outline-none"
+          />
+          <span className="text-[11px] text-[#9893AB]">
+            {findQuery.trim() ? `${findMatchCount} match${findMatchCount === 1 ? '' : 'es'}` : 'Type to search text'}
+          </span>
+          <button
+            type="button"
+            onClick={() => {
+              setFindOpen(false);
+              setFindQuery('');
+            }}
+            className="ml-auto rounded p-1 text-[#8B86A0] hover:text-white"
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
+        </div>
+      )}
 
       {bannerError && (
         <div className="flex items-center justify-between gap-3 border-b border-red-500/30 bg-red-950/40 px-4 py-2 text-xs text-red-200">
@@ -872,12 +1240,18 @@ export const BrowserWorkspace: React.FC<BrowserWorkspaceProps> = ({
           ) : !snap || snap.kind === 'home' ? (
             <div className="mx-auto flex max-w-4xl flex-col gap-8 px-6 py-12">
               <div className="flex flex-col items-center gap-4 text-center">
-                <div className="flex h-12 w-12 items-center justify-center rounded-2xl border border-violet-500/35 bg-violet-600/15">
-                  <Compass className="h-6 w-6 text-violet-300" />
-                </div>
+                {showSphereOnNewTab && !embedded ? (
+                  <div className="relative h-28 w-28">
+                    <AtomicSphere emotion="calmness" state={agentBusy ? 'thinking' : 'idle'} variant="compact" />
+                  </div>
+                ) : (
+                  <div className="flex h-12 w-12 items-center justify-center rounded-2xl border border-violet-500/35 bg-violet-600/15">
+                    <Compass className="h-6 w-6 text-violet-300" />
+                  </div>
+                )}
                 <h1 className="text-2xl font-semibold tracking-tight">VISION Browser</h1>
                 <p className="max-w-lg text-xs leading-relaxed text-[#9893AB]">
-                  Search the live web, inspect articles without iframe restrictions, and ask grounded questions right beside every page.
+                  Google-powered search, Safe Live Reader preview in this cloud sandbox, and a built-in AI browsing assistant synced with your standalone Windows Chromium app.
                 </p>
                 <form
                   className="mt-2 flex w-full max-w-xl gap-2"
@@ -892,16 +1266,38 @@ export const BrowserWorkspace: React.FC<BrowserWorkspaceProps> = ({
                   <input
                     value={homeQuery}
                     onChange={(e) => setHomeQuery(e.target.value)}
-                    placeholder="Search news, research, docs, or enter a URL..."
+                    placeholder="Search Google, ask a research question, or enter a URL..."
                     className="h-11 flex-1 rounded-xl border border-white/[0.1] bg-[#0C0B12] px-4 text-sm text-[#F4F3F8] placeholder-[#8B86A0] focus:border-violet-500/60 focus:outline-none"
                   />
                   <button
                     type="submit"
                     className="h-11 rounded-xl bg-violet-600 px-5 text-xs font-medium text-white hover:bg-violet-500"
                   >
-                    Browse
+                    Search
                   </button>
                 </form>
+                <div className="flex flex-wrap items-center justify-center gap-1.5">
+                  {GOOGLE_VERTICALS.map((v) => (
+                    <a
+                      key={v.id}
+                      href={buildGoogleVerticalUrl(homeQuery || omnibox, v.id)}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="rounded-md border border-white/[0.08] bg-[#0C0B12] px-2.5 py-1 text-[11px] text-[#C9C4DC] hover:border-violet-500/45 hover:text-white"
+                    >
+                      Google {v.label}
+                    </a>
+                  ))}
+                  {!embedded && (
+                    <button
+                      type="button"
+                      onClick={() => setShowSphereOnNewTab((v) => !v)}
+                      className="rounded-md border border-white/[0.08] bg-[#08070D] px-2.5 py-1 text-[11px] text-[#8B86A0] hover:text-white"
+                    >
+                      {showSphereOnNewTab ? 'Hide Sphere' : 'Show Sphere'}
+                    </button>
+                  )}
+                </div>
               </div>
 
               {/* Bookmarks Grid */}
@@ -995,14 +1391,25 @@ export const BrowserWorkspace: React.FC<BrowserWorkspaceProps> = ({
                     Source: {snap.domain} · {snap.searchResults?.length ?? 0} result(s)
                   </p>
                 </div>
-                <button
-                  type="button"
-                  onClick={() => void handleSummarize()}
-                  className="flex items-center gap-1.5 rounded-lg border border-violet-500/40 bg-violet-600/20 px-3 py-1.5 text-xs text-violet-200 hover:bg-violet-600/30"
-                >
-                  <Sparkles className="h-3.5 w-3.5" />
-                  Summarize
-                </button>
+                <div className="flex items-center gap-2">
+                  <a
+                    href={buildGoogleVerticalUrl(snap.title.replace(/^Search:\s*/i, ''), 'all')}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="flex items-center gap-1.5 rounded-lg border border-white/[0.1] bg-[#0C0B12] px-3 py-1.5 text-xs text-[#E2DFEC] hover:border-violet-500/45"
+                  >
+                    <ExternalLink className="h-3.5 w-3.5" />
+                    Open in Google
+                  </a>
+                  <button
+                    type="button"
+                    onClick={() => void handleSummarize()}
+                    className="flex items-center gap-1.5 rounded-lg border border-violet-500/40 bg-violet-600/20 px-3 py-1.5 text-xs text-violet-200 hover:bg-violet-600/30"
+                  >
+                    <Sparkles className="h-3.5 w-3.5" />
+                    Summarize
+                  </button>
+                </div>
               </div>
               {snap.excerpt && (
                 <div className="mb-5 rounded-xl border border-violet-500/25 bg-violet-950/20 p-3.5 text-xs leading-relaxed text-[#F4F3F8]">
@@ -1131,9 +1538,18 @@ export const BrowserWorkspace: React.FC<BrowserWorkspaceProps> = ({
           )}
         </div>
 
-        {/* Collapsible AI Side Panel */}
+        {/* Collapsible & Resizable AI Side Panel */}
         {sideOpen && (
-          <aside className="flex w-[340px] shrink-0 flex-col border-l border-white/[0.08] bg-[#08070D]">
+          <>
+            <div
+              onMouseDown={startResizeSidePanel}
+              title="Drag to resize Assistant panel"
+              className="w-1 shrink-0 cursor-col-resize bg-transparent transition hover:bg-violet-500/50"
+            />
+            <aside
+              style={{ width: `${sideWidth}px` }}
+              className="flex shrink-0 flex-col border-l border-white/[0.08] bg-[#08070D]"
+            >
             <div className="grid grid-cols-7 border-b border-white/[0.08] bg-[#07060B] text-[9px] font-medium">
               {(
                 [
@@ -1304,7 +1720,87 @@ export const BrowserWorkspace: React.FC<BrowserWorkspaceProps> = ({
                       <ShoppingBag className="h-3 w-3" />
                     </button>
                   </form>
+                  <form
+                    className="flex gap-1"
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      const obj = agentInput.trim();
+                      if (!obj) return;
+                      setAgentInput('');
+                      void handleRunAgentTask(obj, false);
+                    }}
+                  >
+                    <input
+                      value={agentInput}
+                      onChange={(e) => setAgentInput(e.target.value)}
+                      placeholder="Autonomous agent task (e.g. find arXiv papers)..."
+                      className="h-7 flex-1 rounded-md border border-violet-500/30 bg-[#050507] px-2 text-[10px] focus:border-violet-500/60 focus:outline-none"
+                    />
+                    <button
+                      type="submit"
+                      disabled={agentBusy}
+                      className="rounded-md bg-violet-600 px-2.5 text-[10px] font-medium text-white hover:bg-violet-500 disabled:opacity-40"
+                    >
+                      Run
+                    </button>
+                  </form>
                 </div>
+
+                {pendingAgentObjective && (
+                  <div className="m-2.5 rounded-lg border border-red-500/45 bg-red-950/35 p-2.5 text-[11px] text-red-100">
+                    <div className="font-semibold">Confirmation Required</div>
+                    <p className="mt-1 text-[10px] text-red-100/90">
+                      &ldquo;{pendingAgentObjective}&rdquo; involves a sensitive or irreversible action. Approve only to prepare links/research — final checkout or sending stays manual.
+                    </p>
+                    <div className="mt-2 flex gap-2">
+                      <button
+                        type="button"
+                        onClick={() => void handleRunAgentTask(pendingAgentObjective, true)}
+                        className="rounded bg-red-600 px-2.5 py-1 font-medium text-white hover:bg-red-500"
+                      >
+                        Approve Safe Prep
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setPendingAgentObjective(null)}
+                        className="rounded border border-white/15 px-2.5 py-1 hover:bg-white/5"
+                      >
+                        Cancel
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                {activeAgentTask && (
+                  <div className="mx-2.5 mt-2 rounded-lg border border-violet-500/30 bg-[#0E0C18] p-2.5 text-[10px]">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="truncate font-semibold text-violet-200">{activeAgentTask.objective}</span>
+                      <span className="shrink-0 rounded bg-white/10 px-1.5 py-0.5 uppercase tracking-wide text-[9px]">
+                        {activeAgentTask.status.replace(/_/g, ' ')}
+                      </span>
+                    </div>
+                    <div className="mt-1.5 space-y-1">
+                      {activeAgentTask.steps.map((st) => (
+                        <div key={st.id} className="flex items-start gap-1.5 text-[#C9C4DC]">
+                          <span
+                            className={`mt-0.5 h-1.5 w-1.5 shrink-0 rounded-full ${
+                              st.status === 'completed'
+                                ? 'bg-emerald-400'
+                                : st.status === 'requires_confirmation'
+                                  ? 'bg-amber-400'
+                                  : st.status === 'blocked' || st.status === 'failed' || st.status === 'stopped'
+                                    ? 'bg-red-400'
+                                    : 'bg-violet-400'
+                            }`}
+                          />
+                          <span>
+                            <strong>{st.label}</strong> ({st.status}): {st.detail}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
 
                 {pendingAction && (
                   <div className="m-2.5 rounded-lg border border-amber-500/40 bg-amber-950/30 p-2.5 text-[11px] text-amber-100">
@@ -1387,27 +1883,75 @@ export const BrowserWorkspace: React.FC<BrowserWorkspaceProps> = ({
                   bookmarks.map((b) => (
                     <div
                       key={b.id}
-                      className="flex items-center gap-2 rounded-lg border border-white/[0.07] bg-[#0C0B12] p-2.5"
+                      className="rounded-lg border border-white/[0.07] bg-[#0C0B12] p-2.5"
                     >
-                      <button
-                        type="button"
-                        onClick={() => void handleNavigate(b.url)}
-                        className="min-w-0 flex-1 text-left"
-                      >
-                        <div className="truncate text-xs font-medium text-[#F4F3F8]">{b.title}</div>
-                        <div className="truncate text-[10px] text-[#8B86A0]">{b.url}</div>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          void apiJson(`/api/browser/bookmarks/${encodeURIComponent(b.id)}`, { method: 'DELETE' }).then(() =>
-                            setBookmarks((prev) => prev.filter((x) => x.id !== b.id)),
-                          );
-                        }}
-                        className="p-1 text-[#8B86A0] hover:text-red-400"
-                      >
-                        <Trash2 className="h-3.5 w-3.5" />
-                      </button>
+                      {editingBookmarkId === b.id ? (
+                        <div className="space-y-1.5">
+                          <input
+                            value={editBookmarkTitle}
+                            onChange={(e) => setEditBookmarkTitle(e.target.value)}
+                            className="h-7 w-full rounded border border-white/[0.1] bg-[#050507] px-2 text-xs"
+                          />
+                          <input
+                            value={editBookmarkFolder}
+                            onChange={(e) => setEditBookmarkFolder(e.target.value)}
+                            placeholder="Folder"
+                            className="h-7 w-full rounded border border-white/[0.1] bg-[#050507] px-2 text-xs"
+                          />
+                          <div className="flex gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => void handleSaveBookmarkEdit(b.id)}
+                              className="rounded bg-violet-600 px-2 py-1 text-[10px] text-white"
+                            >
+                              Save
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setEditingBookmarkId(null)}
+                              className="rounded border border-white/10 px-2 py-1 text-[10px]"
+                            >
+                              Cancel
+                            </button>
+                          </div>
+                        </div>
+                      ) : (
+                        <div className="flex items-center gap-2">
+                          <button
+                            type="button"
+                            onClick={() => void handleNavigate(b.url)}
+                            className="min-w-0 flex-1 text-left"
+                          >
+                            <div className="truncate text-xs font-medium text-[#F4F3F8]">{b.title}</div>
+                            <div className="truncate text-[10px] text-[#8B86A0]">
+                              {b.folder} · {b.url}
+                            </div>
+                          </button>
+                          <button
+                            type="button"
+                            title="Edit bookmark"
+                            onClick={() => {
+                              setEditingBookmarkId(b.id);
+                              setEditBookmarkTitle(b.title);
+                              setEditBookmarkFolder(b.folder || 'General');
+                            }}
+                            className="p-1 text-[#8B86A0] hover:text-violet-300"
+                          >
+                            <Pencil className="h-3 w-3" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              void apiJson(`/api/browser/bookmarks/${encodeURIComponent(b.id)}`, { method: 'DELETE' }).then(() =>
+                                setBookmarks((prev) => prev.filter((x) => x.id !== b.id)),
+                              );
+                            }}
+                            className="p-1 text-[#8B86A0] hover:text-red-400"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </button>
+                        </div>
+                      )}
                     </div>
                   ))
                 )}
@@ -1423,10 +1967,19 @@ export const BrowserWorkspace: React.FC<BrowserWorkspaceProps> = ({
                     placeholder="Filter history..."
                     className="h-8 flex-1 rounded-lg border border-white/[0.1] bg-[#050507] px-2.5 text-xs focus:border-violet-500/60 focus:outline-none"
                   />
+                  {selectedHistoryIds.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => void handleDeleteSelectedHistory()}
+                      className="h-8 rounded-lg border border-red-500/40 bg-red-950/35 px-2 text-[10px] font-medium text-red-200 hover:bg-red-950/55"
+                    >
+                      Del ({selectedHistoryIds.length})
+                    </button>
+                  )}
                   <button
                     type="button"
                     onClick={() => void handleClearHistory()}
-                    title="Clear history"
+                    title="Clear all history"
                     className="flex h-8 w-8 items-center justify-center rounded-lg border border-white/[0.08] bg-[#0C0B12] text-[#8B86A0] hover:text-red-400"
                   >
                     <Trash2 className="h-3.5 w-3.5" />
@@ -1436,17 +1989,34 @@ export const BrowserWorkspace: React.FC<BrowserWorkspaceProps> = ({
                   {history.length === 0 ? (
                     <p className="text-xs text-[#8B86A0]">History is empty.</p>
                   ) : (
-                    history.map((h) => (
-                      <button
-                        key={h.id}
-                        type="button"
-                        onClick={() => void handleNavigate(h.url)}
-                        className="block w-full rounded-lg border border-white/[0.06] bg-[#0C0B12] p-2 text-left hover:border-violet-500/40"
-                      >
-                        <div className="truncate text-xs text-[#F4F3F8]">{h.title}</div>
-                        <div className="truncate text-[10px] text-[#8B86A0]">{h.url}</div>
-                      </button>
-                    ))
+                    history.map((h) => {
+                      const checked = selectedHistoryIds.includes(h.id);
+                      return (
+                        <div
+                          key={h.id}
+                          className="flex items-start gap-2 rounded-lg border border-white/[0.06] bg-[#0C0B12] p-2 hover:border-violet-500/40"
+                        >
+                          <input
+                            type="checkbox"
+                            checked={checked}
+                            onChange={(e) => {
+                              setSelectedHistoryIds((prev) =>
+                                e.target.checked ? [...prev, h.id] : prev.filter((id) => id !== h.id),
+                              );
+                            }}
+                            className="mt-1 shrink-0"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => void handleNavigate(h.url)}
+                            className="min-w-0 flex-1 text-left"
+                          >
+                            <div className="truncate text-xs text-[#F4F3F8]">{h.title}</div>
+                            <div className="truncate text-[10px] text-[#8B86A0]">{h.url}</div>
+                          </button>
+                        </div>
+                      );
+                    })
                   )}
                 </div>
               </div>
@@ -1564,7 +2134,7 @@ export const BrowserWorkspace: React.FC<BrowserWorkspaceProps> = ({
                   <label className="block space-y-1 text-[11px]">
                     <span className="text-[#9893AB]">Default Search Engine</span>
                     <select
-                      value={settings?.defaultSearchEngine ?? 'freesearch'}
+                      value={settings?.defaultSearchEngine ?? 'google'}
                       onChange={(e) => {
                         const val = e.target.value as BrowserSettings['defaultSearchEngine'];
                         void apiJson<{ ok: boolean; settings: BrowserSettings }>('/api/browser/settings', {
@@ -1576,7 +2146,7 @@ export const BrowserWorkspace: React.FC<BrowserWorkspaceProps> = ({
                       }}
                       className="h-8 w-full rounded-md border border-white/[0.1] bg-[#050507] px-2 text-xs"
                     >
-                      <option value="freesearch">FreeSearch</option>
+                      <option value="google">Google Search (Default)</option>
                       <option value="duckduckgo">DuckDuckGo</option>
                       <option value="wikipedia">Wikipedia</option>
                     </select>
@@ -1686,7 +2256,7 @@ export const BrowserWorkspace: React.FC<BrowserWorkspaceProps> = ({
                   <p className="text-[11px] leading-relaxed text-[#9893AB]">{status?.honestSummary ?? 'Checking...'}</p>
                   <div className="grid grid-cols-2 gap-1.5 pt-2 text-[10px] text-[#C9C4DC]">
                     <div>Mode: <span className="text-violet-300">{status?.engineMode ?? '—'}</span></div>
-                    <div>FreeSearch: <span className="text-violet-300">{status?.freeSearchConfigured ? 'Active' : 'Fallback'}</span></div>
+                    <div>Search: <span className="text-violet-300">{status?.googleCseConfigured ? 'Google + CSE' : 'Google + Open'}</span></div>
                     <div>Chromium: <span className="text-violet-300">{status?.chromiumAvailable ? 'Available' : 'Not in sandbox'}</span></div>
                     <div>Kill Switch: <span className={status?.killSwitchEngaged ? 'text-red-400' : 'text-emerald-400'}>{status?.killSwitchEngaged ? 'Engaged' : 'Clear'}</span></div>
                   </div>
@@ -1722,6 +2292,7 @@ export const BrowserWorkspace: React.FC<BrowserWorkspaceProps> = ({
               </div>
             )}
           </aside>
+          </>
         )}
       </div>
     </div>

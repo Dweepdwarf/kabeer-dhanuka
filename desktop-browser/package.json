@@ -2,31 +2,37 @@
   "name": "vision-universal-browser",
   "productName": "VISION Browser",
   "version": "1.0.0",
-  "description": "Standalone Windows Electron + Chromium AI Browser synced with VISION backend.",
+  "description": "Standalone Windows Electron + Chromium AI Browser powered by Google Search and VISION intelligence.",
   "main": "main.cjs",
   "private": true,
   "scripts": {
     "start": "electron .",
-    "dist:win": "electron-builder --win nsis"
+    "dev": "electron .",
+    "dist:win": "electron-builder --win nsis --x64",
+    "pack": "electron-builder --dir"
   },
   "devDependencies": {
     "electron": "^35.0.0",
     "electron-builder": "^25.1.8"
   },
   "build": {
-    "appId": "ai.vision.universal-browser",
+    "appId": "ai.vision.browser",
     "productName": "VISION Browser",
+    "asar": true,
     "directories": {
       "output": "dist"
     },
     "files": [
       "main.cjs",
       "preload.cjs",
+      "autoUpdater.cjs",
       "shell.html",
       "shell.js",
+      "assets/**/*",
       "README.md"
     ],
     "win": {
+      "icon": "assets/icon.jpg",
       "target": [
         {
           "target": "nsis",
@@ -38,7 +44,17 @@
     },
     "nsis": {
       "oneClick": false,
-      "allowToChangeInstallationDirectory": true
-    }
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "deleteAppDataOnUninstall": false,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true
+    },
+    "publish": [
+      {
+        "provider": "generic",
+        "url": "https://updates.example.com/vision-browser/"
+      }
+    ]
   }
 }

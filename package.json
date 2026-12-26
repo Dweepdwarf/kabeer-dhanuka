@@ -9,7 +9,9 @@
     "start": "tsx server.ts",
     "preview": "vite preview",
     "clean": "rm -rf dist server.js",
-    "lint": "tsc --noEmit"
+    "lint": "tsc --noEmit",
+    "desktop:start": "npm --prefix desktop-browser start",
+    "desktop:dist:win": "npm --prefix desktop-browser run dist:win"
   },
   "dependencies": {
     "@google/genai": "^2.4.0",

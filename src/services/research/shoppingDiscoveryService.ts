@@ -2,8 +2,8 @@
  * JARVIS Shopping & Product Discovery Service (v2.0).
  *
  * Real multi-marketplace discovery across Indian retailers (Amazon India, Flipkart,
- * Myntra, AJIO, Croma, Reliance Digital) using targeted per-site FreeSearch queries
- * with strict hostname verification and zero fabricated data.
+ * Myntra, AJIO, Croma, Reliance Digital) using optional official Google Custom Search
+ * JSON API queries with strict hostname verification and direct store/Google Shopping links.
  *
  * Strict honesty & security rules:
  * - Never scrapes protected e-commerce pages or bypasses anti-bot controls.
@@ -21,8 +21,7 @@ import type {
   ShoppingSearchResponse,
 } from './researchTypes.ts';
 import { extractDomain, stripTagsSingleLine, validateExternalHttpUrl } from './security.ts';
-import { isFreeSearchConfigured } from './freeSearchProvider.ts';
-import { performWebSearch } from './webSearchService.ts';
+import { buildGoogleSearchUrl, isGoogleCseConfigured, performWebSearch } from './webSearchService.ts';
 
 export interface MarketplaceSpec {
   id: 'amazon' | 'flipkart' | 'myntra' | 'ajio' | 'croma' | 'reliance_digital';
@@ -229,6 +228,13 @@ export function buildIndianRetailerLinks(query: string, budgetInr: number | null
       note: 'Specs & comparison lookup (Indian market)',
     });
   }
+  links.unshift({
+    id: 'google_shopping',
+    name: 'Google Shopping',
+    url: buildGoogleSearchUrl(budgetInr ? `${cleanQ} under ${budgetInr} INR` : cleanQ, 'shopping'),
+    accessType: 'index',
+    note: 'Open live Google Shopping results directly in browser',
+  });
   return links;
 }
 
@@ -307,7 +313,7 @@ export async function discoverProducts(options: {
   const inferredBudget = options.filters?.budgetInr ?? options.budgetInr ?? parseBudgetInr(rawQuery);
   const cleanProductQuery = cleanShoppingQuery(rawQuery);
   const retailerSearchLinks = buildIndianRetailerLinks(cleanProductQuery, inferredBudget);
-  const freeSearchConfigured = isFreeSearchConfigured(scope);
+  const googleCseConfigured = isGoogleCseConfigured();
   const errors: string[] = [];
 
   if (!rawQuery) {
@@ -322,7 +328,7 @@ export async function discoverProducts(options: {
       blockedMerchants: [],
       honestyNote: 'Provide a product name or category to search.',
       providerUsed: 'links_only',
-      freeSearchConfigured,
+      googleCseConfigured,
       errors: ['Product query is required.'],
       accessedAt,
     };
@@ -351,30 +357,27 @@ export async function discoverProducts(options: {
   const collected: ShoppingProduct[] = [];
   const seenUrls = new Set<string>();
 
-  if (freeSearchConfigured) {
-    // Run targeted per-marketplace site: queries in parallel preferring brave/duckduckgo/google/yahoo
+  if (googleCseConfigured) {
+    // Run targeted per-marketplace site: queries via official Google Custom Search JSON API
     await Promise.all(
       targets.map(async (m) => {
         const siteQuery = `site:${m.domain} ${cleanProductQuery}${inferredBudget ? ` under ${inferredBudget}` : ''}`.trim();
         const res = await performWebSearch({
           query: siteQuery,
           category: 'shopping',
-          preferredProvider: 'freesearch',
+          preferredProvider: 'google_cse',
           region: region === 'IN' ? 'in-en' : 'wt-wt',
-          engines: 'brave,duckduckgo,google,yahoo',
           limit: 6,
           scopeKey: scope,
         }).catch(() => null);
 
         if (!res || !res.ok || res.results.length === 0) {
-          // Retry once without budget text in case site: + budget is too restrictive
           const retryRes = inferredBudget
             ? await performWebSearch({
                 query: `site:${m.domain} ${cleanProductQuery}`.trim(),
                 category: 'shopping',
-                preferredProvider: 'freesearch',
+                preferredProvider: 'google_cse',
                 region: region === 'IN' ? 'in-en' : 'wt-wt',
-                engines: 'brave,duckduckgo,google,yahoo',
                 limit: 6,
                 scopeKey: scope,
               }).catch(() => null)
@@ -414,7 +417,7 @@ export async function discoverProducts(options: {
               size: null,
               availabilityNote: `Confirm live price, size, and stock on ${m.name}.`,
               withinBudget: parsedPrice !== null && inferredBudget !== null ? parsedPrice <= inferredBudget : null,
-              sourceEngine: r.sourceEngine || 'FreeSearch',
+              sourceEngine: r.sourceEngine || 'Google Custom Search',
               accessedAt,
             });
           }
@@ -452,7 +455,7 @@ export async function discoverProducts(options: {
             size: null,
             availabilityNote: `Confirm live price, size, and stock on ${m.name}.`,
             withinBudget: parsedPrice !== null && inferredBudget !== null ? parsedPrice <= inferredBudget : null,
-            sourceEngine: r.sourceEngine || 'FreeSearch',
+            sourceEngine: r.sourceEngine || 'Google Custom Search',
             accessedAt,
           });
           addedForStore++;
@@ -461,7 +464,6 @@ export async function discoverProducts(options: {
       }),
     );
 
-    // Ensure returned list respects user-requested filters without dropping everything unfairly
     const filtered = applyShoppingFilters(collected, options.filters);
     const finalList = (filtered.length > 0 ? filtered : collected).slice(0, limit);
 
@@ -480,10 +482,10 @@ export async function discoverProducts(options: {
         blockedMerchants,
         appliedFilters: options.filters,
         honestyNote:
-          'Listings come from live search-engine indexes of each store. Prices, ratings, and availability shown from snippets are NOT live-verified — always confirm directly on the product page before buying.' +
+          'Listings come from official Google Custom Search indexes of each store. Prices, ratings, and availability shown from snippets are NOT live-verified — always confirm directly on the product page before buying.' +
           blockedNote,
-        providerUsed: 'freesearch',
-        freeSearchConfigured: true,
+        providerUsed: 'google_cse',
+        googleCseConfigured: true,
         errors,
         accessedAt,
       };
@@ -492,7 +494,6 @@ export async function discoverProducts(options: {
     merchantsQueried.forEach((n) => blockedMerchants.push(n));
   }
 
-  // Fallback honesty mode: do NOT dump irrelevant Wikipedia pages as fake products!
   return {
     ok: true,
     query: cleanProductQuery,
@@ -503,11 +504,11 @@ export async function discoverProducts(options: {
     merchantsQueried,
     blockedMerchants: blockedMerchants.length ? blockedMerchants : merchantsQueried,
     appliedFilters: options.filters,
-    honestyNote: freeSearchConfigured
-      ? `Search engines did not return verified direct product pages for "${cleanProductQuery}" on ${merchantsQueried.join(', ')} (marketplaces often limit automated indexing). Use the verified store search links below to browse live prices, ratings, and stock — VISION never invents products or prices.`
-      : 'FreeSearch API is not configured in Settings → Secrets, so live store listings cannot be queried directly. Use the verified retailer search links below — VISION never invents prices, ratings, or stock.',
+    honestyNote: googleCseConfigured
+      ? `Google Custom Search did not return verified direct product pages for "${cleanProductQuery}" on ${merchantsQueried.join(', ')}. Use the verified Google Shopping & store links below — VISION never invents products or prices.`
+      : 'Use the verified Google Shopping and retailer search links below to browse live prices, ratings, and stock directly in the browser (optional GOOGLE_CSE_API_KEY + GOOGLE_CSE_CX enables structured backend listings).',
     providerUsed: 'links_only',
-    freeSearchConfigured,
+    googleCseConfigured,
     errors,
     accessedAt,
   };

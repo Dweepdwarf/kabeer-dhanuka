@@ -1,9 +1,10 @@
 /**
- * JARVIS Global Live Web Search & Safe Webpage Reader.
+ * VISION Global Live Web Search & Safe Webpage Reader.
  *
- * Completely free, zero paid search APIs:
- *   1. Hosted FreeSearch API on Render (when FREESEARCH_BASE_URL & FREESEARCH_API_KEY are configured)
- *   2. Free open public APIs fallback (zero API keys required):
+ * Provider-independent architecture (zero FreeSearch, zero scraping, zero anti-bot bypass):
+ *   1. Direct browser search links default to genuine Google Search (`buildGoogleSearchUrl`).
+ *   2. Optional official Google Custom Search JSON API (when GOOGLE_CSE_API_KEY & GOOGLE_CSE_CX are set server-side).
+ *   3. Free open public APIs (zero API keys required):
  *      - Wikipedia MediaWiki API
  *      - Wikimedia Commons / REST API
  *      - DuckDuckGo Instant Answer JSON API
@@ -19,6 +20,7 @@
 
 import { guardUntrustedData } from '../pcControl/policyEngine.ts';
 import type {
+  GoogleCsePublicStatus,
   SearchCategory,
   SearchProviderId,
   WebpageReadResult,
@@ -36,11 +38,121 @@ import {
   validateExternalHttpUrl,
 } from './security.ts';
 import { recordCacheHit, recordProviderOutcome } from './providerHealthService.ts';
-import {
-  extractWithFreeSearch,
-  isFreeSearchConfigured,
-  searchFreeSearch,
-} from './freeSearchProvider.ts';
+
+export type GoogleSearchVertical = 'all' | 'images' | 'videos' | 'news' | 'maps' | 'shopping';
+
+/**
+ * Constructs a genuine Google Search URL for the selected vertical.
+ * Used directly by the desktop browser shell and chat search links.
+ */
+export function buildGoogleSearchUrl(
+  query: string,
+  vertical: GoogleSearchVertical = 'all',
+): string {
+  const q = encodeURIComponent((query || '').trim());
+  if (!q) return 'https://www.google.com/';
+  switch (vertical) {
+    case 'images':
+      return `https://www.google.com/search?tbm=isch&q=${q}`;
+    case 'videos':
+      return `https://www.google.com/search?tbm=vid&q=${q}`;
+    case 'news':
+      return `https://www.google.com/search?tbm=nws&q=${q}`;
+    case 'shopping':
+      return `https://www.google.com/search?tbm=shop&q=${q}`;
+    case 'maps':
+      return `https://www.google.com/maps/search/${q}`;
+    case 'all':
+    default:
+      return `https://www.google.com/search?q=${q}`;
+  }
+}
+
+export function isGoogleCseConfigured(): boolean {
+  return Boolean(process.env.GOOGLE_CSE_API_KEY?.trim() && process.env.GOOGLE_CSE_CX?.trim());
+}
+
+export function getGoogleCsePublicStatus(): GoogleCsePublicStatus {
+  const hasApiKey = Boolean(process.env.GOOGLE_CSE_API_KEY?.trim());
+  const hasCx = Boolean(process.env.GOOGLE_CSE_CX?.trim());
+  const configured = hasApiKey && hasCx;
+  return {
+    configured,
+    hasApiKey,
+    hasCx,
+    status: configured ? 'online' : 'unconfigured',
+    message: configured
+      ? 'Official Google Custom Search JSON API is configured server-side.'
+      : 'Browser searches use Google directly. Set optional GOOGLE_CSE_API_KEY and GOOGLE_CSE_CX on the server for structured AI web results alongside open public APIs.',
+  };
+}
+
+async function searchGoogleCse(options: {
+  query: string;
+  category: SearchCategory;
+  limit: number;
+  timeRange?: 'day' | 'week' | 'month' | 'year' | '';
+}): Promise<{ ok: boolean; results: WebSearchResult[]; error?: string }> {
+  const apiKey = process.env.GOOGLE_CSE_API_KEY?.trim();
+  const cx = process.env.GOOGLE_CSE_CX?.trim();
+  if (!apiKey || !cx) {
+    return { ok: false, results: [], error: 'Google Custom Search API is not configured.' };
+  }
+  const started = Date.now();
+  try {
+    const params = new URLSearchParams({
+      key: apiKey,
+      cx,
+      q: options.query,
+      num: String(Math.max(1, Math.min(options.limit, 10))),
+    });
+    if (options.timeRange === 'day') params.set('dateRestrict', 'd1');
+    else if (options.timeRange === 'week') params.set('dateRestrict', 'w1');
+    else if (options.timeRange === 'month') params.set('dateRestrict', 'm1');
+    else if (options.timeRange === 'year') params.set('dateRestrict', 'y1');
+    const url = `https://www.googleapis.com/customsearch/v1?${params.toString()}`;
+    const res = await fetchWithRetry(url, { headers: { Accept: 'application/json' } }, { timeoutMs: 8000, retries: 1 });
+    const latencyMs = Date.now() - started;
+    if (!res.ok) {
+      recordProviderOutcome('google_cse', { ok: false, latencyMs, error: `HTTP ${res.status}` });
+      return { ok: false, results: [], error: `Google Custom Search HTTP ${res.status}` };
+    }
+    const data = (await res.json()) as {
+      items?: Array<{
+        title?: string;
+        link?: string;
+        snippet?: string;
+        displayLink?: string;
+      }>;
+    };
+    const accessedAt = new Date().toISOString();
+    const results: WebSearchResult[] = [];
+    for (const item of data.items ?? []) {
+      const valid = validateExternalHttpUrl(item.link || '');
+      if (!valid || !item.title) continue;
+      results.push({
+        id: makeId('gcse', results.length, valid),
+        title: stripTagsSingleLine(item.title),
+        url: valid,
+        domain: extractDomain(valid),
+        snippet: stripTagsSingleLine(item.snippet || '').slice(0, 360),
+        publishedAt: null,
+        accessedAt,
+        provider: 'google_cse',
+        sourceEngine: 'Google Custom Search',
+        category: options.category,
+        credibility: classifyDomainCredibility(valid),
+        evidenceTier: 'search_snippet',
+      });
+    }
+    recordProviderOutcome('google_cse', { ok: true, latencyMs });
+    return { ok: results.length > 0, results };
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : 'Google Custom Search request failed.';
+    recordProviderOutcome('google_cse', { ok: false, latencyMs: Date.now() - started, error: msg });
+    return { ok: false, results: [], error: msg };
+  }
+}
 
 const searchCache = new TtlCache<WebSearchResponse>(5 * 60 * 1000, 120);
 const pageCache = new TtlCache<WebpageReadResult>(10 * 60 * 1000, 60);
@@ -503,7 +615,7 @@ export async function performWebSearch(options: {
   const preferred: SearchProviderId = options.preferredProvider || 'auto';
   const limit = Math.max(1, Math.min(options.limit ?? 12, 20));
   const accessedAt = new Date().toISOString();
-  const freeSearchConfigured = isFreeSearchConfigured(scope);
+  const googleCseConfigured = isGoogleCseConfigured();
 
   if (!query) {
     return {
@@ -518,92 +630,80 @@ export async function performWebSearch(options: {
       errorCode: 'no_results',
       cached: false,
       accessedAt,
-      freeSearchConfigured,
-      freeSearchReachable: false,
+      googleCseConfigured,
+      searchProviderConfigured: googleCseConfigured,
     };
   }
 
-  const cacheKey = `${scope}|${preferred}|${region}|${category}|${limit}|${options.timeRange || ''}|${options.mode || ''}|${options.engines || ''}|${options.preferRecent ? '1' : '0'}|${query.toLowerCase()}`;
+  const cacheKey = `${scope}|${preferred}|${region}|${category}|${limit}|${options.timeRange || ''}|${options.preferRecent ? '1' : '0'}|${query.toLowerCase()}`;
   if (!options.forceRefresh) {
     const hit = searchCache.get(cacheKey);
     if (hit) {
-      recordCacheHit(hit.providerUsed === 'freesearch' ? 'freesearch' : 'wikipedia');
+      recordCacheHit(hit.providerUsed === 'google_cse' ? 'google_cse' : 'wikipedia');
       return { ...hit, cached: true };
     }
   }
 
   const providersTried: string[] = [];
   const errors: string[] = [];
-  let freeSearchReachable = false;
-  let freeSearchErrorCode: WebSearchResponse['errorCode'] = null;
 
-  // Primary provider: hosted FreeSearch API on Render
-  if (preferred === 'freesearch' || (preferred === 'auto' && freeSearchConfigured)) {
-    providersTried.push('freesearch');
-    const fsFetchLimit = Math.min(Math.max(limit * 2, 12), 20);
-    const fsRes = await searchFreeSearch({
+  // 1. Optional official Google Custom Search JSON API (when configured server-side)
+  if (preferred === 'google_cse' || (preferred === 'auto' && googleCseConfigured)) {
+    providersTried.push('google_cse');
+    const gRes = await searchGoogleCse({
       query,
       category,
-      region,
-      maxResults: fsFetchLimit,
+      limit: Math.min(limit, 10),
       timeRange: options.timeRange,
-      mode: options.mode,
-      engines: options.engines,
-      instantAnswer: options.instantAnswer,
-      forceRefresh: options.forceRefresh,
-      scopeKey: scope,
     });
-    freeSearchReachable = fsRes.reachable;
-    freeSearchErrorCode = fsRes.errorCode;
-    if (fsRes.error) errors.push(fsRes.error);
-    if (fsRes.ok && (fsRes.results.length > 0 || fsRes.instantAnswer)) {
-      const relevantResults = filterAndRankWebResults(query, fsRes.results, limit, {
+    if (gRes.error) errors.push(gRes.error);
+    if (gRes.ok && gRes.results.length > 0) {
+      const relevantResults = filterAndRankWebResults(query, gRes.results, limit, {
         category,
         preferRecent: options.preferRecent,
       });
-      if (relevantResults.length > 0 || fsRes.instantAnswer) {
+      if (relevantResults.length > 0) {
         const payload: WebSearchResponse = {
           ok: true,
           query,
           category,
           region,
-          providerUsed: 'freesearch',
+          providerUsed: 'google_cse',
           providersTried,
           results: relevantResults,
-          instantAnswer: fsRes.instantAnswer,
+          instantAnswer: null,
           errors,
           errorCode: null,
-          cached: fsRes.cached,
+          cached: false,
           accessedAt,
-          freeSearchConfigured: true,
-          freeSearchReachable: true,
+          googleCseConfigured: true,
+          searchProviderConfigured: true,
         };
         searchCache.set(cacheKey, payload);
         return payload;
       }
-      errors.push('FreeSearch returned off-topic results for this query.');
     }
-    if (preferred === 'freesearch') {
+    if (preferred === 'google_cse') {
       return {
         ok: false,
         query,
         category,
         region,
-        providerUsed: 'freesearch',
+        providerUsed: 'google_cse',
         providersTried,
         results: [],
         instantAnswer: null,
-        errors: errors.length ? errors : ['FreeSearch API returned no results.'],
-        errorCode: fsRes.errorCode || 'no_results',
+        errors: errors.length ? errors : ['Google Custom Search returned no results.'],
+        errorCode: googleCseConfigured ? 'no_results' : 'unconfigured',
         cached: false,
         accessedAt,
-        freeSearchConfigured: fsRes.configured,
-        freeSearchReachable: fsRes.reachable,
+        googleCseConfigured,
+        searchProviderConfigured: googleCseConfigured,
       };
     }
   }
 
-  // Fallback to zero-key free public APIs when FreeSearch is unconfigured or temporarily unavailable
+  // 2. Zero-key free official public APIs (Wikipedia, Wikimedia, DDG Instant Answer, Hacker News, OpenAlex)
   providersTried.push('public');
   const pub = await searchPublicApis(query, category, limit);
   errors.push(...pub.errors);
@@ -619,11 +719,11 @@ export async function performWebSearch(options: {
       results: pub.results,
       instantAnswer: null,
       errors,
-      errorCode: freeSearchErrorCode,
+      errorCode: null,
       cached: false,
       accessedAt,
-      freeSearchConfigured,
-      freeSearchReachable,
+      googleCseConfigured,
+      searchProviderConfigured: googleCseConfigured,
     };
     searchCache.set(cacheKey, payload);
     return payload;
@@ -639,11 +739,11 @@ export async function performWebSearch(options: {
     results: [],
     instantAnswer: null,
     errors: errors.length ? errors : ['No search results returned from reachable sources.'],
-    errorCode: freeSearchErrorCode || 'no_results',
+    errorCode: 'no_results',
     cached: false,
     accessedAt,
-    freeSearchConfigured,
-    freeSearchReachable,
+    googleCseConfigured,
+    searchProviderConfigured: googleCseConfigured,
   };
 }
 
@@ -715,8 +815,7 @@ async function fetchWithValidatedRedirects(
  * Rejects private/loopback/IPv6-mapped hosts on initial URL and every redirect hop,
  * strips scripts/styles, and applies prompt-injection detection via `guardUntrustedData`.
  */
-export async function readWebpageSafely(rawUrl: string, scopeKey?: string): Promise<WebpageReadResult> {
-  const scope = (scopeKey || '').trim() || 'local_workspace';
+export async function readWebpageSafely(rawUrl: string, _scopeKey?: string): Promise<WebpageReadResult> {
   const accessedAt = new Date().toISOString();
   const validUrl = validateExternalHttpUrl(rawUrl);
   if (!validUrl) {
@@ -802,40 +901,6 @@ export async function readWebpageSafely(rawUrl: string, scopeKey?: string): Prom
     }
   } catch {
     // Fall back to standard HTML reader below
-  }
-
-  // Prefer hosted FreeSearch /extract when configured (for clean markdown/article extraction)
-  if (isFreeSearchConfigured(scope)) {
-    try {
-      const ext = await extractWithFreeSearch(validUrl, scope);
-      if (ext.ok && ext.content.length > 60) {
-        const maxChars = 14_000;
-        const finalContent = ext.content.slice(0, maxChars);
-        const guard = guardUntrustedData({ source: 'webpage', content: finalContent });
-        const payload: WebpageReadResult = {
-          ok: true,
-          url: validUrl,
-          domain,
-          title: (ext.title || domain).slice(0, 220),
-          author: ext.author,
-          publishedAt: ext.publishedAt,
-          accessedAt,
-          excerpt: finalContent.slice(0, 420),
-          content: finalContent,
-          headings: [],
-          wordCount: finalContent.split(/\s+/).length,
-          truncated: ext.content.length > maxChars,
-          injectionDetected: guard.injectionDetected,
-          injectionSignals: guard.signals,
-          credibility,
-          evidenceTier: 'verified_source',
-        };
-        pageCache.set(validUrl, payload);
-        return payload;
-      }
-    } catch {
-      // Fall back to direct guarded reader below
-    }
   }
 
   try {

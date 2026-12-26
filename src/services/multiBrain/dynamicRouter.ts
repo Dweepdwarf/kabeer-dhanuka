@@ -547,7 +547,7 @@ export function resolveDynamicRoute(params: {
     }
   }
 
-  // Live web search is integrated via FreeSearch API + public APIs fallback.
+  // Live web search is integrated via Google Search + optional Google CSE + public APIs.
   if (cls.requiresOsBridge && !capabilityGap) {
     capabilityGap =
       'Direct Windows desktop control and external communication tools are not connected yet; JARVIS will not claim to execute OS commands.';

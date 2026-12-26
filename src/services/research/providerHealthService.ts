@@ -19,7 +19,7 @@ interface MutableEntry {
 }
 
 const REGISTRY: MutableEntry[] = [
-  { id: 'freesearch', name: 'FreeSearch API (Render)', kind: 'meta_search', status: 'unconfigured', latencyMs: null, lastCheckedAt: null, lastSuccessAt: null, lastError: null, requests: 0, cacheHits: 0 },
+  { id: 'google_cse', name: 'Google Custom Search JSON API (optional)', kind: 'meta_search', status: 'unconfigured', latencyMs: null, lastCheckedAt: null, lastSuccessAt: null, lastError: null, requests: 0, cacheHits: 0 },
   { id: 'wikipedia', name: 'Wikipedia MediaWiki API', kind: 'public_api', status: 'online', latencyMs: null, lastCheckedAt: null, lastSuccessAt: null, lastError: null, requests: 0, cacheHits: 0 },
   { id: 'wikimedia', name: 'Wikimedia Commons API', kind: 'public_api', status: 'online', latencyMs: null, lastCheckedAt: null, lastSuccessAt: null, lastError: null, requests: 0, cacheHits: 0 },
   { id: 'duckduckgo', name: 'DuckDuckGo Instant Answer', kind: 'public_api', status: 'online', latencyMs: null, lastCheckedAt: null, lastSuccessAt: null, lastError: null, requests: 0, cacheHits: 0 },

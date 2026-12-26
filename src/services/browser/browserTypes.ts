@@ -27,7 +27,7 @@ export interface BrowserProfile {
   id: string;
   name: string;
   accentColor: string;
-  defaultSearchEngine: 'freesearch' | 'duckduckgo' | 'wikipedia';
+  defaultSearchEngine: 'google' | 'duckduckgo' | 'wikipedia';
   ownerScopeKey?: string;
   isDefault?: boolean;
   automationPaused?: boolean;
@@ -155,7 +155,8 @@ export interface BrowserRuntimeStatus {
   chromiumPath: string | null;
   playwrightHostConfigured: boolean;
   playwrightHostUrlMasked: string | null;
-  freeSearchConfigured: boolean;
+  googleCseConfigured: boolean;
+  defaultSearchEngine: 'google';
   electronPackagePresent: boolean;
   killSwitchEngaged: boolean;
   honestSummary: string;
@@ -172,7 +173,7 @@ export type BrowserAutomationAction =
 
 export interface BrowserSettings {
   profileId: string;
-  defaultSearchEngine: 'freesearch' | 'duckduckgo' | 'wikipedia';
+  defaultSearchEngine: 'google' | 'duckduckgo' | 'wikipedia';
   homepageUrl: string;
   restoreSessionsOnStartup: boolean;
   sidebarDefaultOpen: boolean;

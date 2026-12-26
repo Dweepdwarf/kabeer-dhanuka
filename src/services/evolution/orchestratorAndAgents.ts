@@ -13,8 +13,7 @@ import path from 'node:path';
 import { getLocalSqliteDb } from '../../db/sqliteStore.ts';
 import { appendAuditChainEntry } from '../pcControl/auditChain.ts';
 import { discoverIntegration } from '../integrations/integrationManager.ts';
-import { isFreeSearchConfigured } from '../research/freeSearchProvider.ts';
-import { performWebSearch } from '../research/webSearchService.ts';
+import { isGoogleCseConfigured, performWebSearch } from '../research/webSearchService.ts';
 import {
   getArchitectureSummary,
   getCodebaseIndex,
@@ -590,7 +589,7 @@ export async function researchTechnology(
   scopeKey = 'local_workspace',
 ): Promise<{
   query: string;
-  freeSearchConfigured: boolean;
+  googleCseConfigured: boolean;
   providerUsed: string;
   discovery: ReturnType<typeof discoverIntegration>;
   results: Array<{ title: string; url: string; snippet: string; domain: string; credibility: string }>;
@@ -600,11 +599,11 @@ export async function researchTechnology(
   if (!clean) throw new Error('Research query is required.');
 
   const discovery = discoverIntegration(clean);
-  const fsConfigured = isFreeSearchConfigured(scopeKey);
+  const cseConfigured = isGoogleCseConfigured();
   const notes: string[] = [];
 
-  if (!fsConfigured) {
-    notes.push('Hosted FreeSearch API is not configured; falling back to open public documentation/web APIs.');
+  if (!cseConfigured) {
+    notes.push('Optional Google Custom Search JSON API is not configured; using open public documentation/web APIs.');
   }
 
   let providerUsed = 'none';
@@ -636,7 +635,7 @@ export async function researchTechnology(
 
   return {
     query: clean,
-    freeSearchConfigured: fsConfigured,
+    googleCseConfigured: cseConfigured,
     providerUsed,
     discovery,
     results,
@@ -812,7 +811,7 @@ export async function runAcceptanceSelfTest(): Promise<AcceptanceSelfTestReport>
     steps,
     limitations: [
       'VISION cannot modify hosted AI model weights (only its own code, prompts, routing, and configuration).',
-      'Live web research depends on either hosted FreeSearch credentials or reachable open public APIs.',
+      'Live web research depends on reachable open public APIs or optional official Google Custom Search JSON API credentials.',
       'Promoting changes from an isolated workspace to live source files always requires explicit user approval.',
     ],
   };

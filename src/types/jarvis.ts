@@ -1,4 +1,5 @@
 export type NavSection =
+  | 'browser'
   | 'home'
   | 'chat'
   | 'education'

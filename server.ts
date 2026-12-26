@@ -185,18 +185,7 @@ import {
 } from './src/services/research/academicResearchService.ts';
 import { runResearchInvestigation } from './src/services/research/researchAgent.ts';
 import { discoverProducts } from './src/services/research/shoppingDiscoveryService.ts';
-import {
-  clearFreeSearchCaches,
-  extractWithFreeSearch,
-  getFreeSearchPublicStatus,
-  isFreeSearchConfigured,
-  listFreeSearchEngines,
-  probeFreeSearchHealth,
-  searchFreeSearchNews,
-  testFreeSearchConnection,
-  validateCustomHeaderName,
-  validateFreeSearchBaseUrl,
-} from './src/services/research/freeSearchProvider.ts';
+import { getGoogleCsePublicStatus } from './src/services/research/webSearchService.ts';
 import { type LiveChatSource } from './src/services/research/liveSearchContext.ts';
 import { runIntelligenceTurn } from './src/services/research/intelligenceEngine.ts';
 import type { ChatRichResult } from './src/types/jarvis.ts';
@@ -381,18 +370,13 @@ import {
   clearPersistedNeonUrl,
   clearScopeCredentials,
   credentialVault,
-  deletePersistedFreeSearchApiKeyOnly,
-  deletePersistedFreeSearchConfig,
   exportNonSecretConfig,
   getStorageModeInfo,
   getUserAiPreferences,
-  loadPersistedFreeSearchConfig,
   loadPersistedNeonUrl,
   resolveScopeKey,
-  savePersistedFreeSearchConfig,
   savePersistedNeonUrl,
   updateUserAiPreferences,
-  type StoredFreeSearchAuthScheme,
 } from './src/services/credentialStore.ts';
 import cookieParser from 'cookie-parser';
 import {
@@ -6733,8 +6717,8 @@ async function startServer() {
     res.status(data.ok || data.items.length > 0 ? 200 : 502).json(data);
   });
 
-  // --- JARVIS Global Search & Intelligence Engine (/api/v2/research/*) ---
-  // Primary: hosted FreeSearch API on Render (server-side secrets only) + free public APIs fallback.
+  // --- VISION Global Search & Intelligence Engine (/api/v2/research/*) ---
+  // Default browser search: Google Search. Backend structured research: optional official Google CSE + open public APIs + RSS.
 
   const makeOnlineSynthesizer = (req: AuthRequest) => {
     const cfg = getDualBrainConfig();
@@ -6782,21 +6766,21 @@ async function startServer() {
     };
   };
 
-  app.get('/api/v2/research/status', optionalAuth, (req: AuthRequest, res) => {
-    const scopeKey = getScopeFromReq(req);
+  app.get('/api/v2/research/status', optionalAuth, (_req: AuthRequest, res) => {
     const cfg = getDualBrainConfig();
     const vault = getResearchVaultSnapshot();
-    const fsStatus = getFreeSearchPublicStatus(scopeKey);
+    const cseStatus = getGoogleCsePublicStatus();
     const meta = getHealthSummaryMeta();
     res.json({
       ok: true,
       offlineLock: Boolean(cfg.offlineLock),
       aiMode: cfg.offlineLock ? 'offline' : cfg.mode,
+      defaultBrowserSearchEngine: 'google',
       providers: {
-        freesearch: fsStatus.configured,
+        google_cse: cseStatus.configured,
         public: true,
       },
-      freeSearch: fsStatus,
+      googleCse: cseStatus,
       unpaywallConfigured: Boolean((process.env.UNPAYWALL_EMAIL || '').trim()),
       academicSources: [
         'openalex',
@@ -6820,215 +6804,33 @@ async function startServer() {
     });
   });
 
-  // Read-only non-secret status summary (no API keys or Render URLs ever exposed)
-  app.get('/api/v2/research/config', optionalAuth, (req: AuthRequest, res) => {
+  // Read-only non-secret status summary
+  app.get('/api/v2/research/config', optionalAuth, (_req: AuthRequest, res) => {
     res.setHeader('Cache-Control', 'no-store');
     res.json({
       ok: true,
-      freeSearch: getFreeSearchPublicStatus(getScopeFromReq(req)),
+      defaultBrowserSearchEngine: 'google',
+      googleCse: getGoogleCsePublicStatus(),
       unpaywallConfigured: Boolean((process.env.UNPAYWALL_EMAIL || '').trim()),
     });
   });
 
-  // --- Authenticated FreeSearch API credential management (encrypted server vault) ---
-
-  app.get('/api/v2/research/freesearch/config', requireHostedAuthOrLocal, (req: AuthRequest, res) => {
-    res.setHeader('Cache-Control', 'no-store');
-    const scopeKey = getScopeFromReq(req);
-    res.json({
-      ok: true,
-      freeSearch: getFreeSearchPublicStatus(scopeKey),
-      storage: getStorageModeInfo(),
-    });
-  });
-
-  app.put('/api/v2/research/freesearch/config', requireHostedAuthOrLocal, (req: AuthRequest, res) => {
-    res.setHeader('Cache-Control', 'no-store');
-    const scopeKey = getScopeFromReq(req);
-    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as {
-      serviceUrl?: unknown;
-      apiKey?: unknown;
-      authScheme?: unknown;
-      customHeaderName?: unknown;
-    };
-
-    const existing = loadPersistedFreeSearchConfig(scopeKey);
-    let nextServiceUrl: string | undefined;
-    if (body.serviceUrl !== undefined && body.serviceUrl !== null && String(body.serviceUrl).trim() !== '') {
-      if (typeof body.serviceUrl !== 'string') {
-        res.status(400).json({ ok: false, connectionState: 'invalid_url', error: 'Service URL must be a string.' });
-        return;
-      }
-      const validated = validateFreeSearchBaseUrl(body.serviceUrl);
-      if (!validated) {
-        res.status(400).json({
-          ok: false,
-          connectionState: 'invalid_url',
-          error: 'Service URL must be a public https:// URL without embedded credentials or private/local hosts.',
-        });
-        return;
-      }
-      nextServiceUrl = validated;
-    }
-
-    let nextApiKey: string | undefined;
-    if (body.apiKey !== undefined && body.apiKey !== null && String(body.apiKey).trim() !== '') {
-      if (typeof body.apiKey !== 'string') {
-        res.status(400).json({ ok: false, error: 'API key must be a string.' });
-        return;
-      }
-      const trimmedKey = body.apiKey.trim();
-      if (trimmedKey.length < 4 || trimmedKey.length > 512) {
-        res.status(400).json({ ok: false, error: 'API key length must be between 4 and 512 characters.' });
-        return;
-      }
-      if (/[\r\n]/.test(trimmedKey)) {
-        res.status(400).json({ ok: false, error: 'API key contains invalid control characters.' });
-        return;
-      }
-      nextApiKey = trimmedKey;
-    }
-
-    const rawScheme =
-      typeof body.authScheme === 'string'
-        ? body.authScheme.trim().toLowerCase()
-        : existing?.authScheme || 'x-api-key';
-    if (rawScheme !== 'x-api-key' && rawScheme !== 'bearer' && rawScheme !== 'custom') {
-      res.status(400).json({
-        ok: false,
-        error: 'Authentication scheme must be x-api-key, bearer, or custom.',
-      });
-      return;
-    }
-    const authScheme: StoredFreeSearchAuthScheme = rawScheme;
-
-    let customHeaderName: string | null = null;
-    if (authScheme === 'custom') {
-      const candidate =
-        body.customHeaderName !== undefined
-          ? (typeof body.customHeaderName === 'string' ? body.customHeaderName : '')
-          : (existing?.customHeaderName || '');
-      const validHeader = validateCustomHeaderName(candidate);
-      if (!validHeader) {
-        res.status(400).json({
-          ok: false,
-          error: 'Custom header name must be 2–64 letters, digits, or hyphens and cannot be a restricted transport header.',
-        });
-        return;
-      }
-      customHeaderName = validHeader;
-    }
-
-    if (!nextServiceUrl && !nextApiKey && !existing?.baseUrl && !existing?.apiKey && body.authScheme === undefined) {
-      res.status(400).json({
-        ok: false,
-        connectionState: 'not_configured',
-        error: 'Provide a Service URL and/or API Key to save configuration.',
-      });
-      return;
-    }
-
-    savePersistedFreeSearchConfig(scopeKey, {
-      ...(nextServiceUrl ? { baseUrl: nextServiceUrl } : {}),
-      ...(nextApiKey ? { apiKey: nextApiKey } : {}),
-      authScheme,
-      customHeaderName,
-    });
-    clearFreeSearchCaches(scopeKey);
-
-    res.json({
-      ok: true,
-      freeSearch: getFreeSearchPublicStatus(scopeKey),
-      message: nextApiKey && !nextServiceUrl
-        ? 'API key updated and encrypted on the server.'
-        : 'FreeSearch configuration saved securely on the server.',
-    });
-  });
-
-  app.post('/api/v2/research/freesearch/test', requireHostedAuthOrLocal, async (req: AuthRequest, res) => {
-    res.setHeader('Cache-Control', 'no-store');
+  app.get('/api/v2/research/health', optionalAuth, (_req: AuthRequest, res) => {
     const cfg = getDualBrainConfig();
-    if (cfg.offlineLock) {
-      res.status(423).json({
-        ok: false,
-        connectionState: 'service_unavailable',
-        error: 'Offline Lock is enabled. Disable Offline Lock to test FreeSearch connectivity.',
-      });
-      return;
-    }
-    const scopeKey = getScopeFromReq(req);
-    const result = await testFreeSearchConnection(scopeKey);
-    res.json(result);
-  });
-
-  app.delete('/api/v2/research/freesearch/config', requireHostedAuthOrLocal, (req: AuthRequest, res) => {
-    res.setHeader('Cache-Control', 'no-store');
-    const scopeKey = getScopeFromReq(req);
-    const keyOnly = req.query.mode === 'key_only';
-    const removed = keyOnly
-      ? deletePersistedFreeSearchApiKeyOnly(scopeKey)
-      : deletePersistedFreeSearchConfig(scopeKey);
-    clearFreeSearchCaches(scopeKey);
-    res.json({
-      ok: true,
-      removed,
-      freeSearch: getFreeSearchPublicStatus(scopeKey),
-      message: keyOnly
-        ? 'Saved FreeSearch API key removed from the server vault.'
-        : 'Saved FreeSearch credentials removed from the server vault.',
-    });
-  });
-
-  app.get('/api/v2/research/health', optionalAuth, async (req: AuthRequest, res) => {
-    const scopeKey = getScopeFromReq(req);
-    const cfg = getDualBrainConfig();
-    const fsStatus = getFreeSearchPublicStatus(scopeKey);
-    const probe = cfg.offlineLock
-      ? {
-          configured: fsStatus.configured,
-          hasApiKey: fsStatus.hasApiKey,
-          reachable: false,
-          status: fsStatus.configured ? 'offline' : 'unconfigured',
-          connectionState: fsStatus.configured ? 'service_unavailable' : 'not_configured',
-          latencyMs: null,
-          engineCount: null,
-          errorCode: fsStatus.configured ? 'service_unavailable' : 'unconfigured',
-          message: 'Offline Lock active — live probes paused.',
-          checkedAtIso: new Date().toISOString(),
-        }
-      : await probeFreeSearchHealth(scopeKey);
+    const cseStatus = getGoogleCsePublicStatus();
     const meta = getHealthSummaryMeta();
     res.json({
       ok: true,
       offlineLock: Boolean(cfg.offlineLock),
       aiMode: cfg.offlineLock ? 'offline' : cfg.mode,
-      freeSearch: {
-        ...fsStatus,
-        reachable: probe.reachable,
-        status: probe.status,
-        connectionState: probe.connectionState,
-        latencyMs: probe.latencyMs,
-        engineCount: probe.engineCount ?? fsStatus.engineCount,
-        lastErrorCode: probe.errorCode,
-        message: probe.message,
-      },
+      defaultBrowserSearchEngine: 'google',
+      googleCse: cseStatus,
       unpaywallConfigured: Boolean((process.env.UNPAYWALL_EMAIL || '').trim()),
       providers: getProviderHealthList(),
       lastSuccessfulSearchAt: meta.lastSuccessfulSearchAt,
       totalCacheHits: meta.totalCacheHits,
       checkedAtIso: new Date().toISOString(),
     });
-  });
-
-  app.get('/api/v2/research/engines', optionalAuth, async (req: AuthRequest, res) => {
-    const scopeKey = getScopeFromReq(req);
-    const cfg = getDualBrainConfig();
-    if (cfg.offlineLock) {
-      res.status(423).json({ ok: false, code: 'OFFLINE_LOCKED', error: 'Offline Lock is enabled.' });
-      return;
-    }
-    const data = await listFreeSearchEngines(scopeKey);
-    res.status(data.ok ? 200 : data.configured ? 502 : 503).json(data);
   });
 
   app.post('/api/v2/research/extract', optionalAuth, async (req: AuthRequest, res) => {
@@ -7042,13 +6844,6 @@ async function startServer() {
     if (typeof body.url !== 'string' || !body.url.trim()) {
       res.status(400).json({ ok: false, error: 'A valid public url is required.' });
       return;
-    }
-    if (isFreeSearchConfigured(scopeKey)) {
-      const ext = await extractWithFreeSearch(body.url.trim(), scopeKey);
-      if (ext.ok) {
-        res.json({ ...ext, provider: 'freesearch' });
-        return;
-      }
     }
     const fallback = await readWebpageSafely(body.url.trim(), scopeKey);
     res.status(fallback.ok ? 200 : 400).json({ ...fallback, provider: 'direct_reader' });
@@ -7079,7 +6874,7 @@ async function startServer() {
     const data = await performWebSearch({
       query: typeof body.query === 'string' ? body.query : '',
       category: body.category || 'general',
-      preferredProvider: body.provider === 'freesearch' || body.provider === 'public' ? body.provider : 'auto',
+      preferredProvider: body.provider === 'google_cse' || body.provider === 'public' ? body.provider : 'auto',
       region: typeof body.region === 'string' && body.region.trim() ? body.region.trim() : 'in-en',
       timeRange:
         body.timeRange === 'day' || body.timeRange === 'week' || body.timeRange === 'month' || body.timeRange === 'year'
@@ -7169,28 +6964,6 @@ async function startServer() {
     const customTopic = typeof req.query.topic === 'string' ? req.query.topic : undefined;
     const forceRefresh = req.query.refresh === '1' || req.query.refresh === 'true';
     const data = await fetchNewsIntelligence({ category, customTopic, forceRefresh });
-    if (isFreeSearchConfigured(scopeKey)) {
-      const fsQuery = customTopic?.trim() || (category === 'breaking' ? 'latest news India world' : `${category.replace(/_/g, ' ')} news`);
-      const fsNews = await searchFreeSearchNews({
-        query: fsQuery,
-        category: data.category,
-        region: category === 'world' ? 'wt-wt' : 'in-en',
-        maxResults: 8,
-        scopeKey,
-      }).catch(() => null);
-      if (fsNews?.ok && fsNews.items.length > 0) {
-        const seen = new Set(data.items.map((i) => i.url.replace(/\/+$/, '').toLowerCase()));
-        for (const item of fsNews.items) {
-          const k = item.url.replace(/\/+$/, '').toLowerCase();
-          if (!seen.has(k)) {
-            seen.add(k);
-            data.items.unshift(item);
-          }
-        }
-        data.sourcesChecked.push('FreeSearch API (/news)');
-        data.ok = true;
-      }
-    }
     if (customTopic) {
       recordSearchHistory({ kind: 'news', query: customTopic, resultCount: data.items.length });
     }

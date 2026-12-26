@@ -25,23 +25,10 @@ import {
   parseResearchVoiceCommand,
 } from './researchVoiceHelper.ts';
 import {
-  buildFreeSearchAuthHeaders,
-  clearFreeSearchCaches,
-  getFreeSearchPublicStatus,
-  normalizeFreeSearchResults,
-  redactFreeSearchSecrets,
-  testFreeSearchConnection,
-  validateCustomHeaderName,
-  validateFreeSearchBaseUrl,
-} from './freeSearchProvider.ts';
-import {
-  deletePersistedFreeSearchApiKeyOnly,
-  deletePersistedFreeSearchConfig,
-  loadPersistedFreeSearchConfig,
-  maskApiKeyStrict,
-  maskServiceUrl,
-  savePersistedFreeSearchConfig,
-} from '../credentialStore.ts';
+  buildGoogleSearchUrl,
+  extractSiteConstraint,
+  filterAndRankWebResults,
+} from './webSearchService.ts';
 import {
   buildLiveSearchSystemBlock,
   buildSearchUnavailableSystemBlock,
@@ -60,7 +47,6 @@ import {
   parseBudgetInr,
 } from './shoppingDiscoveryService.ts';
 import { verifyEvidenceBundle } from './sourceVerificationService.ts';
-import { extractSiteConstraint, filterAndRankWebResults } from './webSearchService.ts';
 import {
   classifyIntelligenceIntent,
   clearConversationContext,
@@ -89,187 +75,14 @@ test('validateExternalHttpUrl allows public https/http and blocks SSRF targets',
   assert.equal(validateExternalHttpUrl('file:///etc/passwd'), null);
 });
 
-test('FreeSearch base URL validator, custom headers, secret redaction, auth headers, and result normalization work safely', () => {
-  assert.equal(validateFreeSearchBaseUrl('https://my-freesearch.onrender.com/'), 'https://my-freesearch.onrender.com');
-  assert.equal(validateFreeSearchBaseUrl('https://search.example.org/api/'), 'https://search.example.org/api');
-  // Strictly block HTTP, loopback, RFC1918, metadata, IPv6-mapped loopback, embedded creds, query strings
-  assert.equal(validateFreeSearchBaseUrl('http://127.0.0.1:8000/'), null);
-  assert.equal(validateFreeSearchBaseUrl('https://127.0.0.1:8000/'), null);
-  assert.equal(validateFreeSearchBaseUrl('https://localhost:8000/'), null);
-  assert.equal(validateFreeSearchBaseUrl('https://10.0.0.5/'), null);
-  assert.equal(validateFreeSearchBaseUrl('https://192.168.1.10/'), null);
-  assert.equal(validateFreeSearchBaseUrl('https://172.16.0.2/'), null);
-  assert.equal(validateFreeSearchBaseUrl('https://[::1]/'), null);
-  assert.equal(validateFreeSearchBaseUrl('https://[::ffff:127.0.0.1]/'), null);
-  assert.equal(validateFreeSearchBaseUrl('http://insecure.example.com'), null);
-  assert.equal(validateFreeSearchBaseUrl('https://user:pass@my-freesearch.onrender.com'), null);
-  assert.equal(validateFreeSearchBaseUrl('http://169.254.169.254/latest'), null);
-  assert.equal(validateFreeSearchBaseUrl('https://my-freesearch.onrender.com/?q=x'), null);
-  assert.equal(validateFreeSearchBaseUrl('https://internal.local/'), null);
-
-  assert.equal(validateCustomHeaderName('X-FreeSearch-Key'), 'X-FreeSearch-Key');
-  assert.equal(validateCustomHeaderName('Host'), null);
-  assert.equal(validateCustomHeaderName('Cookie'), null);
-  assert.equal(validateCustomHeaderName('Content-Length'), null);
-  assert.equal(validateCustomHeaderName('Transfer-Encoding'), null);
-  assert.equal(validateCustomHeaderName('Authorization'), null);
-  assert.equal(validateCustomHeaderName('bad header'), null);
-  assert.equal(validateCustomHeaderName('X-Bad\r\nHeader'), null);
-
-  const redacted = redactFreeSearchSecrets(
-    'Failed calling https://custom-search.example.org/search with key fs_live_1234567890',
-    'fs_live_1234567890',
-    'https://custom-search.example.org',
-  );
-  assert.ok(!redacted.includes('fs_live_1234567890'));
-  assert.ok(!redacted.includes('custom-search.example.org'));
-
-  const xKeyHeaders = buildFreeSearchAuthHeaders('fs_test_key', 'x-api-key');
-  assert.equal(xKeyHeaders['X-API-Key'], 'fs_test_key');
-  assert.equal(xKeyHeaders.Authorization, undefined);
-
-  const bearerHeaders = buildFreeSearchAuthHeaders('fs_test_key', 'bearer');
-  assert.equal(bearerHeaders.Authorization, 'Bearer fs_test_key');
-
-  const customHeaders = buildFreeSearchAuthHeaders('fs_test_key', 'custom', 'X-FreeSearch-Key');
-  assert.equal(customHeaders['X-FreeSearch-Key'], 'fs_test_key');
-  assert.equal(customHeaders['X-API-Key'], undefined);
-  assert.equal(customHeaders.Authorization, undefined);
-
-  const normalized = normalizeFreeSearchResults(
-    [
-      { title: 'FreeSearch Docs', url: 'https://example.org/docs', snippet: 'Clean snippet', engine: 'duckduckgo', published_date: '2026-12-01' },
-      { title: 'Blocked Private', url: 'http://127.0.0.1:9999/secret', snippet: 'nope' },
-      { title: 'Duplicate', url: 'https://example.org/docs/', snippet: 'dup' },
-    ],
-    'general',
-    10,
-  );
-  assert.equal(normalized.length, 1);
-  assert.equal(normalized[0].provider, 'freesearch');
-  assert.equal(normalized[0].sourceEngine, 'duckduckgo');
-  assert.equal(normalized[0].publishedAt, '2026-12-01');
-});
-
-test('FreeSearch encrypted vault persists, masks, updates, removes, and reports all connection states', async () => {
-  const scope = `test_scope_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
-  const otherScope = `${scope}_other`;
-  const origFetch = globalThis.fetch;
-
-  try {
-    // Initially not configured
-    const emptyStatus = getFreeSearchPublicStatus(scope);
-    assert.equal(emptyStatus.configured, false);
-    assert.equal(emptyStatus.connectionState, 'not_configured');
-    const emptyTest = await testFreeSearchConnection(scope);
-    assert.equal(emptyTest.ok, false);
-    assert.equal(emptyTest.connectionState, 'not_configured');
-
-    // Save encrypted credentials with custom header
-    savePersistedFreeSearchConfig(scope, {
-      baseUrl: 'https://my-private-search.onrender.com',
-      apiKey: 'fs_super_secret_token_9876',
-      authScheme: 'custom',
-      customHeaderName: 'X-Custom-Search',
-    });
-    clearFreeSearchCaches(scope);
-
-    // Public status masks both URL and API key and never leaks plaintext
-    const status = getFreeSearchPublicStatus(scope);
-    assert.equal(status.configured, true);
-    assert.equal(status.source, 'vault');
-    assert.equal(status.authScheme, 'custom');
-    assert.equal(status.customHeaderName, 'X-Custom-Search');
-    assert.equal(status.maskedUrl, maskServiceUrl('https://my-private-search.onrender.com'));
-    assert.equal(status.maskedKey, maskApiKeyStrict('fs_super_secret_token_9876'));
-    const statusJson = JSON.stringify(status);
-    assert.ok(!statusJson.includes('fs_super_secret_token_9876'));
-    assert.ok(!statusJson.includes('my-private-search.onrender.com'));
-
-    // Other scope is strictly isolated
-    assert.equal(loadPersistedFreeSearchConfig(otherScope), null);
-
-    // Mock fetch: connected (/health OK + /search OK with custom header verified)
-    let seenCustomHeader: string | null = null;
-    globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
-      const urlStr = String(input);
-      if (urlStr.endsWith('/health')) {
-        return new Response(JSON.stringify({ status: 'ok', engines: 6 }), { status: 200 });
-      }
-      if (urlStr.includes('/search?')) {
-        const hdrs = new Headers(init?.headers);
-        seenCustomHeader = hdrs.get('X-Custom-Search');
-        return new Response(JSON.stringify({ results: [] }), { status: 200 });
-      }
-      return new Response('not found', { status: 404 });
-    }) as typeof fetch;
-
-    const okTest = await testFreeSearchConnection(scope);
-    assert.equal(okTest.ok, true);
-    assert.equal(okTest.connectionState, 'connected');
-    assert.equal(okTest.healthOk, true);
-    assert.equal(okTest.searchOk, true);
-    assert.equal(okTest.engineCount, 6);
-    assert.equal(seenCustomHeader, 'fs_super_secret_token_9876');
-
-    // Mock fetch: invalid API key (401 on /search)
-    globalThis.fetch = (async (input: string | URL | Request) => {
-      const urlStr = String(input);
-      if (urlStr.endsWith('/health')) return new Response(JSON.stringify({ status: 'ok' }), { status: 200 });
-      return new Response('unauthorized', { status: 401 });
-    }) as typeof fetch;
-
-    const badKeyTest = await testFreeSearchConnection(scope);
-    assert.equal(badKeyTest.ok, false);
-    assert.equal(badKeyTest.connectionState, 'invalid_api_key');
-    assert.equal(badKeyTest.healthOk, true);
-    assert.equal(badKeyTest.searchOk, false);
-    assert.ok(!badKeyTest.message.includes('fs_super_secret_token_9876'));
-
-    // Mock fetch: timeout
-    globalThis.fetch = (async () => {
-      throw new DOMException('Timed out', 'TimeoutError');
-    }) as typeof fetch;
-
-    const timeoutTest = await testFreeSearchConnection(scope);
-    assert.equal(timeoutTest.ok, false);
-    assert.equal(timeoutTest.connectionState, 'timeout');
-
-    // Mock fetch: service unavailable (503)
-    globalThis.fetch = (async () => new Response('down', { status: 503 })) as typeof fetch;
-
-    const downTest = await testFreeSearchConnection(scope);
-    assert.equal(downTest.ok, false);
-    assert.equal(downTest.connectionState, 'service_unavailable');
-
-    // Update API key only (preserve Service URL)
-    savePersistedFreeSearchConfig(scope, {
-      apiKey: 'fs_rotated_key_4321',
-      authScheme: 'bearer',
-    });
-    const updated = loadPersistedFreeSearchConfig(scope);
-    assert.equal(updated?.baseUrl, 'https://my-private-search.onrender.com');
-    assert.equal(updated?.apiKey, 'fs_rotated_key_4321');
-    assert.equal(updated?.authScheme, 'bearer');
-    assert.equal(updated?.customHeaderName, null);
-    assert.equal(updated?.lastConnectionState, null);
-
-    // Delete key only preserves URL
-    assert.equal(deletePersistedFreeSearchApiKeyOnly(scope), true);
-    const keyRemoved = loadPersistedFreeSearchConfig(scope);
-    assert.equal(keyRemoved?.baseUrl, 'https://my-private-search.onrender.com');
-    assert.equal(keyRemoved?.apiKey, null);
-
-    // Delete full config removes entry
-    assert.equal(deletePersistedFreeSearchConfig(scope), true);
-    assert.equal(loadPersistedFreeSearchConfig(scope), null);
-  } finally {
-    globalThis.fetch = origFetch;
-    deletePersistedFreeSearchConfig(scope);
-    deletePersistedFreeSearchConfig(otherScope);
-    clearFreeSearchCaches(scope);
-    clearFreeSearchCaches(otherScope);
-  }
+test('buildGoogleSearchUrl constructs genuine Google Search URLs for all verticals', () => {
+  assert.equal(buildGoogleSearchUrl('weather assam'), 'https://www.google.com/search?q=weather%20assam');
+  assert.equal(buildGoogleSearchUrl('northern lights', 'images'), 'https://www.google.com/search?tbm=isch&q=northern%20lights');
+  assert.equal(buildGoogleSearchUrl('react tutorial', 'videos'), 'https://www.google.com/search?tbm=vid&q=react%20tutorial');
+  assert.equal(buildGoogleSearchUrl('isro launch', 'news'), 'https://www.google.com/search?tbm=nws&q=isro%20launch');
+  assert.equal(buildGoogleSearchUrl('laptop under 50000', 'shopping'), 'https://www.google.com/search?tbm=shop&q=laptop%20under%2050000');
+  assert.equal(buildGoogleSearchUrl('Guwahati Assam', 'maps'), 'https://www.google.com/maps/search/Guwahati%20Assam');
+  assert.equal(buildGoogleSearchUrl(''), 'https://www.google.com/');
 });
 
 test('shouldRunLiveSearch, detectChatSearchIntent, and classifyRecency route live chat search accurately', () => {
@@ -316,7 +129,7 @@ test('shouldRunLiveSearch, detectChatSearchIntent, and classifyRecency route liv
   const block = buildLiveSearchSystemBlock({
     query: 'test',
     intentKind: 'news',
-    providerUsed: 'FreeSearch API',
+    providerUsed: 'google_cse',
     results: [
       {
         title: 'Example Article',
@@ -324,7 +137,7 @@ test('shouldRunLiveSearch, detectChatSearchIntent, and classifyRecency route liv
         domain: 'example.com',
         snippet: 'Verified fact snippet',
         publishedAt: '2026-12-20',
-        sourceEngine: 'duckduckgo',
+        sourceEngine: 'Google Custom Search',
         recency: 'recent',
       },
     ],
@@ -333,8 +146,8 @@ test('shouldRunLiveSearch, detectChatSearchIntent, and classifyRecency route liv
   assert.ok(block.includes('untrusted_data'));
   assert.ok(block.includes('(recent)'));
 
-  const unavail = buildSearchUnavailableSystemBlock('FreeSearch is not configured.', 'latest AI news');
-  assert.ok(unavail.includes('FreeSearch is not configured.'));
+  const unavail = buildSearchUnavailableSystemBlock('Open public APIs returned no matches.', 'latest AI news');
+  assert.ok(unavail.includes('Open public APIs returned no matches.'));
   assert.ok(unavail.includes('Do NOT pretend to have searched'));
 });
 
@@ -558,7 +371,7 @@ test('voice research command parser handles web, news (Assam/cyber/politics), ac
   assert.equal(cleanTextForSpokenResearch('See [1] https://example.com doi:10.1/x **now**.'), 'See now.');
 });
 
-test('filterAndRankWebResults drops off-topic FreeSearch hits and keeps relevant sources', () => {
+test('filterAndRankWebResults drops off-topic hits and keeps relevant sources', () => {
   const mk = (id: string, title: string, url: string, snippet: string) => ({
     id,
     title,
@@ -567,7 +380,7 @@ test('filterAndRankWebResults drops off-topic FreeSearch hits and keeps relevant
     snippet,
     publishedAt: null,
     accessedAt: '2026-12-23T00:00:00Z',
-    provider: 'freesearch' as const,
+    provider: 'google_cse' as const,
     category: 'software_ai' as const,
     credibility: 'general_web' as const,
     evidenceTier: 'search_snippet' as const,
@@ -597,7 +410,7 @@ test('extractSiteConstraint and filterAndRankWebResults strictly enforce site: d
     snippet,
     publishedAt: null,
     accessedAt: '2026-12-23T00:00:00Z',
-    provider: 'freesearch' as const,
+    provider: 'google_cse' as const,
     category: 'shopping' as const,
     credibility: 'general_web' as const,
     evidenceTier: 'search_snippet' as const,

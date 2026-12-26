@@ -437,7 +437,7 @@ export async function runResearchInvestigation(options: {
   summary =
     citations.length > 0
       ? `Compiled ${citations.length} real source(s) for "${question}" (${verifiedPages.length} retrieved page excerpt(s), ${academicPapers.length} academic record(s), ${newsItems.length} news item(s)).`
-      : `I could not retrieve live sources for "${question}". Check your network connection or configure FREESEARCH_BASE_URL and FREESEARCH_API_KEY in server environment secrets.`;
+      : `I could not retrieve live sources for "${question}". Check your network connection, open the query directly in Google Search, or optionally configure GOOGLE_CSE_API_KEY and GOOGLE_CSE_CX on the server.`;
 
   // Optional LLM synthesis over strictly wrapped untrusted data
   if (options.synthesizeWithAi && citations.length > 0) {

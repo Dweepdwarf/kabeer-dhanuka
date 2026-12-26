@@ -1,6 +1,7 @@
 /**
- * Shared types for JARVIS Global Search & Intelligence Engine.
- * Primary provider: hosted FreeSearch API (Render) + free open public APIs fallback.
+ * Shared types for VISION Global Search & Intelligence Engine.
+ * Default browser search engine: Google Search.
+ * Backend structured research: optional official Google Custom Search JSON API + free open public APIs.
  */
 
 export type SearchCategory =
@@ -17,19 +18,9 @@ export type SearchCategory =
   | 'tutorials'
   | 'shopping';
 
-export type SearchProviderId = 'auto' | 'freesearch' | 'public';
+export type SearchProviderId = 'auto' | 'google_cse' | 'public';
 
-export type FreeSearchAuthScheme = 'x-api-key' | 'bearer' | 'custom';
-
-export type FreeSearchConnectionState =
-  | 'connected'
-  | 'invalid_api_key'
-  | 'invalid_url'
-  | 'service_unavailable'
-  | 'timeout'
-  | 'not_configured';
-
-export type FreeSearchErrorCode =
+export type SearchErrorCode =
   | 'unconfigured'
   | 'auth_failed'
   | 'timeout'
@@ -85,11 +76,11 @@ export interface WebSearchResponse {
     source: string | null;
   } | null;
   errors: string[];
-  errorCode?: FreeSearchErrorCode | null;
+  errorCode?: SearchErrorCode | null;
   cached: boolean;
   accessedAt: string;
-  freeSearchConfigured?: boolean;
-  freeSearchReachable?: boolean;
+  googleCseConfigured?: boolean;
+  searchProviderConfigured?: boolean;
 }
 
 export interface WebpageReadResult {
@@ -413,8 +404,8 @@ export interface ShoppingSearchResponse {
   blockedMerchants?: string[];
   appliedFilters?: ShoppingFilters;
   honestyNote: string;
-  providerUsed: 'freesearch' | 'public' | 'links_only';
-  freeSearchConfigured: boolean;
+  providerUsed: 'google_cse' | 'public' | 'links_only';
+  googleCseConfigured: boolean;
   errors: string[];
   accessedAt: string;
 }
@@ -432,34 +423,20 @@ export interface ProviderHealthItem {
   cacheHits: number;
 }
 
-export interface FreeSearchPublicStatus {
+export interface GoogleCsePublicStatus {
   configured: boolean;
-  source: 'vault' | 'env' | 'none';
-  hasServiceUrl: boolean;
-  maskedUrl: string | null;
   hasApiKey: boolean;
-  maskedKey: string | null;
-  authScheme: FreeSearchAuthScheme;
-  customHeaderName: string | null;
-  status: 'online' | 'degraded' | 'offline' | 'unconfigured' | 'auth_failed';
-  connectionState: FreeSearchConnectionState;
-  latencyMs: number | null;
-  engineCount: number | null;
-  updatedAt: string | null;
-  lastVerifiedAt: string | null;
-  lastCheckedAt: string | null;
-  lastErrorCode: FreeSearchErrorCode | null;
-  lastErrorMessage: string | null;
+  hasCx: boolean;
+  status: 'online' | 'unconfigured' | 'degraded';
+  message: string;
 }
 
 export interface ProviderHealthSnapshot {
   ok: boolean;
   offlineLock: boolean;
   aiMode: string;
-  freeSearch: FreeSearchPublicStatus & {
-    reachable: boolean;
-    message: string;
-  };
+  defaultBrowserSearchEngine: 'google';
+  googleCse: GoogleCsePublicStatus;
   unpaywallConfigured: boolean;
   providers: ProviderHealthItem[];
   lastSuccessfulSearchAt: string | null;

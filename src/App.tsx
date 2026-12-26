@@ -24,6 +24,7 @@ import { MemoryPanel } from './components/MemoryPanel';
 import { SettingsPanel, type SettingsTab } from './components/SettingsPanel';
 import { SetupWizard } from './components/SetupWizard';
 import { ChatWorkspace } from './components/workspaces/ChatWorkspace';
+import { BrowserWorkspace } from './components/workspaces/BrowserWorkspace';
 import { AutomationWorkspace } from './components/workspaces/AutomationWorkspace';
 import { VisionStudioWorkspace } from './components/workspaces/VisionStudioWorkspace';
 import { IntegrationsCentrePanel } from './components/settings/IntegrationsCentrePanel';
@@ -171,7 +172,8 @@ const NAV_ITEMS: Array<{
   label: string;
   icon: React.ComponentType<{ className?: string }>;
 }> = [
-  { key: 'home', label: 'Home', icon: Home },
+  { key: 'browser', label: 'Browser', icon: Globe },
+  { key: 'home', label: 'AI Sphere', icon: Home },
   { key: 'chat', label: 'Chat', icon: MessageSquare },
   { key: 'connect', label: 'Connect', icon: Globe },
   { key: 'notifications', label: 'Alerts', icon: Bell },
@@ -229,7 +231,7 @@ function loadInitialSettings(): JarvisSettings {
 }
 
 export default function App() {
-  const [section, setSection] = useState<NavSection>('home');
+  const [section, setSection] = useState<NavSection>('browser');
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [floatingMode, setFloatingMode] = useState(false);
 
@@ -2653,6 +2655,24 @@ export default function App() {
     },
     [pushActivity],
   );
+
+  if (section === 'browser') {
+    return (
+      <div className="relative h-full w-full overflow-hidden bg-[#050507] text-[#F4F3F8]">
+        <BrowserWorkspace
+          onOpenWorkspaceModule={(next) => {
+            if (next === 'education') {
+              setEducationTab('dashboard');
+              setEducationOpen(true);
+            } else if (next === 'settings') {
+              setSettingsInitialTab('appearance');
+            }
+            setSection(next as NavSection);
+          }}
+        />
+      </div>
+    );
+  }
 
   return (
     <div className="relative flex h-full w-full overflow-hidden bg-[#030208] text-[#F4F3F8]">

@@ -4,7 +4,7 @@
     <meta charset="UTF-8" />
     <meta
       http-equiv="Content-Security-Policy"
-      content="default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self';"
+      content="default-src 'self'; img-src 'self' https: data:; style-src 'self' 'unsafe-inline'; script-src 'self';"
     />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>VISION Browser</title>
@@ -17,96 +17,165 @@
         font-size: 13px;
       }
       .chrome {
-        height: 96px; background: #08070D;
+        height: 96px; background: #07060B;
         border-bottom: 1px solid rgba(255,255,255,0.08);
         display: flex; flex-direction: column;
       }
       .tab-strip {
-        height: 42px; display: flex; align-items: center; gap: 6px;
+        height: 40px; display: flex; align-items: center; gap: 5px;
         padding: 6px 10px 0; overflow-x: auto;
       }
       .tab {
-        display: flex; align-items: center; gap: 8px;
-        height: 32px; max-width: 220px; min-width: 120px;
-        padding: 0 10px; border-radius: 8px 8px 0 0;
-        background: #0C0B12; color: #9893AB;
+        display: flex; align-items: center; gap: 7px;
+        height: 32px; max-width: 210px; min-width: 110px;
+        padding: 0 9px; border-radius: 8px 8px 0 0;
+        background: #0B0A11; color: #9893AB;
         border: 1px solid rgba(255,255,255,0.06); border-bottom: none;
-        cursor: pointer; user-select: none;
+        cursor: pointer; user-select: none; flex-shrink: 0;
       }
+      .tab.pinned { min-width: 44px; max-width: 110px; border-color: rgba(139,92,246,0.28); }
       .tab.active {
         background: #141220; color: #F4F3F8;
-        border-color: rgba(139,92,246,0.45);
+        border-color: rgba(139,92,246,0.52);
+      }
+      .tab-favicon { width: 14px; height: 14px; border-radius: 3px; flex-shrink: 0; }
+      .tab-group {
+        font-size: 10px; padding: 1px 5px; border-radius: 4px;
+        background: rgba(139,92,246,0.22); color: #C4B5FD; flex-shrink: 0;
       }
       .tab-title { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
       .tab-close {
         width: 18px; height: 18px; border: none; background: transparent;
-        color: #8B86A0; border-radius: 4px; cursor: pointer; font-size: 13px;
+        color: #8B86A0; border-radius: 4px; cursor: pointer; font-size: 13px; flex-shrink: 0;
       }
-      .tab-close:hover { background: rgba(255,255,255,0.12); color: #fff; }
+      .tab-close:hover { background: rgba(239,68,68,0.22); color: #fff; }
       .icon-btn {
-        width: 30px; height: 30px; border-radius: 8px;
+        width: 30px; height: 30px; border-radius: 7px;
         border: 1px solid rgba(255,255,255,0.08);
         background: #0C0B12; color: #F4F3F8; cursor: pointer;
-        display: inline-flex; align-items: center; justify-content: center;
+        display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0;
       }
       .icon-btn:hover:not(:disabled) { border-color: rgba(139,92,246,0.5); background: #161423; }
       .icon-btn:disabled { opacity: 0.35; cursor: not-allowed; }
+      .icon-btn.danger { border-color: rgba(220,38,38,0.45); color: #FCA5A5; }
+      .icon-btn.danger.active { background: rgba(220,38,38,0.26); color: #fff; }
       .toolbar {
-        height: 54px; display: flex; align-items: center; gap: 8px; padding: 0 12px;
+        height: 56px; display: flex; align-items: center; gap: 6px; padding: 0 10px;
       }
       .omnibox {
-        flex: 1; height: 34px; border-radius: 10px;
+        flex: 1; height: 34px; border-radius: 9px;
         border: 1px solid rgba(255,255,255,0.1);
         background: #050507; color: #F4F3F8;
-        padding: 0 12px; outline: none; font-size: 13px;
+        padding: 0 12px; outline: none; font-size: 13px; min-width: 140px;
       }
-      .omnibox:focus { border-color: rgba(139,92,246,0.7); }
-      .pill-btn {
-        height: 32px; padding: 0 12px; border-radius: 8px;
-        border: 1px solid rgba(139,92,246,0.45);
-        background: #6D28D9; color: #fff; cursor: pointer; font-weight: 500;
+      .omnibox:focus { border-color: rgba(139,92,246,0.75); }
+      .zoom-badge {
+        height: 28px; padding: 0 7px; border-radius: 6px;
+        border: 1px solid rgba(255,255,255,0.08); background: #0C0B12;
+        color: #C4B5FD; font-size: 11px; cursor: pointer;
       }
-      .pill-btn.secondary {
+      .btn {
+        height: 30px; padding: 0 11px; border-radius: 7px;
+        border: 1px solid rgba(139,92,246,0.48);
+        background: #6D28D9; color: #fff; cursor: pointer; font-weight: 500; font-size: 12px;
+      }
+      .btn.secondary {
         background: #0C0B12; border-color: rgba(255,255,255,0.1); color: #F4F3F8;
       }
+      .btn.crimson {
+        background: #991B1B; border-color: rgba(239,68,68,0.55); color: #fff;
+      }
       select.profile-select {
-        height: 32px; border-radius: 8px; background: #0C0B12;
-        color: #F4F3F8; border: 1px solid rgba(255,255,255,0.1); padding: 0 8px;
+        height: 30px; border-radius: 7px; background: #0C0B12;
+        color: #F4F3F8; border: 1px solid rgba(255,255,255,0.1); padding: 0 7px; font-size: 12px;
+      }
+      .find-bar {
+        display: none; height: 40px; padding: 0 12px; gap: 6px; align-items: center;
+        background: #0E0C17; border-bottom: 1px solid rgba(139,92,246,0.3);
+      }
+      .find-bar.open { display: flex; }
+      .find-bar input {
+        width: 240px; height: 26px; border-radius: 6px; padding: 0 8px;
+        border: 1px solid rgba(255,255,255,0.12); background: #050507; color: #F4F3F8;
       }
       .workspace {
         position: relative; width: 100%; height: calc(100% - 96px); display: flex;
       }
+      .workspace.find-open { height: calc(100% - 136px); }
       .home-stage {
         flex: 1; display: flex; flex-direction: column; align-items: center;
-        justify-content: center; gap: 18px; padding: 32px;
-        background: radial-gradient(circle at top, rgba(124,58,237,0.16), transparent 55%), #050507;
+        justify-content: center; gap: 18px; padding: 28px; overflow-y: auto;
+        background:
+          radial-gradient(circle at 25% 15%, rgba(139,92,246,0.14), transparent 45%),
+          radial-gradient(circle at 78% 82%, rgba(220,38,38,0.10), transparent 45%),
+          #050507;
       }
-      .home-title { font-size: 26px; font-weight: 600; letter-spacing: -0.02em; }
-      .home-sub { color: #9893AB; max-width: 480px; text-align: center; line-height: 1.5; }
-      .home-search {
-        width: 100%; max-width: 560px; display: flex; gap: 8px;
-      }
+      .home-title { font-size: 28px; font-weight: 600; letter-spacing: -0.02em; }
+      .home-sub { color: #9893AB; max-width: 500px; text-align: center; line-height: 1.5; }
+      .home-search { width: 100%; max-width: 600px; display: flex; gap: 8px; }
       .home-search input {
-        flex: 1; height: 42px; border-radius: 12px; padding: 0 14px;
-        border: 1px solid rgba(255,255,255,0.12); background: #0C0B12; color: #F4F3F8;
+        flex: 1; height: 42px; border-radius: 11px; padding: 0 14px;
+        border: 1px solid rgba(255,255,255,0.14); background: #0C0B12; color: #F4F3F8; font-size: 14px;
       }
+      .verticals { display: flex; flex-wrap: wrap; gap: 6px; justify-content: center; }
+      .chip {
+        padding: 5px 11px; border-radius: 7px; font-size: 12px; cursor: pointer;
+        border: 1px solid rgba(255,255,255,0.1); background: #0C0B12; color: #D8D4E6;
+      }
+      .chip:hover { border-color: rgba(139,92,246,0.55); color: #fff; }
+      .shortcuts {
+        display: grid; grid-template-columns: repeat(4, minmax(90px, 110px)); gap: 10px;
+      }
+      .shortcut-card {
+        padding: 12px 10px; border-radius: 10px; background: #0B0A12;
+        border: 1px solid rgba(255,255,255,0.08); text-align: center; cursor: pointer; color: #E4E1EE;
+      }
+      .shortcut-card:hover { border-color: rgba(139,92,246,0.55); }
       .status-line { color: #8B86A0; font-size: 11px; }
+      .drawer {
+        position: absolute; top: 0; left: 0; bottom: 0; width: 360px; max-width: 90%;
+        background: #09080F; border-right: 1px solid rgba(255,255,255,0.1);
+        display: none; flex-direction: column; z-index: 30;
+      }
+      .drawer.open { display: flex; }
+      .drawer-head {
+        padding: 12px; border-bottom: 1px solid rgba(255,255,255,0.08);
+        display: flex; justify-content: space-between; align-items: center; font-weight: 600;
+      }
+      .drawer-body { flex: 1; overflow-y: auto; padding: 12px; display: flex; flex-direction: column; gap: 8px; }
+      .drawer-item {
+        padding: 9px; border-radius: 8px; background: #0E0C17;
+        border: 1px solid rgba(255,255,255,0.07); display: flex; flex-direction: column; gap: 4px;
+      }
+      .drawer-item-title { font-weight: 500; color: #F4F3F8; word-break: break-word; }
+      .drawer-item-sub { font-size: 11px; color: #9893AB; word-break: break-all; }
+      .drawer-actions { display: flex; gap: 6px; margin-top: 4px; flex-wrap: wrap; }
+      .resizer {
+        width: 5px; cursor: col-resize; background: transparent; display: none;
+      }
+      .resizer.open { display: block; }
+      .resizer:hover { background: rgba(139,92,246,0.5); }
       .side-panel {
-        width: 360px; height: 100%; background: #08070D;
+        width: 372px; height: 100%; background: #08070D;
         border-left: 1px solid rgba(255,255,255,0.08);
-        display: none; flex-direction: column;
+        display: none; flex-direction: column; flex-shrink: 0;
       }
       .side-panel.open { display: flex; }
       .side-head {
-        padding: 12px; border-bottom: 1px solid rgba(255,255,255,0.08);
-        font-weight: 600; display: flex; justify-content: space-between; align-items: center;
+        padding: 11px 12px; border-bottom: 1px solid rgba(255,255,255,0.08);
+        font-weight: 600; display: flex; justify-content: space-between; align-items: center; gap: 6px;
       }
-      .side-body { flex: 1; overflow-y: auto; padding: 12px; display: flex; flex-direction: column; gap: 10px; }
+      .side-quick {
+        display: flex; gap: 5px; flex-wrap: wrap; padding: 8px 10px;
+        border-bottom: 1px solid rgba(255,255,255,0.06);
+      }
+      .side-body { flex: 1; overflow-y: auto; padding: 12px; display: flex; flex-direction: column; gap: 9px; }
       .msg {
-        padding: 10px; border-radius: 10px; background: #0C0B12;
-        border: 1px solid rgba(255,255,255,0.06); line-height: 1.45; white-space: pre-wrap;
+        padding: 10px; border-radius: 9px; background: #0C0B12;
+        border: 1px solid rgba(255,255,255,0.07); line-height: 1.45; white-space: pre-wrap; word-break: break-word;
       }
-      .msg.user { border-color: rgba(139,92,246,0.45); background: #141026; }
+      .msg.user { border-color: rgba(139,92,246,0.48); background: #141026; }
+      .msg.warn { border-color: rgba(239,68,68,0.5); background: rgba(220,38,38,0.12); }
       .side-foot {
         padding: 10px; border-top: 1px solid rgba(255,255,255,0.08);
         display: flex; gap: 6px;
@@ -116,7 +185,7 @@
         border: 1px solid rgba(255,255,255,0.1); background: #050507; color: #F4F3F8;
       }
       .error-banner {
-        display: none; margin-top: 6px; padding: 8px 12px; border-radius: 8px;
+        display: none; padding: 8px 12px; border-radius: 8px;
         background: rgba(239,68,68,0.14); border: 1px solid rgba(239,68,68,0.4); color: #FCA5A5;
       }
     </style>
@@ -124,45 +193,95 @@
   <body>
     <header class="chrome">
       <div class="tab-strip" id="tabStrip">
-        <button class="icon-btn" id="btnNewTab" title="New Tab">+</button>
+        <button class="icon-btn" id="btnNewTab" title="New Tab (Ctrl+T)">+</button>
+        <button class="icon-btn" id="btnReopenTab" title="Reopen Closed Tab (Ctrl+Shift+T)">&#8634;</button>
       </div>
       <div class="toolbar">
         <button class="icon-btn" id="btnBack" title="Back">&#8592;</button>
         <button class="icon-btn" id="btnForward" title="Forward">&#8594;</button>
-        <button class="icon-btn" id="btnReload" title="Reload">&#8635;</button>
-        <input class="omnibox" id="omnibox" placeholder="Search or enter website URL (https://...)" />
-        <button class="icon-btn" id="btnBookmark" title="Bookmark current page">&#9734;</button>
+        <button class="icon-btn" id="btnReloadStop" title="Reload / Stop">&#8635;</button>
+        <button class="icon-btn" id="btnHome" title="Home">&#8962;</button>
+        <input class="omnibox" id="omnibox" placeholder="Search Google or enter URL (https://...)" />
+        <button class="icon-btn" id="btnBookmark" title="Bookmark page (Ctrl+D)">&#9734;</button>
+        <button class="zoom-badge" id="btnZoomReset" title="Reset Zoom (Ctrl+0)">100%</button>
+        <button class="icon-btn" id="btnDrawerBookmarks" title="Bookmarks">&#9733;</button>
+        <button class="icon-btn" id="btnDrawerHistory" title="History (Ctrl+H)">&#128337;</button>
+        <button class="icon-btn" id="btnDrawerDownloads" title="Downloads (Ctrl+J)">&#8595;</button>
+        <button class="icon-btn" id="btnDrawerSettings" title="Settings">&#9881;</button>
         <select class="profile-select" id="profileSelect" title="Profile"></select>
-        <button class="pill-btn secondary" id="btnSidePanel">Ask VISION</button>
+        <button class="icon-btn danger" id="btnEmergencyStop" title="Emergency Stop Automation (Ctrl+Shift+Esc)">&#9632;</button>
+        <button class="btn" id="btnSidePanel">VISION AI</button>
       </div>
     </header>
 
-    <main class="workspace">
+    <div class="find-bar" id="findBar">
+      <input id="findInput" placeholder="Find in page..." />
+      <span id="findCount" class="status-line"></span>
+      <button class="btn secondary" id="btnFindPrev">Prev</button>
+      <button class="btn secondary" id="btnFindNext">Next</button>
+      <button class="icon-btn" id="btnFindClose" title="Close">&#215;</button>
+    </div>
+
+    <main class="workspace" id="workspace">
+      <aside class="drawer" id="drawer">
+        <div class="drawer-head">
+          <span id="drawerTitle">Library</span>
+          <button class="icon-btn" id="btnDrawerClose">&#215;</button>
+        </div>
+        <div class="drawer-body" id="drawerBody"></div>
+      </aside>
+
       <section class="home-stage" id="homeStage">
         <div class="home-title">VISION Browser</div>
         <p class="home-sub">
-          Standalone Chromium browser connected to your VISION intelligence backend.
-          Sandboxed tabs, strict permission prompts, and grounded page Q&amp;A.
+          Standalone Windows Chromium browser powered by Google Search and your built-in
+          VISION AI assistant. Persistent isolated profiles, strict sandboxing, and explicit
+          confirmations for sensitive actions.
         </p>
         <form class="home-search" id="homeSearchForm">
-          <input id="homeSearchInput" placeholder="Ask or enter a URL to browse in Chromium..." />
-          <button class="pill-btn" type="submit">Go</button>
+          <input id="homeSearchInput" placeholder="Search Google or enter a website URL..." />
+          <button class="btn" type="submit">Search</button>
         </form>
+        <div class="verticals" id="searchVerticals">
+          <button class="chip" data-vertical="all">All</button>
+          <button class="chip" data-vertical="images">Images</button>
+          <button class="chip" data-vertical="videos">Videos</button>
+          <button class="chip" data-vertical="news">News</button>
+          <button class="chip" data-vertical="maps">Maps</button>
+          <button class="chip" data-vertical="shopping">Shopping</button>
+        </div>
+        <div class="shortcuts" id="shortcuts">
+          <button class="shortcut-card" data-url="https://www.google.com">Google</button>
+          <button class="shortcut-card" data-url="https://www.youtube.com">YouTube</button>
+          <button class="shortcut-card" data-url="https://github.com">GitHub</button>
+          <button class="shortcut-card" data-url="https://www.instagram.com">Instagram</button>
+        </div>
         <div class="error-banner" id="errorBanner"></div>
         <div class="status-line" id="statusLine">Syncing with VISION backend...</div>
       </section>
 
+      <div class="resizer" id="sideResizer" title="Drag to resize AI panel"></div>
+
       <aside class="side-panel" id="sidePanel">
         <div class="side-head">
-          <span>VISION Side Panel</span>
-          <button class="icon-btn" id="btnCloseSide" title="Close">&#215;</button>
+          <span>VISION AI Assistant</span>
+          <div style="display:flex; gap:5px;">
+            <button class="btn crimson" id="btnStopAgent" title="Stop active AI task">Stop</button>
+            <button class="icon-btn" id="btnCloseSide" title="Close">&#215;</button>
+          </div>
+        </div>
+        <div class="side-quick">
+          <button class="chip" id="btnSummarize">Summarize</button>
+          <button class="chip" id="btnExplainSel">Explain Selection</button>
+          <button class="chip" id="btnCompareTabs">Compare Tabs</button>
+          <button class="chip" id="btnRunAgent">Run Agent Task</button>
         </div>
         <div class="side-body" id="sideMessages">
-          <div class="msg">Open any webpage, then ask VISION to summarize or inspect it.</div>
+          <div class="msg">Open any webpage to summarize, ask questions, compare open tabs, or run a guarded multi-step browsing task.</div>
         </div>
         <form class="side-foot" id="askForm">
-          <input id="askInput" placeholder="Ask about this page..." />
-          <button class="pill-btn" type="submit">Ask</button>
+          <input id="askInput" placeholder="Ask about this page or give a task..." />
+          <button class="btn" type="submit">Send</button>
         </form>
       </aside>
     </main>

@@ -27,8 +27,7 @@ import {
 } from './pcControl/fileIntelligence.ts';
 import { getLiveSystemMetrics } from './pcControl/systemMonitor.ts';
 import { logAuditEvent } from './latencyProfiler.ts';
-import { performWebSearch } from './research/webSearchService.ts';
-import { isFreeSearchConfigured } from './research/freeSearchProvider.ts';
+import { buildGoogleSearchUrl, isGoogleCseConfigured, performWebSearch } from './research/webSearchService.ts';
 import {
   DEV_TOOL_NAMES,
   executeDevTool,
@@ -349,11 +348,11 @@ function getToolCatalog(scopeKey = 'local_workspace'): VisionToolMetadata[] {
     {
       name: 'web_research',
       category: 'research',
-      description: 'Search the live web using FreeSearch API with open public API fallback.',
+      description: 'Search structured web sources (optional official Google Custom Search API + open public APIs) and provide a direct Google Search link.',
       riskTier: 'SAFE',
       requiresConfirmation: false,
       available: true,
-      availabilityNote: 'Connected to live web search (FreeSearch API when configured, with open public API fallback).',
+      availabilityNote: 'Connected to Google Search URLs, open public APIs, and optional official Google Custom Search JSON API.',
       allowedBrains: ['researcher', 'deep_reasoner', 'writer'],
       schema: {
         type: 'function',
@@ -914,7 +913,7 @@ export async function executeVisionTool(input: {
           return { ok: false, tool: meta.name, status: 'validation_error', riskTier: 'SAFE', error: 'query is required.' };
         }
         const scopeKey = (input.userId || '').trim() || 'local_workspace';
-        const fsConfigured = isFreeSearchConfigured(scopeKey);
+        const cseConfigured = isGoogleCseConfigured();
         const searchRes = await performWebSearch({
           query,
           category: 'general',
@@ -926,9 +925,9 @@ export async function executeVisionTool(input: {
         if (!searchRes.ok || searchRes.results.length === 0) {
           const reason =
             searchRes.errors[0] ||
-            (fsConfigured
-              ? 'FreeSearch returned no results for this query.'
-              : 'FreeSearch API is not configured in Settings → Secrets and open public sources returned no results.');
+            (cseConfigured
+              ? `No structured results found. Open directly on Google Search: ${buildGoogleSearchUrl(query)}`
+              : `Open public APIs returned no matches. Open directly on Google Search: ${buildGoogleSearchUrl(query)}`);
           recordAudit(false, reason);
           return {
             ok: false,
@@ -957,11 +956,12 @@ export async function executeVisionTool(input: {
           riskTier: 'SAFE',
           result: {
             providerUsed: searchRes.providerUsed,
+            googleSearchUrl: buildGoogleSearchUrl(query),
             instantAnswer: searchRes.instantAnswer,
             results: sources,
             note:
-              searchRes.providerUsed === 'freesearch'
-                ? 'Live results retrieved from FreeSearch.'
+              searchRes.providerUsed === 'google_cse'
+                ? 'Live results retrieved from official Google Custom Search JSON API.'
                 : 'Live results retrieved from open public APIs.',
           },
         };

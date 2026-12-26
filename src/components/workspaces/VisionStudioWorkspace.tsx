@@ -852,8 +852,8 @@ export const VisionStudioWorkspace: React.FC = () => {
               {researchResult && (
                 <div className={`${CARD} space-y-4`}>
                   <div className="text-[12px] text-[#8B86A0]">
-                    Provider: <span className="text-violet-300">{researchResult.providerUsed}</span> · FreeSearch configured:{' '}
-                    {researchResult.freeSearchConfigured ? 'Yes' : 'No (public fallback)'}
+                    Provider: <span className="text-violet-300">{researchResult.providerUsed}</span> · Google CSE configured:{' '}
+                    {researchResult.googleCseConfigured ? 'Yes' : 'No (public APIs)'}
                   </div>
                   <div className="rounded-xl border border-white/[0.06] bg-[#07060B] p-3 text-[12.5px]">
                     <div className="font-semibold">Integration Discovery</div>

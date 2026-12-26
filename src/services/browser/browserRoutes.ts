@@ -29,9 +29,12 @@ import {
   createTab,
   deleteBookmark,
   deleteDownload,
+  deleteHistoryEntries,
+  deleteHistoryEntry,
   deletePermission,
   deleteProfile,
   deleteTab,
+  duplicateTab,
   ensureDefaultProfileForScope,
   getBrowserSettings,
   getProfile,
@@ -55,6 +58,7 @@ import {
   restoreSessionState,
   revokeProfileSessions,
   setAutomationPaused,
+  updateBookmark,
   updateBrowserSettings,
   updateDownloadStatus,
   updateTabState,
@@ -75,6 +79,11 @@ import {
   runAutonomousResearch,
   runShoppingComparison,
 } from './browserResearch.ts';
+import {
+  listBrowserAgentTasks,
+  runBrowserAgentTask,
+  stopBrowserAgentTask,
+} from './browserAgent.ts';
 import type {
   BrowserAutomationAction,
   BrowserDownloadEntry,
@@ -202,7 +211,7 @@ export function mountBrowserRoutes(app: express.Express, deps?: BrowserRouteDeps
       defaultSearchEngine:
         body.defaultSearchEngine === 'duckduckgo' || body.defaultSearchEngine === 'wikipedia'
           ? body.defaultSearchEngine
-          : 'freesearch',
+          : 'google',
     });
     res.status(201).json({ ok: true, profile });
   });
@@ -635,9 +644,30 @@ export function mountBrowserRoutes(app: express.Express, deps?: BrowserRouteDeps
     res.status(201).json({ ok: true, bookmark });
   });
 
+  app.patch('/api/browser/bookmarks/:id', optionalAuth, (req: AuthRequest, res) => {
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    const updated = updateBookmark(String(req.params.id ?? ''), {
+      title: typeof body.title === 'string' ? body.title : undefined,
+      folder: typeof body.folder === 'string' ? body.folder : undefined,
+      url: typeof body.url === 'string' ? body.url : undefined,
+    });
+    res.status(updated ? 200 : 404).json({ ok: Boolean(updated), bookmark: updated });
+  });
+
   app.delete('/api/browser/bookmarks/:id', optionalAuth, (req: AuthRequest, res) => {
     const ok = deleteBookmark(String(req.params.id ?? ''));
     res.status(ok ? 200 : 404).json({ ok });
+  });
+
+  app.post('/api/browser/tabs/:id/duplicate', optionalAuth, (req: AuthRequest, res) => {
+    const scopeKey = resolveScopeKey(req.user?.uid ?? null);
+    const auth = resolveAuthorizedTab(scopeKey, String(req.params.id ?? ''));
+    if (!auth.ok) {
+      res.status(auth.status).json({ ok: false, error: auth.error });
+      return;
+    }
+    const tab = duplicateTab(auth.tab.id);
+    res.status(tab ? 201 : 404).json({ ok: Boolean(tab), tab });
   });
 
   // History
@@ -651,6 +681,30 @@ export function mountBrowserRoutes(app: express.Express, deps?: BrowserRouteDeps
     const q = typeof req.query.q === 'string' ? req.query.q : undefined;
     const limit = Number(req.query.limit ?? 80);
     res.json({ ok: true, history: listHistory(auth.profileId, Number.isFinite(limit) ? limit : 80, q) });
+  });
+
+  app.post('/api/browser/history/delete-selected', optionalAuth, (req: AuthRequest, res) => {
+    const scopeKey = resolveScopeKey(req.user?.uid ?? null);
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    const auth = resolveAuthorizedProfile(scopeKey, body.profileId);
+    if (!auth.ok) {
+      res.status(auth.status).json({ ok: false, error: auth.error });
+      return;
+    }
+    const ids = Array.isArray(body.ids) ? body.ids.map((x) => String(x)).filter(Boolean) : [];
+    const removed = deleteHistoryEntries(auth.profileId, ids);
+    res.json({ ok: true, removed });
+  });
+
+  app.delete('/api/browser/history/:id', optionalAuth, (req: AuthRequest, res) => {
+    const scopeKey = resolveScopeKey(req.user?.uid ?? null);
+    const auth = resolveAuthorizedProfile(scopeKey, req.query.profileId);
+    if (!auth.ok) {
+      res.status(auth.status).json({ ok: false, error: auth.error });
+      return;
+    }
+    const ok = deleteHistoryEntry(auth.profileId, String(req.params.id ?? ''));
+    res.status(ok ? 200 : 404).json({ ok });
   });
 
   app.delete('/api/browser/history', optionalAuth, (req: AuthRequest, res) => {
@@ -748,7 +802,7 @@ export function mountBrowserRoutes(app: express.Express, deps?: BrowserRouteDeps
     }
     const settings = updateBrowserSettings(auth.profileId, {
       defaultSearchEngine:
-        body.defaultSearchEngine === 'freesearch' ||
+        body.defaultSearchEngine === 'google' ||
         body.defaultSearchEngine === 'duckduckgo' ||
         body.defaultSearchEngine === 'wikipedia'
           ? body.defaultSearchEngine
@@ -911,5 +965,67 @@ export function mountBrowserRoutes(app: express.Express, deps?: BrowserRouteDeps
     res
       .status(out.ok ? 200 : out.status === 'requires_confirmation' ? 409 : out.status === 'blocked' ? 403 : 200)
       .json(out);
+  });
+
+  // Autonomous Comet-style Browser Agent
+  app.get('/api/browser/agent/tasks', optionalAuth, (req: AuthRequest, res) => {
+    const scopeKey = resolveScopeKey(req.user?.uid ?? null);
+    const auth = resolveAuthorizedProfile(scopeKey, req.query.profileId);
+    if (!auth.ok) {
+      res.status(auth.status).json({ ok: false, error: auth.error });
+      return;
+    }
+    res.json({ ok: true, tasks: listBrowserAgentTasks(auth.profileId) });
+  });
+
+  app.post('/api/browser/agent/run', optionalAuth, async (req: AuthRequest, res) => {
+    const scopeKey = resolveScopeKey(req.user?.uid ?? null);
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    const pAuth = resolveAuthorizedProfile(scopeKey, body.profileId);
+    if (!pAuth.ok) {
+      res.status(pAuth.status).json({ ok: false, error: pAuth.error });
+      return;
+    }
+    const sessAuth = body.sessionId
+      ? resolveAuthorizedSession(scopeKey, body.sessionId)
+      : (() => {
+          const sessions = listSessions(pAuth.profileId);
+          const sess = sessions[0] ?? createSession({ profileId: pAuth.profileId, name: 'Main Session' });
+          return { ok: true as const, sessionId: sess.id, profileId: pAuth.profileId };
+        })();
+    if (!sessAuth.ok) {
+      res.status(sessAuth.status).json({ ok: false, error: sessAuth.error });
+      return;
+    }
+    const task = await runBrowserAgentTask({
+      profileId: pAuth.profileId,
+      sessionId: sessAuth.sessionId,
+      scopeKey,
+      objective: String(body.objective ?? body.prompt ?? ''),
+      activeTabId: typeof body.activeTabId === 'string' ? body.activeTabId : null,
+      selectedText: typeof body.selectedText === 'string' ? body.selectedText : null,
+      userConfirmed: body.userConfirmed === true,
+      askAi: deps?.askAi ? (params) => deps.askAi!(req, params) : undefined,
+    });
+    res.status(task.status === 'requires_confirmation' ? 409 : task.status === 'blocked' ? 403 : 200).json({ ok: task.status === 'completed', task });
+  });
+
+  app.post('/api/browser/agent/stop', optionalAuth, (req: AuthRequest, res) => {
+    const scopeKey = resolveScopeKey(req.user?.uid ?? null);
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    const auth = resolveAuthorizedProfile(scopeKey, body.profileId);
+    if (!auth.ok) {
+      res.status(auth.status).json({ ok: false, error: auth.error });
+      return;
+    }
+    const taskId = String(body.taskId ?? '').trim();
+    if (!taskId) {
+      const running = listBrowserAgentTasks(auth.profileId).filter((t) => t.status === 'running');
+      const stopped = running.map((t) => stopBrowserAgentTask(t.id, auth.profileId)).filter(Boolean);
+      res.json({ ok: true, stoppedCount: stopped.length, tasks: stopped });
+      return;
+    }
+    const task = stopBrowserAgentTask(taskId, auth.profileId);
+    res.status(task ? 200 : 404).json({ ok: Boolean(task), task });
   });
 }

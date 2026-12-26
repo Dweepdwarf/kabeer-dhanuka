@@ -5,8 +5,9 @@
  *   1. Classifies every turn across 16 real intent categories.
  *   2. Detects Deep Research Mode and conversational follow-ups ("find cheaper ones",
  *      "only from Amazon", "compare the first two", "explain the second paper").
- *   3. Dispatches targeted multi-source retrieval across FreeSearch, credible Indian
- *      & Assam news RSS feeds, per-marketplace shopping queries, and scholarly APIs
+ *   3. Dispatches targeted multi-source retrieval across optional official Google
+ *      Custom Search JSON API + open public APIs, credible Indian & Assam news RSS feeds,
+ *      per-marketplace shopping queries/links, and scholarly APIs
  *      (PubMed, Europe PMC, Crossref, OpenAlex, DOAJ, Semantic Scholar, arXiv).
  *   4. Returns grounded system instructions + structured `ChatRichResult` cards +
  *      verified clickable sources + real honest errors/limitations.
@@ -30,8 +31,12 @@ import type {
   ShoppingProduct,
 } from './researchTypes.ts';
 import { guardUntrustedData } from '../pcControl/policyEngine.ts';
-import { isFreeSearchConfigured, getFreeSearchPublicStatus, searchFreeSearchNews } from './freeSearchProvider.ts';
-import { performWebSearch, readWebpageSafely } from './webSearchService.ts';
+import {
+  buildGoogleSearchUrl,
+  getGoogleCsePublicStatus,
+  performWebSearch,
+  readWebpageSafely,
+} from './webSearchService.ts';
 import { fetchNewsIntelligence, NEWS_CATEGORY_LABELS } from './newsIntelligenceService.ts';
 import {
   cleanShoppingQuery,
@@ -904,34 +909,19 @@ export async function runIntelligenceTurn(options: {
     };
   }
 
-  const fsStatus = getFreeSearchPublicStatus(scope);
+  const cseStatus = getGoogleCsePublicStatus();
   const emit = (ev: IntelligenceProgressEvent) => options.onProgress?.(ev);
 
   // Bare "search the web" command
   if (plan.bareCommand) {
-    if (fsStatus.configured) {
-      return {
-        intent: plan.intent,
-        didSearch: false,
-        sources: [],
-        searchNotice: null,
-        richResult: null,
-        providerUsed: 'freesearch',
-        systemBlock: `\n\nLIVE SEARCH STATUS: FreeSearch API is configured (${fsStatus.authScheme}). The user said "${options.message}" without a topic. Confirm live search is ready and ask what topic, news, product, or research paper they want to search for.`,
-      };
-    }
-    const notice =
-      fsStatus.lastErrorMessage ||
-      'FreeSearch API is not configured yet. Add your Service URL and API key in Settings → Secrets.';
-    emit({ status: 'unavailable', errorCode: fsStatus.connectionState || 'not_configured', notice, count: 0, sources: [] });
     return {
       intent: plan.intent,
       didSearch: false,
       sources: [],
-      searchNotice: notice,
+      searchNotice: null,
       richResult: null,
-      providerUsed: null,
-      systemBlock: buildSearchUnavailableSystemBlock(notice, options.message),
+      providerUsed: cseStatus.configured ? 'google_cse' : 'public',
+      systemBlock: `\n\nLIVE SEARCH STATUS: Google Search is the default browser search engine${cseStatus.configured ? ' and the official Google Custom Search JSON API is active for structured results' : ', backed by zero-key public APIs (Wikipedia, Wikimedia, DuckDuckGo Instant Answer, Hacker News, OpenAlex, PubMed, arXiv, RSS)'}. The user said "${options.message}" without a topic. Confirm search is ready and ask what topic, news, product, or research paper they want to look up.`,
     };
   }
 
@@ -1137,29 +1127,8 @@ export async function runIntelligenceTurn(options: {
         }
       }
 
-      // Supplement with FreeSearch /news if RSS returned fewer than 4 stories
-      let fsNote: string | null = null;
-      if (allNewsItems.length < 4 && isFreeSearchConfigured(scope)) {
-        const fsNews = await searchFreeSearchNews({
-          query: plan.query.slice(0, 160),
-          category: targetCats[0] || 'breaking',
-          region: plan.region,
-          maxResults: 6,
-          timeRange: 'week',
-          scopeKey: scope,
-        }).catch(() => null);
-        if (fsNews?.ok && fsNews.items.length > 0) {
-          for (const item of fsNews.items) {
-            if (!seenUrls.has(item.url.toLowerCase())) {
-              seenUrls.add(item.url.toLowerCase());
-              allNewsItems.push(item);
-            }
-          }
-          sourcesChecked.push('FreeSearch API (/news)');
-        } else if (fsNews?.error) {
-          fsNote = `FreeSearch /news note: ${fsNews.error}`;
-        }
-      }
+      // Live news comes from credible RSS/Atom feeds (zero FreeSearch dependency)
+      const fsNote: string | null = null;
 
       // Sort by verified publication timestamp (newest first), keeping undated at bottom
       allNewsItems.sort((a, b) => {
@@ -1222,7 +1191,7 @@ export async function runIntelligenceTurn(options: {
         };
       }
 
-      const notice = fsNote || 'Public news feeds returned no articles right now. Try again shortly or check FreeSearch settings.';
+      const notice = fsNote || 'Public news feeds returned no articles right now. Open Google News directly in the browser or try again shortly.';
       emit({ status: 'unavailable', errorCode: 'no_results', notice, count: 0, sources: [] });
       return {
         intent: plan.intent,
@@ -1617,10 +1586,10 @@ export async function runIntelligenceTurn(options: {
     if (finalSources.length > 0) {
       emit({ status: 'verifying', stage: 'Verifying information & dates...', count: finalSources.length });
       const notice =
-        webRes.providerUsed === 'freesearch' || newsSources.length > 0
+        webRes.providerUsed === 'google_cse' || newsSources.length > 0
           ? null
-          : webRes.freeSearchConfigured && webRes.errors.length
-            ? `FreeSearch note: ${webRes.errors[0]} — showing results from open public sources.`
+          : webRes.googleCseConfigured && webRes.errors.length
+            ? `Search note: ${webRes.errors[0]} — showing results from open public sources.`
             : null;
 
       const richResult: ChatRichResult | null =
@@ -1680,7 +1649,7 @@ export async function runIntelligenceTurn(options: {
 
       emit({
         status: 'done',
-        provider: newsSources.length > 0 && webRes.providerUsed !== 'freesearch' ? 'public_news' : webRes.providerUsed,
+        provider: newsSources.length > 0 && webRes.providerUsed !== 'google_cse' ? 'public_news' : webRes.providerUsed,
         count: finalSources.length,
         sources: finalSources,
         richResult,
@@ -1713,9 +1682,7 @@ export async function runIntelligenceTurn(options: {
 
     const notice =
       webRes.errors[0] ||
-      (fsStatus.configured
-        ? 'Live search returned no verified matching results for this query.'
-        : 'FreeSearch API is not configured yet (Settings → Secrets), and public search APIs returned no matches.');
+      `Open public search APIs returned no matches. Open directly on Google Search: ${buildGoogleSearchUrl(plan.query)}`;
     emit({ status: 'unavailable', errorCode: webRes.errorCode || 'no_results', notice, count: 0, sources: [] });
     return {
       intent: plan.intent,
